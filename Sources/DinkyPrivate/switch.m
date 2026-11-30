@@ -354,6 +354,16 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
     return posted;
 }
 
+void dinky_warp_cursor(CGPoint point)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGSetLocalEventsSuppressionInterval(0.0);  // as in mimi_post_movement
+    });
+    CGWarpMouseCursorPosition(point);
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
 #pragma clang diagnostic pop
 
 static CGDirectDisplayID display_id_for_uuid(CFStringRef displayUUID)

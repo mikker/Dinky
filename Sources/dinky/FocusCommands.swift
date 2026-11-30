@@ -3,8 +3,8 @@ import DinkyCommands
 import DinkyLayout
 import DinkyPrivate
 
-// `focus` with AeroSpace's boundaries, and `focus-monitor`. Display geometry comes from the display model;
-// a display is entered at the window snapped to the edge focus comes in by.
+// `focus` with AeroSpace's boundaries, `focus-monitor` and `move-mouse`. Display geometry comes from the display
+// model; a display is entered at the window snapped to the edge focus comes in by.
 extension Dispatcher {
     /// Focuses the neighbour in the focused window's tree. At the workspace edge, `all-monitors-outer-frame`
     /// goes on to the display in that direction; at the last edge `action` decides. A floating window, which
@@ -59,6 +59,32 @@ extension Dispatcher {
         guard model.displays.indices.contains(n - 1) else { return .error("no display \(n), there are \(model.displays.count)") }
         let display = model.displays[n - 1]
         return focus(display, window: AppState.shared.coordinator?.workspace(on: display)?.focused)
+    }
+
+    /// Moves the cursor to the centre of the focused display or window, as AeroSpace's `move-mouse` does. Lazy:
+    /// a cursor already on that display, or inside that window, stays put. Frames and the cursor are both in
+    /// global CG coordinates, top-left origin.
+    static func moveMouse(_ target: MouseTarget) -> Reply {
+        let area: CGRect
+        let name: String
+        switch target {
+        case .monitorLazyCenter:
+            let model = AppState.shared.displays
+            model.reconcile()
+            guard let display = model.focusedDisplay() else { return .error("no display") }
+            area = display.frame
+            name = "display \((model.displays.firstIndex(of: display) ?? 0) + 1)"
+        case .windowLazyCenter:
+            let id = focusedWindowID()
+            guard id != 0 else { return .error("no focused window") }
+            let frame = dinky_window_frame(id)
+            guard !frame.isEmpty else { return .error("no frame for window \(id)") }
+            area = frame
+            name = "window \(id)"
+        }
+        if let cursor = CGEvent(source: nil)?.location, area.contains(cursor) { return .ok("mouse already on \(name)") }
+        dinky_warp_cursor(CGPoint(x: area.midX, y: area.midY))
+        return .ok("moved mouse to \(name)")
     }
 
     /// Enters a display from `direction`: the window at the edge facing where focus came from.

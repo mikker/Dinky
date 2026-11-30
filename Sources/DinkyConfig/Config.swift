@@ -571,6 +571,8 @@ public struct Hooks: Equatable {
     public var workspaceChanged: [String] = []
     /// When the focused window changes.
     public var focusChanged: [String] = []
+    /// When focus moves to another display.
+    public var focusedDisplayChanged: [String] = []
     /// When the binding mode changes.
     public var modeChanged: [String] = []
     /// When a display connects or disconnects.
@@ -583,6 +585,7 @@ public struct Hooks: Equatable {
         workspaceChanging = try t.commands("workspace-changing", allowEmpty: true) ?? workspaceChanging
         workspaceChanged = try t.commands("workspace-changed", allowEmpty: true) ?? workspaceChanged
         focusChanged = try t.commands("focus-changed", allowEmpty: true) ?? focusChanged
+        focusedDisplayChanged = try t.commands("focused-display-changed", allowEmpty: true) ?? focusedDisplayChanged
         modeChanged = try t.commands("mode-changed", allowEmpty: true) ?? modeChanged
         displayChanged = try t.commands("display-changed", allowEmpty: true) ?? displayChanged
         try t.done()

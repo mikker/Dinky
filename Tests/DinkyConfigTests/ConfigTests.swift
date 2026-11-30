@@ -613,6 +613,7 @@ struct ConfigTests {
         workspace-changing = 'exec-and-forget sketchybar --trigger workspace_changing'
         workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
         focus-changed = []
+        focused-display-changed = 'move-mouse monitor-lazy-center'
         mode-changed = ['exec-and-forget sketchybar --trigger mode_changed', 'retile']
         display-changed = 'layout accordion'
         """).hooks
@@ -620,6 +621,7 @@ struct ConfigTests {
         #expect(hooks.workspaceChanging == ["exec-and-forget sketchybar --trigger workspace_changing"])
         #expect(hooks.workspaceChanged == ["exec-and-forget sketchybar --trigger workspace_change"])
         #expect(hooks.focusChanged == [])
+        #expect(hooks.focusedDisplayChanged == ["move-mouse monitor-lazy-center"])
         #expect(hooks.modeChanged == ["exec-and-forget sketchybar --trigger mode_changed", "retile"])
         #expect(hooks.displayChanged == ["layout accordion"])
         assertError("[hooks]\nmode-changed = [1]\n", path: "hooks.mode-changed", line: 2, contains: "command string")
