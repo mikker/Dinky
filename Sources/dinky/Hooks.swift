@@ -3,13 +3,17 @@ import Foundation
 // The config's `[hooks]`: `workspace-changing` when dinky starts or retargets a switch, `workspace-changed`
 // when any display's current workspace changes (dinky's switches and native ones alike), a dinky switch
 // gives up, or `follow-space-order` renumbers a display's workspaces, `focus-changed` when the focused
-// window changes, debounced, `mode-changed` when the binding mode changes, with the new mode and the
+// window changes, debounced, `focused-display-changed` when focus moves to another display, debounced,
+// `mode-changed` when the binding mode changes, with the new mode and the
 // previous one, `display-changed` once the workspaces have moved after a
 // display connects or disconnects, and `startup` once. Started once the coordinator has read the windows and displays, so startup fires nothing
 // but `startup`. Main thread only.
 final class Hooks {
     private var workspaceHooks: WorkspaceHooks?
     private var pendingFocus: DispatchWorkItem?
+    private var pendingDisplayFocus: DispatchWorkItem?
+    /// The focused display when last seen, by UUID.
+    private var focusedDisplay: String?
     /// The displays connected when last seen, by UUID.
     private var connected: Set<String> = []
 
@@ -22,7 +26,12 @@ final class Hooks {
         connected = Set(state.displays.displays.map(\.uuid))
         state.numbers.onArranged = { [weak self] in self?.arranged() }
         SpaceSwitcher.shared.onTarget = { [weak self] uuid, target in self?.switchTargeted(uuid, target) }
-        state.coordinator?.onFocusChange = { [weak self] in self?.focusChanged() }
+        focusedDisplay = state.displays.focusedDisplay()?.uuid
+        state.coordinator?.onFocusChange = { [weak self] in
+            self?.focusChanged()
+            self?.focusMayHaveMoved()
+        }
+        state.displays.onFocusOverrideChange = { [weak self] in self?.focusMayHaveMoved() }
         state.hotkeys.onModeChange = { mode, previous in
             run(AppState.shared.config.hooks.modeChanged, env: ["DINKY_MODE": mode, "DINKY_PREV_MODE": previous])
         }
@@ -57,6 +66,27 @@ final class Hooks {
         let work = DispatchWorkItem { run(AppState.shared.config.hooks.focusChanged) }
         pendingFocus = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    /// Checks the focused display once focus has settled: a workspace switch can focus a window and clear the
+    /// override in one go, which should report one move, not two.
+    private func focusMayHaveMoved() {
+        pendingDisplayFocus?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.reportFocusedDisplay() }
+        pendingDisplayFocus = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    /// Runs `focused-display-changed` with 1-based display numbers, as `list-monitors` gives them. Not when the
+    /// previous display has gone: `display-changed` covers that.
+    private func reportFocusedDisplay() {
+        let model = AppState.shared.displays
+        guard let now = model.focusedDisplay(), now.uuid != focusedDisplay else { return }
+        let previous = model.displays.firstIndex { $0.uuid == focusedDisplay }
+        focusedDisplay = now.uuid
+        guard let previous, let current = model.displays.firstIndex(of: now) else { return }
+        run(AppState.shared.config.hooks.focusedDisplayChanged,
+            env: ["DINKY_DISPLAY": "\(current + 1)", "DINKY_PREV_DISPLAY": "\(previous + 1)"])
     }
 
     private func number(_ display: Display) -> String {

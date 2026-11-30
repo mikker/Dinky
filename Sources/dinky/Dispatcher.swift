@@ -57,6 +57,8 @@ enum Dispatcher {
             return focusMonitor(target)
         case .focusMonitorNumber(let n):
             return focusMonitor(number: n)
+        case .moveMouse(let target):
+            return moveMouse(target)
         case .layout(let names):
             return layout(names, window: window)
         case .workspaceLayout(let names):

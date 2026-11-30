@@ -533,6 +533,7 @@ environment `exec-and-forget` gets.
 | `workspace-changing` | When a dinky switch starts, before it lands, and again when a burst of switches changes the target. |
 | `workspace-changed` | When a display's workspace changes, or a switch gives up. With `follow-space-order`, also when a reorder renumbers a display's workspaces, even if the number it shows stays the same, so a bar listing workspaces redraws. |
 | `focus-changed` | When focus changes, debounced 50 ms. |
+| `focused-display-changed` | When focus moves to another display: a window there takes focus, or `focus-monitor` or a workspace switch focuses an empty one. Debounced 50 ms. Sets `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY`, numbered as `list-monitors` numbers them. `move-mouse monitor-lazy-center` here makes the cursor follow focus, as AeroSpace's `on-focused-monitor-changed` does. |
 | `mode-changed` | When the binding mode changes, including back to `main` when the config reloads. Sets `DINKY_MODE` and `DINKY_PREV_MODE`. |
 | `display-changed` | When a display connects or disconnects, once the displays have settled and dinky has moved the workspaces to them, about a second later. Sets `DINKY_DISPLAYS` and `DINKY_PREV_DISPLAYS`, how many displays there are now and were before. |
 
@@ -759,12 +760,13 @@ cmd = 'both'
 shift = 'both'
 
 # dinky commands run on events. exec-and-forget gets $DINKY_WORKSPACE, $DINKY_PREV_WORKSPACE and $DINKY_DISPLAY
-# in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, and $DINKY_DISPLAYS,
-# $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
+# in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, $DINKY_DISPLAY, $DINKY_PREV_DISPLAY in
+# focused-display-changed, and $DINKY_DISPLAYS, $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
 # [hooks]
 # startup = ['exec-and-forget brew services restart sketchybar']
 # workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
 # focus-changed = []
+# focused-display-changed = ['move-mouse monitor-lazy-center']
 # mode-changed = []
 # display-changed = []
 
