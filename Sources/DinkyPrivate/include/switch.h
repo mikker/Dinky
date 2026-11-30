@@ -13,6 +13,10 @@ bool dinky_can_batch_space_swipes(void);
 // again. If the cursor is elsewhere, warps to the display and pumps about 60 ms before restoring it.
 bool dinky_switch_to_space_index(int fromIndex, int toIndex, CFStringRef displayUUID);
 
+// Moves the cursor to a point in global CG coordinates (top-left origin) for `move-mouse`, without the quarter
+// second in which macOS otherwise drops the user's own mouse movement after a warp.
+void dinky_warp_cursor(CGPoint point);
+
 // Real Dock swipes, for the trackpad swipe tap (Swipe.swift).
 
 typedef NS_ENUM(int, DinkySwipePhase) {

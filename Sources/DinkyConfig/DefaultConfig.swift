@@ -105,12 +105,13 @@ extension Config {
     shift = 'both'
 
     # dinky commands run on events. exec-and-forget gets $DINKY_WORKSPACE, $DINKY_PREV_WORKSPACE and $DINKY_DISPLAY
-    # in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, and $DINKY_DISPLAYS,
-    # $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
+    # in the workspace hooks, $DINKY_MODE, $DINKY_PREV_MODE in mode-changed, $DINKY_DISPLAY, $DINKY_PREV_DISPLAY in
+    # focused-display-changed, and $DINKY_DISPLAYS, $DINKY_PREV_DISPLAYS (how many displays) in display-changed.
     # [hooks]
     # startup = ['exec-and-forget brew services restart sketchybar']
     # workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
     # focus-changed = []
+    # focused-display-changed = ['move-mouse monitor-lazy-center']
     # mode-changed = []
     # display-changed = []
 

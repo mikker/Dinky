@@ -46,6 +46,14 @@ struct FocusParseTests {
         #expect(throws: (any Error).self) { try parse("focus-monitor 0") }
     }
 
+    @Test func `Move mouse`() throws {
+        #expect(try parse("move-mouse monitor-lazy-center") == .moveMouse(.monitorLazyCenter))
+        #expect(try parse("move-mouse window-lazy-center") == .moveMouse(.windowLazyCenter))
+        #expect(throws: (any Error).self) { try parse("move-mouse") }
+        #expect(throws: (any Error).self) { try parse("move-mouse monitor-center") }
+        #expect(throws: (any Error).self) { try parse("move-mouse monitor-lazy-center window-lazy-center") }
+    }
+
     @Test func `Balance sizes`() throws {
         #expect(try parse("balance-sizes") == .balanceSizes)
         #expect(throws: (any Error).self) { try parse("balance-sizes --workspace 2") }

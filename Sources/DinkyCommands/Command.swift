@@ -15,6 +15,8 @@ public enum Command: Equatable, Sendable {
     case focusMonitor(MonitorTarget)
     /// `focus-monitor N`: the display numbered N by `list-monitors`, from 1.
     case focusMonitorNumber(Int)
+    /// Move the cursor to the centre of the focused display or window, unless it is already there.
+    case moveMouse(MouseTarget)
     case move(Direction)
     case joinWith(Direction)
     case resize(ResizeDimension, by: Int)
@@ -74,6 +76,13 @@ public enum MonitorTarget: String, Equatable, Sendable {
 
     /// The direction for left, right, up and down; nil for next and prev.
     public var direction: Direction? { Direction(rawValue) }
+}
+
+/// Where `move-mouse` puts the cursor. Lazy: a cursor already on the focused display, or inside the focused
+/// window, stays where it is.
+public enum MouseTarget: String, Equatable, Sendable {
+    case monitorLazyCenter = "monitor-lazy-center"
+    case windowLazyCenter = "window-lazy-center"
 }
 
 public enum ResizeDimension: String, Equatable, Sendable {

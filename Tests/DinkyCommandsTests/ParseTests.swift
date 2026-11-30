@@ -172,7 +172,7 @@ struct ParseTests {
     /// One line that parses, per documented command.
     private static let knownGood = [
         "workspace 1", "workspace-back-and-forth", "move-window-to-workspace 2 --follow", "move-window-to-display next",
-        "focus left", "focus-monitor next", "move left", "join-with left", "resize smart +10", "layout tiles", "workspace-layout master",
+        "focus left", "focus-monitor next", "move-mouse monitor-lazy-center", "move left", "join-with left", "resize smart +10", "layout tiles", "workspace-layout master",
         "fullscreen", "flatten-workspace-tree", "balance-sizes", "swap-with-master", "retile", "clear-minimum-sizes", "mode main", "reload-config", "enable on",
         "list-workspaces", "list-windows", "list-monitors", "list-displays", "list-modes", "debug-state", "exec-and-forget true",
     ]

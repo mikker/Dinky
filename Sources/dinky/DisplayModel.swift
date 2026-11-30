@@ -53,7 +53,11 @@ final class DisplayModel {
     private var settledObservers: [(DisplayModel) -> Void] = []
     /// The UUID of a display `focus-monitor` focused without a window to focus there. It stands in for the
     /// focused window's display until focus next changes.
-    var focusOverride: String?
+    var focusOverride: String? {
+        didSet { if focusOverride != oldValue { onFocusOverrideChange?() } }
+    }
+    /// Called when `focusOverride` changes, so `focused-display-changed` sees focus move to an empty display.
+    var onFocusOverrideChange: (() -> Void)?
 
     init(readSnapshot: (() -> [Display])? = nil) {
         self.readSnapshot = readSnapshot

@@ -165,6 +165,7 @@ struct SchemaTests {
         workspace-changing = ['exec-and-forget true']
         workspace-changed = []
         focus-changed = 'exec-and-forget true'
+        focused-display-changed = 'move-mouse monitor-lazy-center'
         mode-changed = 'exec-and-forget true'
         display-changed = 'exec-and-forget true'
 

@@ -34,6 +34,9 @@ extension Command {
         Doc(syntax: "focus-monitor <left|down|up|right|next|prev|N>",
             description: "Focus the display in a direction, the next or previous one, or display N as list-monitors numbers it: its most recently focused window, "
                 + "or the display itself when its workspace is empty, so workspace commands act on it."),
+        Doc(syntax: "move-mouse <monitor-lazy-center|window-lazy-center>",
+            description: "Move the cursor to the centre of the focused display, or of the focused window, unless it is already on that display "
+                + "or inside that window. window-lazy-center fails without a focused window."),
         Doc(syntax: "move <left|down|up|right>",
             description: "Move the focused window in a direction within the layout tree."),
         Doc(syntax: "join-with <left|down|up|right>",
