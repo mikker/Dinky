@@ -10,12 +10,15 @@ import DinkyPrivate
 // - When the active app quits, hides or loses its last window on the current Space, macOS activates another
 //   app. An activation within `goneWindow` of the previous app going away is that one.
 // - Opening a document activates the app before its new window exists. An app with no window on the
-//   current Space gets `windowGrace` for one to appear there before it is followed.
+//   current Space gets `windowGrace` for one to appear there before it is followed. If no window can be
+//   followed yet, wait briefly for the app to finish reopening or restoring one.
 
 private let ms: UInt64 = 1_000_000
 private let arrivalWindow = 300 * ms
 private let goneWindow = 300 * ms
 private let windowGrace = 250 * ms
+private let windowRetryInterval = 100 * ms
+private let windowWait = 1_000 * ms
 
 // The last Space seen on each display, updated whenever the display model changes and checked again on every
 // activation, since the model may not have caught up with a swipe posted by another process yet.
@@ -122,8 +125,8 @@ private func activated(_ pid: pid_t, name: String, previous: pid_t) {
             log("activate \(name): stayed, its new window opened here")
         } else if lastGone.pid == previous, lastGone.at + goneWindow > activatedAt, !hasWindowOnScreen(previous) {
             log("activate \(name): not followed, macOS replaced the app that went away")
-        } else {
-            follow(pid, name: name)
+        } else if !follow(pid, name: name) {
+            waitForRestoredWindow(pid, name: name, here: here, activation: activation, activatedAt: activatedAt)
         }
     }
 }
@@ -170,27 +173,73 @@ func normalWindows(of pid: pid_t, _ options: CGWindowListOption) -> [UInt32] {
 // Switches to the Space of the app's main window, the one Cmd-Tab brings forward, or else of its frontmost one.
 // The window server's order across Spaces is not the order the app last used its windows in, so on its own it can
 // pick another Space than the window the app makes key. Once there, brings the window forward.
-private func follow(_ pid: pid_t, name: String) {
+// Returns false only if there is no target to follow yet.
+private func follow(_ pid: pid_t, name: String) -> Bool {
     let model = AppState.shared.displays
-    guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
-    let windows = normalWindows(of: pid, [.optionAll])
-    let main = mainWindowID(of: pid)
-    let candidates = windows.contains(main) ? [main] + windows : windows
-    guard let (window, space, display) = candidates.lazy.compactMap({ wid -> (UInt32, UInt64, Display)? in
-        let sid = dinky_window_space_id(wid)
-        return model.display(containingSpace: sid).map { (wid, sid, $0) }
-    }).first else {
-        return log("activate \(name): not followed, no display has its windows' Spaces \(windowSpaces(of: pid))")
+    guard uptime() >= pausedUntil else {
+        log("activate \(name): not followed, following is paused")
+        return true
     }
+    let candidates = normalWindows(of: pid, [.optionAll]).compactMap { id in
+        let space = dinky_window_space_id(id)
+        return model.display(containingSpace: space).map { (id: id, space: space, display: $0) }
+    }
+    guard let front = candidates.first else { return false }
+    let main = mainWindowID(of: pid)
+    let (window, space, display) = candidates.first { $0.id == main } ?? front
     guard space != display.currentSpaceID,
           switchSpace(toSpaceID: space, on: display, landed: { bringForward(window, of: pid, name: name) }) else {
-        return log("activate \(name): not followed, already on Space \(space)")
+        log("activate \(name): not followed, already on Space \(space)")
+        return true
     }
     let numbers = AppState.shared.numbers
     let text = "activate \(name): followed workspace \(numbers.label(of: display.currentSpaceID)) -> \(numbers.label(of: space))"
         + " on \(display.name.isEmpty ? "display \(display.id)" : display.name)"
     log(text)
     noteFollow(text)
+    return true
+}
+
+private func waitForRestoredWindow(_ pid: pid_t, name: String, here: UInt64, activation: Int, activatedAt: UInt64) {
+    retryActivationWindow(from: activatedAt, onTimeout: {
+        log("activate \(name): not followed, no display has its windows' Spaces \(windowSpaces(of: pid))")
+    }) {
+        let front = NSWorkspace.shared.frontmostApplication
+        let config = AppState.shared.config.followAppActivation
+        guard activation == activations, front?.processIdentifier == pid else {
+            log("activate \(name): not followed, another app was activated")
+            return false
+        }
+        guard lastSpaceChangeAt < activatedAt else {
+            log("activate \(name): not followed, the Space changed meanwhile")
+            return false
+        }
+        guard AppState.shared.enabled, config.enabled, config.follows(bundleID: front?.bundleIdentifier),
+              uptime() >= pausedUntil else { return false }
+        if windowSpaces(of: pid).contains(here) {
+            log("activate \(name): stayed, its new window opened here")
+            return false
+        }
+        return !follow(pid, name: name)
+    }
+}
+
+// Retry after the initial grace period only if there was no target. A resolved or cancelled lookup stops the search.
+func retryActivationWindow(from start: UInt64, clock: @escaping () -> UInt64 = uptime,
+                           schedule: @escaping (UInt64, @escaping () -> Void) -> Void = { delay, work in
+                               DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(delay)), execute: work)
+                           }, onTimeout: @escaping () -> Void, check: @escaping () -> Bool) {
+    let deadline = start + windowWait
+    func scheduleRetry() {
+        let now = clock()
+        guard now < deadline else { return onTimeout() }
+        schedule(min(windowRetryInterval, deadline - now)) {
+            // A blocked main thread may run the callback well after its intended deadline.
+            guard clock() <= deadline else { return onTimeout() }
+            if check() { scheduleRetry() }
+        }
+    }
+    scheduleRetry()
 }
 
 // macOS activates an app on the Space a swipe lands on, and on any Space a retargeted switch stopped on, and the
