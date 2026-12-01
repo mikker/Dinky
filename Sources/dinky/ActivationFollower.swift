@@ -8,7 +8,7 @@ import DinkyPrivate
 //   `arrivalWindow` of a Space change, counted from when the display model sees it land or dinky posts its own,
 //   is that one.
 // - When the active app quits, hides or loses its last window on the current Space, macOS activates another
-//   app. An activation within `goneWindow` of the previous app going away is that one.
+//   app. An activation within `goneWindow` of the previous app going away can be that one.
 // - Opening a document activates the app before its new window exists. An app with no window on the
 //   current Space gets `windowGrace` for one to appear there before it is followed.
 
@@ -113,6 +113,7 @@ private func activated(_ pid: pid_t, name: String, previous: pid_t) {
     guard !windowSpaces(of: pid).contains(here) else { return log("activate \(name): stayed, it has a window here") }
     let activatedAt = uptime()
     let activation = activations
+    let previousHadWindow = hasWindowOnScreen(previous)
     DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
         if activation != activations {
             log("activate \(name): not followed, another app was activated")
@@ -120,12 +121,21 @@ private func activated(_ pid: pid_t, name: String, previous: pid_t) {
             log("activate \(name): not followed, the Space changed meanwhile")
         } else if windowSpaces(of: pid).contains(here) {
             log("activate \(name): stayed, its new window opened here")
-        } else if lastGone.pid == previous, lastGone.at + goneWindow > activatedAt, !hasWindowOnScreen(previous) {
+        } else if isReplacementActivation(previous: previous, activatedAt: activatedAt, previousHadWindow: previousHadWindow,
+                                          departure: lastGone), !hasWindowOnScreen(previous) {
             log("activate \(name): not followed, macOS replaced the app that went away")
         } else {
             follow(pid, name: name)
         }
     }
+}
+
+// A departure notification can arrive after macOS activates a fallback. In that order, only treat it as
+// the cause if the previous app's window was already gone when the activation arrived.
+func isReplacementActivation(previous: pid_t, activatedAt: UInt64, previousHadWindow: Bool,
+                             departure: (pid: pid_t, at: UInt64)) -> Bool {
+    departure.pid == previous && departure.at + goneWindow > activatedAt
+        && (departure.at <= activatedAt || !previousHadWindow)
 }
 
 private func log(_ message: String) {
