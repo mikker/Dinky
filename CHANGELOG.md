@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Dinky follows an app to its Space when the previously focused app is hidden just after the target activates.
+
 ## 0.31
 
 ### Agents
