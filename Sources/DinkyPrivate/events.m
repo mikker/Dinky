@@ -162,13 +162,19 @@ CGRect dinky_window_frame(uint32_t windowID)
     return SLSGetWindowBounds(dinky_connection(), windowID, &frame) == kCGErrorSuccess ? frame : CGRectNull;
 }
 
+bool dinky_window_is_ordered_in(uint32_t windowID)
+{
+    uint8_t orderedIn = 0;
+    return SLSWindowIsOrderedIn(dinky_connection(), windowID, &orderedIn) == kCGErrorSuccess && orderedIn != 0;
+}
+
 NSArray<NSNumber *> *dinky_all_window_ids(void)
 {
-    NSMutableOrderedSet *result = [NSMutableOrderedSet orderedSet];
+    NSMutableArray<NSNumber *> *spaceIDs = [NSMutableArray array];
     for (DinkyDisplay *display in dinky_displays()) {
         for (DinkySpace *space in display.spaces) {
-            [result addObjectsFromArray:dinky_space_window_ids(space.spaceID, true)];
+            [spaceIDs addObject:@(space.spaceID)];
         }
     }
-    return result.array;
+    return dinky_spaces_window_ids(spaceIDs, true);
 }

@@ -50,6 +50,8 @@ final class WindowModel {
     private var observers: [(WindowEvent) -> Void] = []
     /// Windows that moved lately, by the full re-read each gets once it has been still for a moment. See `moved`.
     private var settling: [UInt32: DispatchWorkItem] = [:]
+    private var deferringWatch = false
+    private var watchDirty = false
 
     private let ownPID = getpid()
 
@@ -73,22 +75,43 @@ final class WindowModel {
     // Sanity pass for callers that suspect drift: drops windows that no longer exist,
     // adds any the events missed, refreshes the rest. Publishes what changed.
     func reconcile() {
-        for window in windows.values where !dinky_window_info(window.id).exists {
-            remove(window.id, kind: .windowDestroy)
+        let live = dinky_all_window_ids().map(\.uint32Value)
+        let liveSet = Set(live)
+        withBatchedWatch {
+            for id in Array(windows.keys) where !liveSet.contains(id) && !dinky_window_info(id).exists {
+                remove(id, kind: .windowDestroy)
+            }
+            reconcile(live)
         }
-        reconcile(dinky_all_window_ids().map(\.uint32Value))
     }
 
     /// The sanity pass for some windows only: adds those the events missed, refreshes the rest and drops those that
     /// no longer exist. Publishes what changed.
     func reconcile(_ ids: [UInt32]) {
-        for id in ids {
-            if windows[id] == nil {
-                add(id, spaceID: 0, kind: .windowCreate)
-            } else {
-                refresh(id, kind: .windowUpdate)
+        withBatchedWatch {
+            for id in ids {
+                if windows[id] == nil {
+                    add(id, spaceID: 0, kind: .windowCreate)
+                } else {
+                    refresh(id, kind: .windowUpdate)
+                }
             }
         }
+    }
+
+    private func withBatchedWatch(_ body: () -> Void) {
+        let nested = deferringWatch
+        deferringWatch = true
+        defer {
+            if !nested {
+                deferringWatch = false
+                if watchDirty {
+                    watchDirty = false
+                    watch()
+                }
+            }
+        }
+        body()
     }
 
     private func seed() {
@@ -203,12 +226,17 @@ final class WindowModel {
         window.isDocument = info.isDocument
         window.isVisible = info.isVisible
         window.isMinimized = info.isMinimized
-        // Read once: SkyLight leaks a radius that is not a whole number on every read. A window that reported none
-        // yet, as it may while it is still being set up, is asked again; a radius of 0 never leaks.
-        if window.cornerRadius == 0 { window.cornerRadius = Int(dinky_window_corner_radius(window.id)) }
+        // Read once for document windows: SkyLight leaks a radius that is not a whole number on every read.
+        // A window that reported none yet, as it may while it is still being set up, is asked again; a radius
+        // of 0 never leaks. Non-document windows never get borders or drag placeholders.
+        if window.isDocument, window.cornerRadius == 0 { window.cornerRadius = Int(dinky_window_corner_radius(window.id)) }
     }
 
     private func watch() {
+        if deferringWatch {
+            watchDirty = true
+            return
+        }
         let ids = Array(windows.keys)
         dinky_events_watch_windows(ids, Int32(ids.count))
     }

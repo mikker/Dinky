@@ -426,4 +426,20 @@ struct WorkspaceNumberingTests {
         #expect(hooks.workspaces["main"] == "1")
         #expect(hooks.update("main", to: "3", stable: true) == "1")
     }
+
+    @Test func homesGenerationAdvancesOnTopologyArrangementAndRenumber() {
+        let numbers = WorkspaceNumbering()
+        numbers.binding = initial
+        let g0 = numbers.homesGeneration
+        numbers.noteTopologyChange(from: displays([10, 20, 30]))
+        let g1 = numbers.homesGeneration
+        #expect(g1 > g0)
+        numbers.withArrangement {}
+        let g2 = numbers.homesGeneration
+        #expect(g2 > g1)
+        numbers.acceptSpaceReorders(from: displays([10, 20, 30]), to: displays([30, 20, 10]))
+        numbers.renumber(plan, on: displays([30, 20, 10]))
+        let g3 = numbers.homesGeneration
+        #expect(g3 > g2)
+    }
 }

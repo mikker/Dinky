@@ -68,6 +68,9 @@ int dinky_window_corner_radius(uint32_t windowID);
 // CGRectNull if the window is gone.
 CGRect dinky_window_frame(uint32_t windowID);
 
+// Whether the window is ordered in, in one SkyLight call instead of dinky_window_info's five.
+bool dinky_window_is_ordered_in(uint32_t windowID);
+
 // Every window on every Space, minimized included, filtered like dinky_space_window_ids.
 NSArray<NSNumber *> *dinky_all_window_ids(void);
 

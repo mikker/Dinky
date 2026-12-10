@@ -42,4 +42,10 @@ uint64_t dinky_window_space_id(uint32_t windowID);
 // Window IDs on a Space, filtered like yabai space_window_list.
 NSArray<NSNumber *> *dinky_space_window_ids(uint64_t spaceID, bool includeMinimized);
 
+// Window IDs across multiple Spaces in one SkyLight query, deduplicated and filtered like dinky_space_window_ids.
+NSArray<NSNumber *> *dinky_spaces_window_ids(NSArray<NSNumber *> *spaceIDs, bool includeMinimized);
+
+// Whether `point` (top-left global coordinates) hit-tests to a visible Dock UI window (excluding desktop wallpaper).
+bool dinky_point_hits_dock(CGPoint point, pid_t dockPID);
+
 NS_ASSUME_NONNULL_END

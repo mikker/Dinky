@@ -13,13 +13,16 @@ import DinkyPrivate
 // Spaces are arranged after a display change, windows found off their workspace go back to it, unless dinky
 // was disabled at the time (`DisplacedWindows`). Main thread only.
 final class WorkspaceNumbers: WorkspaceNumbering {
-    /// Called at the end of every arrangement, once the coordinator has re-read the windows.
+    /// Called at the end of every arrangement.
     var onArranged: (() -> Void)?
     private var pending: DispatchWorkItem?
+    private var pendingReconcile: DispatchWorkItem?
     /// Spaces this removed, whose `spaceDestroyed` events are not news.
     private var removed: Set<UInt64> = []
     /// The displays as the last display change left them.
     private var knownDisplays: Set<String> = []
+    private let homesQueue = DispatchQueue(label: "dinky.workspace-homes", qos: .utility)
+    private var samplingHomes = false
     var count: Int { AppState.shared.config.workspaces }
     var missing: [Int] { stride(from: 1, through: count, by: 1).filter { binding[$0] == nil } }
 
@@ -36,6 +39,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
     func start() {
         let model = AppState.shared.displays
         knownDisplays = Set(model.displays.map(\.uuid))
+        var knownSpaces = Set(model.displays.flatMap(\.spaces))
         var main = model.displays.first(where: \.isMain)?.uuid
         var previous = planDisplays(model)
         // A display coming or going, or another becoming main, moves workspaces. The same displays may have had
@@ -43,11 +47,17 @@ final class WorkspaceNumbers: WorkspaceNumbering {
         model.observe { [weak self] model in
             guard let self else { return }
             let fresh = planDisplays(model)
+            let freshSpaces = Set(model.displays.flatMap(\.spaces))
+            let vanishedSpaces = knownSpaces.subtracting(freshSpaces)
+            knownSpaces = freshSpaces
             defer { previous = fresh }
             let now = Set(model.displays.map(\.uuid))
             let nowMain = model.displays.first(where: \.isMain)?.uuid
             guard now != knownDisplays || nowMain != main else {
                 if !arranging, !topologyPending { acceptSpaceReorders(from: previous, to: fresh) }
+                if !arranging, vanishedSpaces.contains(where: { !self.removed.contains($0) && !self.binding.values.contains($0) }) {
+                    reconcileSoon()
+                }
                 return followSpaceOrder(model)
             }
             let (connected, disconnected) = (now.subtracting(knownDisplays), knownDisplays.subtracting(now))
@@ -61,13 +71,15 @@ final class WorkspaceNumbers: WorkspaceNumbering {
             if !connected.isEmpty || !disconnected.isEmpty { displaced.displaysChanged() }
             arrangeSoon()
         }
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.noteHomes() }
+        let homesTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.noteHomes() }
+        homesTimer.tolerance = 0.25
         // Manual desktop creation can fill an unbound workspace on systems without lifecycle support.
         EventHub.shared.subscribe { [weak self] event in
             guard let self, !arranging else { return }
             switch event.kind {
             case .spaceCreated where !dinky_can_manage_spaces(): arrangeSoon()
-            case .spaceDestroyed where removed.remove(event.spaceID) == nil: arrangeSoon()
+            case .spaceDestroyed where removed.remove(event.spaceID) == nil:
+                if binding.values.contains(event.spaceID) { arrangeSoon() }
             default: break
             }
         }
@@ -79,6 +91,17 @@ final class WorkspaceNumbers: WorkspaceNumbering {
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.arrange() }
         pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func reconcileSoon(after delay: Double = 1) {
+        pendingReconcile?.cancel()
+        let work = DispatchWorkItem {
+            guard AppState.shared.enabled else { return }
+            AppState.shared.displays.reconcile()
+            AppState.shared.coordinator?.reconcile()
+        }
+        pendingReconcile = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
@@ -123,6 +146,8 @@ final class WorkspaceNumbers: WorkspaceNumbering {
     /// recovery, and the coordinator's final read, including incomplete/action-failure exits.
     private func arrangeSpaces() {
         let plan = WorkspacePlan(AppState.shared.config)
+        let startingBinding = binding
+        let hadTopology = topologyPending
         defer { logSnapshot("after arrangement", planDisplays()) }
         logSnapshot("before arrangement", planDisplays())
         // Following the Space order, Spaces reordered since the last run are renumbered rather than put back.
@@ -130,6 +155,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
         guard arrangementIsCurrent else { return }
         if AppState.shared.config.followSpaceOrder, !topologyPending { renumber(plan, on: initial) }
         var completed = false
+        var performedAnyAction = false
         for _ in 0..<50 {
             let displays = planDisplays()
             guard arrangementIsCurrent else { return }
@@ -143,6 +169,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
                 completed = true
                 break
             }
+            performedAnyAction = true
             let performed = perform(action)
             guard arrangementIsCurrent else { return }
             guard performed else {
@@ -154,12 +181,15 @@ final class WorkspaceNumbers: WorkspaceNumbering {
         }
         _ = planDisplays()
         guard arrangementIsCurrent else { return }
-        switch displaced.arranged(enabled: true, completed: completed) {
+        let displacedAction = displaced.arranged(enabled: true, completed: completed)
+        switch displacedAction {
         case .returnThem: returnDisplaced()
         case .leaveThem: print("\(stamp()) workspaces: windows a display change moved off their workspace stay where they are")
         case .nothing: break
         }
-        AppState.shared.coordinator?.reconcile()
+        if performedAnyAction || binding != startingBinding || displacedAction != .nothing || hadTopology {
+            AppState.shared.coordinator?.reconcile()
+        }
     }
 
     /// Numbers the Spaces as they stand, taking one plan step without carrying it out, so `workspace <n>`, the
@@ -208,25 +238,47 @@ final class WorkspaceNumbers: WorkspaceNumbering {
         }
     }
 
-    /// The displays connected now, as WindowServer lists them. The display model hears of a change a moment
-    /// after macOS has started moving windows for it.
-    private var onlineDisplays: Set<String> {
-        Set(dinky_displays().filter { $0.displayID != 0 && CGDisplayIsOnline($0.displayID) != 0 }.map(\.uuid))
-    }
-
-    /// Notes which workspace each window is on, once a second. A note is kept only when the displays are the
-    /// same a second later, so windows macOS is pouring off a display that is going away are never noted there.
+    /// Notes which workspace each window is on, once a second, off the main thread. A note is kept only
+    /// when the displays are the same a second later, so windows macOS is pouring off a display that is
+    /// going away are never noted there.
     private func noteHomes() {
-        guard !displaced.pending, !arranging, onlineDisplays == knownDisplays, let model = AppState.shared.coordinator?.model else {
-            pendingHomes = nil
+        guard !displaced.pending, !arranging, !samplingHomes, let model = AppState.shared.coordinator?.model else {
+            if displaced.pending || arranging { pendingHomes = nil }
             return
         }
-        if let pendingHomes { homes = pendingHomes }
-        var noted: [UInt32: Int] = [:]
-        for window in model.windows.values where window.isNormal && !window.isMinimized {
-            if let n = number(of: dinky_window_space_id(window.id)) { noted[window.id] = n }
+        let known = knownDisplays
+        let generation = homesGeneration
+        let spaceToNumber = Dictionary(binding.map { ($0.value, $0.key) }, uniquingKeysWith: { a, _ in a })
+        let windowIDs = model.windows.values.compactMap { $0.isNormal && !$0.isMinimized ? $0.id : nil }
+        samplingHomes = true
+        homesQueue.async { [weak self] in
+            let online = Set(dinky_displays().filter { $0.displayID != 0 && CGDisplayIsOnline($0.displayID) != 0 }.map(\.uuid))
+            let noted: [UInt32: Int]?
+            if online == known {
+                var map: [UInt32: Int] = [:]
+                map.reserveCapacity(windowIDs.count)
+                for id in windowIDs {
+                    if let n = spaceToNumber[dinky_window_space_id(id)] { map[id] = n }
+                }
+                noted = map
+            } else {
+                noted = nil
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.samplingHomes = false
+                guard !self.displaced.pending, !self.arranging, self.homesGeneration == generation else {
+                    self.pendingHomes = nil
+                    return
+                }
+                guard let noted else {
+                    self.pendingHomes = nil
+                    return
+                }
+                if let pendingHomes = self.pendingHomes { self.homes = pendingHomes }
+                self.pendingHomes = noted
+            }
         }
-        pendingHomes = noted
     }
 
     /// Moves windows that a display change left off their workspace back onto it.

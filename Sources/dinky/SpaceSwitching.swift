@@ -8,10 +8,19 @@ func uptime() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
 /// The time of day to the millisecond, to prefix log lines whose timing matters.
 func stamp() -> String {
-    let now = Date()
-    let f = DateFormatter()
-    f.dateFormat = "HH:mm:ss.SSS"
-    return f.string(from: now)
+    var ts = timespec()
+    clock_gettime(CLOCK_REALTIME, &ts)
+    var local = tm()
+    localtime_r(&ts.tv_sec, &local)
+    let h = Int(local.tm_hour), m = Int(local.tm_min), s = Int(local.tm_sec)
+    let ms = Int(ts.tv_nsec / 1_000_000)
+    let bytes: [UInt8] = [
+        48 &+ UInt8(h / 10), 48 &+ UInt8(h % 10), 58,
+        48 &+ UInt8(m / 10), 48 &+ UInt8(m % 10), 58,
+        48 &+ UInt8(s / 10), 48 &+ UInt8(s % 10), 46,
+        48 &+ UInt8(ms / 100), 48 &+ UInt8((ms / 10) % 10), 48 &+ UInt8(ms % 10),
+    ]
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 /// Swipes the display to one of its Spaces, full-screen ones included. False if it is already there.
@@ -25,6 +34,20 @@ func switchSpace(toSpaceID target: UInt64, on display: Display, landed: (() -> V
 /// The Space the display is on, or is switching to while a switch is in flight.
 func targetSpaceID(on display: Display) -> UInt64 {
     SpaceSwitcher.shared.destination(on: display.uuid) ?? display.currentSpaceID
+}
+
+// Caches the Dock PID so polling does not hit LaunchServices on every tick.
+// Verified with kill(pid, 0) (~0.5 us); Dock.app is LSUIElement so NSWorkspace exit/launch notices do not fire for it.
+final class DockPIDCache {
+    static let shared = DockPIDCache()
+    private var pid: pid_t?
+
+    func current() -> pid_t? {
+        if let pid, kill(pid, 0) == 0 || errno == EPERM { return pid }
+        let found = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+        pid = found
+        return found
+    }
 }
 
 // Native movement is not cancellable. Keep its ownership until WindowServer acknowledges the posted
@@ -54,6 +77,7 @@ final class SpaceSwitcher {
     private let batchMovement: Bool
     private var flights: [String: Flight] = [:]
     private var timer: Timer?
+    private var observingEvents = false
     // Cursor warping pumps the run loop. Neither polls nor reentrant requests may post inside a post.
     private var posting = false
     // Preserve the old two-second give-up budget, without treating it as native cancellation.
@@ -74,9 +98,7 @@ final class SpaceSwitcher {
          },
          clock: @escaping () -> UInt64 = uptime, pollAutomatically: Bool = true,
          batchMovement: Bool = dinky_can_batch_space_swipes(),
-         dockProcess: @escaping () -> pid_t? = {
-             NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
-         }) {
+         dockProcess: @escaping () -> pid_t? = { DockPIDCache.shared.current() }) {
         self.currentSpace = currentSpace
         self.dockProcess = dockProcess
         self.spaceIDs = spaceIDs
@@ -132,6 +154,11 @@ final class SpaceSwitcher {
 
     func poll() {
         guard !posting else { return }
+        guard !flights.isEmpty else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
         // A native post pumps the run loop, so read each flight afresh.
         let dock = dockProcess()
         for uuid in Array(flights.keys) {
@@ -179,7 +206,17 @@ final class SpaceSwitcher {
     }
 
     private func startPolling() {
-        guard pollAutomatically, timer == nil, !flights.isEmpty else { return }
+        guard pollAutomatically, !flights.isEmpty else { return }
+        if !observingEvents {
+            observingEvents = true
+            EventHub.shared.subscribe { [weak self] event in
+                if event.kind == .spaceChange { self?.poll() }
+            }
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.poll() }
+        }
+        guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.01, repeats: true) { [weak self] _ in self?.poll() }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer

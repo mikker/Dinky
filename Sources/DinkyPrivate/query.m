@@ -12,7 +12,10 @@
 int dinky_connection(void)
 {
     static int cid = 0;
-    if (!cid) cid = SLSMainConnectionID();
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cid = SLSMainConnectionID();
+    });
     return cid;
 }
 
@@ -58,11 +61,13 @@ NSArray<DinkyDisplay *> *dinky_displays(void)
         display.displayID = did;
         display.currentSpaceID = SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)identifier);
 
-        NSMutableArray *spaces = [NSMutableArray array];
-        for (NSDictionary *spaceDict in entry[@"Spaces"]) {
+        NSArray *rawSpaces = entry[@"Spaces"];
+        NSMutableArray *spaces = [NSMutableArray arrayWithCapacity:rawSpaces.count];
+        for (NSDictionary *spaceDict in rawSpaces) {
             DinkySpace *space = [DinkySpace new];
             space.spaceID = number_u64((__bridge CFNumberRef)spaceDict[@"id64"]);
-            space.type = SLSSpaceGetType(cid, space.spaceID);
+            NSNumber *type = spaceDict[@"type"];
+            space.type = type ? (DinkySpaceType)type.intValue : SLSSpaceGetType(cid, space.spaceID);
             [spaces addObject:space];
         }
         display.spaces = spaces;
@@ -74,8 +79,8 @@ NSArray<DinkyDisplay *> *dinky_displays(void)
 NSArray<NSNumber *> *dinky_current_space_ids(void)
 {
     int cid = dinky_connection();
-    NSMutableArray *result = [NSMutableArray array];
     NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:managed.count];
     for (NSDictionary *entry in managed) {
         CFStringRef identifier = (__bridge CFStringRef)entry[@"Display Identifier"];
         [result addObject:@(SLSManagedDisplayGetCurrentSpace(cid, identifier))];
@@ -97,18 +102,18 @@ uint64_t dinky_window_space_id(uint32_t windowID)
 
 // yabai space_window_list_for_connection with owner 0. yabai also keeps any window its
 // window manager already tracks; we have no such table, so only the tag filter applies.
-NSArray<NSNumber *> *dinky_space_window_ids(uint64_t spaceID, bool includeMinimized)
+NSArray<NSNumber *> *dinky_spaces_window_ids(NSArray<NSNumber *> *spaceIDs, bool includeMinimized)
 {
+    if (!spaceIDs.count) return @[];
     int cid = dinky_connection();
     uint64_t set_tags = 0;
     uint64_t clear_tags = 0;
     uint32_t options = includeMinimized ? 0x7 : 0x2;
 
-    NSArray *spaces = @[@(spaceID)];
-    CFArrayRef windows = SLSCopyWindowsWithOptionsAndTags(cid, 0, (__bridge CFArrayRef)spaces, options, &set_tags, &clear_tags);
+    CFArrayRef windows = SLSCopyWindowsWithOptionsAndTags(cid, 0, (__bridge CFArrayRef)spaceIDs, options, &set_tags, &clear_tags);
     if (!windows) return @[];
 
-    NSMutableArray *result = [NSMutableArray array];
+    NSMutableOrderedSet *result = [NSMutableOrderedSet orderedSet];
     int count = (int)CFArrayGetCount(windows);
     if (count) {
         CFTypeRef query = SLSWindowQueryWindows(cid, windows, count);
@@ -132,5 +137,27 @@ NSArray<NSNumber *> *dinky_space_window_ids(uint64_t spaceID, bool includeMinimi
         if (query) CFRelease(query);
     }
     CFRelease(windows);
-    return result;
+    return result.array;
+}
+
+NSArray<NSNumber *> *dinky_space_window_ids(uint64_t spaceID, bool includeMinimized)
+{
+    return dinky_spaces_window_ids(@[@(spaceID)], includeMinimized);
+}
+
+bool dinky_point_hits_dock(CGPoint point, pid_t dockPID)
+{
+    if (dockPID <= 0) return false;
+    int cid = dinky_connection();
+    CGPoint windowPoint = CGPointZero;
+    uint32_t wid = 0;
+    int ownerCid = 0;
+    if (SLSFindWindowAndOwner(cid, 0, 1, 0, &point, &windowPoint, &wid, &ownerCid) != kCGErrorSuccess || !ownerCid || !wid) {
+        return false;
+    }
+    pid_t pid = 0;
+    if (SLSConnectionGetPID(ownerCid, &pid) != kCGErrorSuccess || pid != dockPID) return false;
+    int32_t level = 0;
+    if (SLSGetWindowLevel(cid, wid, &level) != kCGErrorSuccess) return false;
+    return level == 20;
 }

@@ -22,6 +22,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     /// Other tiling window managers seen running at the last check.
     private var otherTilers: [String] = []
+    private let tilerCheckQueue = DispatchQueue(label: "dinky.other-tilers", qos: .utility)
     /// Whether the key bindings' event tap exists. Creating it can fail right after Accessibility is granted.
     private var hotkeysActive = true
     private var socket: SocketServer?
@@ -65,8 +66,10 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
         // Nothing publishes the enabled state, the config error or other tilers starting and quitting. Listing
         // every process costs more than the rest of a refresh together, so tilers are looked for less often.
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
-        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkOtherTilers() }
+        let refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
+        refreshTimer.tolerance = 0.2
+        let tilerTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkOtherTilers() }
+        tilerTimer.tolerance = 1.0
         checkOtherTilers()
         refresh()
         print("app: status item up, listening on \(socketPath)")
@@ -74,12 +77,17 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fflush(stdout)
     }
 
-    /// The next refresh shows the result.
+    /// The next refresh shows the result. Runs off the main thread so scanning every process never stalls input.
     private func checkOtherTilers() {
-        let tilers = runningOtherTilers()
-        guard tilers != otherTilers else { return }
-        otherTilers = tilers
-        if !tilers.isEmpty { print("app: \(otherTilersWarning(tilers))") }
+        tilerCheckQueue.async { [weak self] in
+            let tilers = runningOtherTilers()
+            DispatchQueue.main.async {
+                guard let self, tilers != self.otherTilers else { return }
+                self.otherTilers = tilers
+                if !tilers.isEmpty { print("app: \(otherTilersWarning(tilers))") }
+                self.refresh()
+            }
+        }
     }
 
     private func refresh() {
