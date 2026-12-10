@@ -92,6 +92,7 @@ static const uint8_t kEventDataFormatVersion = 2;
 
 static const double kMimiZoomDeltaY = 3.0;          // empirically required
 static const double kMimiPositionX = 0.1;           // empirically required
+static const double kMimiProgress = 0.000016;       // smallest nonzero 16.16 progress; ±1.0 flashes a preview frame on macOS 27
 static const double kMimiVelocity = 9999.0;         // high enough to skip the animation
 // The legacy swipe's velocity. At 200 or more macOS skips the animation and never tells the windows of the
 // Space it lands on that they are visible again, so apps that stop drawing while hidden, like Ghostty, stay
@@ -212,7 +213,12 @@ static CGEventRef dock_swipe_augment(CGEventRef event)
 // reads the plain CGEvent fields, with the Space-index sign.
 static bool requires_augmentation(void)
 {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
+    static bool augmented = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        augmented = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
+    });
+    return augmented;
 }
 
 // mimi mimiAugmentedDockSwipeSign: the sign the macOS 27 payload is read with. It runs opposite to the
@@ -235,7 +241,7 @@ static CGEventRef mimi_create_event(int phase, double rawSign)
     CGEventSetIntegerValueField(event, kGesturePhase, phase);
     CGEventSetIntegerValueField(event, kGesturePhaseAlias, phase);
 
-    CGEventSetDoubleValueField(event, kGestureSwipeProgress, rawSign);
+    CGEventSetDoubleValueField(event, kGestureSwipeProgress, rawSign * kMimiProgress);
     CGEventSetDoubleValueField(event, kGestureSwipePositionX, kMimiPositionX);
     CGEventSetDoubleValueField(event, kGestureZoomDeltaY, kMimiZoomDeltaY);
     CGEventSetDoubleValueField(event, kSourceUnixProcessIDAlias, (double)mach_absolute_time());
@@ -309,11 +315,6 @@ static CGPoint cursor_location(void)
     return point;
 }
 
-static bool cursor_is_on_display(CGDirectDisplayID displayID)
-{
-    return CGRectContainsPoint(CGDisplayBounds(displayID), cursor_location());
-}
-
 // SpaceSwitcher owns acknowledgment of the complete movement before posting another.
 //
 // The Dock swipes the display under the cursor; nothing in the event or the IOHID payload names a
@@ -329,8 +330,8 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
         CGSetLocalEventsSuppressionInterval(0.0);
     });
 
-    bool warp = !cursor_is_on_display(displayID);
     CGPoint restore = cursor_location();
+    bool warp = !CGRectContainsPoint(CGDisplayBounds(displayID), restore);
     if (warp) {
         CGRect bounds = CGDisplayBounds(displayID);
         CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
@@ -352,6 +353,12 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
 
 static CGDirectDisplayID display_id_for_uuid(CFStringRef displayUUID)
 {
+    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, displayUUID);
+    if (uuid) {
+        CGDirectDisplayID did = CGDisplayGetDisplayIDFromUUID(uuid);
+        CFRelease(uuid);
+        if (did != kCGNullDirectDisplay && CGDisplayIsOnline(did)) return did;
+    }
     for (DinkyDisplay *display in dinky_displays()) {
         if ([display.uuid isEqualToString:(__bridge NSString *)displayUUID]) return display.displayID;
     }
