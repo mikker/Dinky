@@ -51,7 +51,12 @@ final class Recovery {
         self.model = model
         self.applier = applier
         carryOver()
-        model.observe { [weak self] _ in self?.record() }
+        model.observe { [weak self] event in
+            guard let self, self.recording else { return }
+            if event.change == .removed || (event.window.map { $0.isNormal && self.entries[$0.id]?.identity != $0.identity } ?? false) {
+                self.record()
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in self?.record() }
     }
@@ -147,9 +152,11 @@ final class Recovery {
     /// Journals every normal window not journaled yet, and drops entries whose window is gone.
     private func record() {
         guard recording, let model else { return }
-        let before = entries.count
-        entries = entries.filter { model.windows[$0.key]?.identity == $0.value.identity }
-        var changed = entries.count != before
+        var changed = false
+        for (id, entry) in entries where model.windows[id]?.identity != entry.identity {
+            entries[id] = nil
+            changed = true
+        }
         for window in model.windows.values where window.isNormal && entries[window.id] == nil {
             entries[window.id] = Entry(id: window.id, pid: window.pid, bundleID: window.bundleID,
                                        firstSeen: window.identity.firstSeen, frame: window.frame, spaceID: window.spaceID)

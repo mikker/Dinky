@@ -12,6 +12,7 @@ class WorkspaceNumbering {
     var displaced = DisplacedWindows()
     private(set) var arranging = false
     private(set) var topologyPending = false
+    private(set) var homesGeneration: UInt64 = 0
     private var topologyGeneration: UInt64 = 0
     private var arrangementGeneration: UInt64?
     private var arrangementBinding: [Int: UInt64]?
@@ -32,6 +33,8 @@ class WorkspaceNumbering {
         // Only the first callback has a settled `before`. Further callbacks in this chain may list a
         // Space on a temporary host, even when its original display is still connected.
         topologyGeneration &+= 1
+        homesGeneration &+= 1
+        pendingHomes = nil
         guard !topologyPending else { return }
         topologyPending = true
         topologyHomes = [:]
@@ -45,6 +48,7 @@ class WorkspaceNumbering {
     /// uninterrupted topology generation settles; an invalidated run keeps the original identity journal.
     func withArrangement<T>(_ update: () throws -> T) rethrows -> T {
         arranging = true
+        homesGeneration &+= 1
         arrangementGeneration = topologyGeneration
         let originalBinding = binding
         arrangementBinding = originalBinding
@@ -120,6 +124,7 @@ class WorkspaceNumbering {
             for (n, space) in binding { numbers[n] = updated.first { $0.value == space }?.key }
             homes = homes.mapValues { numbers[$0] ?? $0 }
             pendingHomes = pendingHomes?.mapValues { numbers[$0] ?? $0 }
+            homesGeneration &+= 1
             let moved = Set(updated.filter { binding[$0.key] != $0.value }.values)
             renumberedDisplays.formUnion(displays.filter { $0.spaces.contains(where: moved.contains) }.map(\.uuid))
             binding = updated

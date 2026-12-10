@@ -12,7 +12,6 @@ extern CGError SLSSetWindowShape(int cid, uint32_t wid, float x, float y, CFType
 extern CGError SLSSetWindowResolution(int cid, uint32_t wid, double resolution);
 extern CGError SLSSetWindowOpacity(int cid, uint32_t wid, bool isOpaque);
 extern CGError SLSWindowSetShadowProperties(uint32_t wid, CFDictionaryRef properties);
-extern CGError SLSGetWindowLevel(int cid, uint32_t wid, int64_t *level);
 extern int32_t SLSGetWindowSubLevel(int cid, uint32_t wid) __attribute__((weak_import));
 extern CGContextRef SLWindowContextCreate(int cid, uint32_t wid, CFDictionaryRef options);
 extern CGError SLSFlushWindowContentRegion(int cid, uint32_t wid, void *dirty);
@@ -113,7 +112,7 @@ static CGPoint edge_origin(const DinkyBorder *border, int i, CGPoint ringOrigin)
 static void place(const DinkyBorder *border, uint32_t target, CGPoint origin, DinkyBorderOrder order, bool synchronous)
 {
     int cid = dinky_connection();
-    int64_t level = 0;
+    int32_t level = 0;
     SLSGetWindowLevel(cid, target, &level);
     bool sublevels = SLSGetWindowSubLevel && SLSTransactionSetWindowSubLevel;
     int32_t sublevel = sublevels ? SLSGetWindowSubLevel(cid, target) : 0;

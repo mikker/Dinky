@@ -62,7 +62,11 @@ final class BorderManager {
 
     func handle(_ event: WindowEvent) {
         switch event.kind {
-        case .spaceChange, .spaceCreated, .spaceDestroyed:
+        case .spaceChange, .spaceCreated:
+            pending.refocus = true
+            pending.all = true
+        case .spaceDestroyed:
+            guard visibleSpaces.contains(event.spaceID) else { return }
             pending.refocus = true
             pending.all = true
         case .frontApp:
@@ -73,8 +77,10 @@ final class BorderManager {
             pending.refocus = true
             // A click between one app's windows can report the previous one in front for a few ms.
             scheduleRefocus()
-        case .windowUpdate, .windowCreate, .windowDestroy, .windowTitle:
+        case .windowUpdate, .windowCreate, .windowDestroy:
             pending.refocus = true
+        case .windowTitle:
+            guard event.change == .removed || config.rules.contains(where: { $0.match.title != nil }) else { return }
         default:
             break
         }
