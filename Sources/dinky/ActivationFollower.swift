@@ -16,6 +16,73 @@ private let ms: UInt64 = 1_000_000
 private let arrivalWindow = 300 * ms
 private let goneWindow = 300 * ms
 private let windowGrace = 250 * ms
+private let appSwitcherWindow = 350 * ms
+
+struct DirectSwitchGate {
+    enum Consumption: Equatable { case appSwitcher, dockClick, checkPoint(CGPoint), none }
+
+    let window: UInt64
+    private var appSwitcherAt: UInt64 = 0
+    private var dockClickAt: UInt64 = 0
+    private var pendingClick: (point: CGPoint, at: UInt64)?
+
+    init(window: UInt64 = appSwitcherWindow) { self.window = window }
+
+    mutating func noteAppSwitcherCommit(at now: UInt64) { appSwitcherAt = max(appSwitcherAt, now) }
+    mutating func noteLeftMouseUp(at point: CGPoint, time now: UInt64) { pendingClick = (point, now) }
+    func hasPendingClick(recordedAt: UInt64) -> Bool { pendingClick?.at == recordedAt }
+
+    mutating func resolvePendingClick(recordedAt: UInt64, hitDock: Bool) {
+        guard pendingClick?.at == recordedAt else { return }
+        pendingClick = nil
+        if hitDock { dockClickAt = max(dockClickAt, recordedAt) }
+    }
+
+    mutating func takeForConsume(at now: UInt64) -> Consumption {
+        let hadSwitcher = appSwitcherAt > 0 && now >= appSwitcherAt && now - appSwitcherAt < window
+        let hadDock = dockClickAt > 0 && now >= dockClickAt && now - dockClickAt < window
+        appSwitcherAt = 0
+        dockClickAt = 0
+        let click = pendingClick
+        pendingClick = nil
+        if hadSwitcher { return .appSwitcher }
+        if hadDock { return .dockClick }
+        if let click, now >= click.at, now - click.at < window { return .checkPoint(click.point) }
+        return .none
+    }
+}
+
+private let directSwitchLock = NSLock()
+private var directSwitchGate = DirectSwitchGate()
+
+private func pointHitsDock(_ point: CGPoint) -> Bool {
+    guard !MissionControl.shared.active, let dockPID = DockPIDCache.shared.current() else { return false }
+    return dinky_point_hits_dock(point, dockPID)
+}
+
+func noteAppSwitcherCommit() {
+    let now = uptime()
+    directSwitchLock.withLock { directSwitchGate.noteAppSwitcherCommit(at: now) }
+}
+
+func noteLeftMouseUp(at point: CGPoint) {
+    let now = uptime()
+    directSwitchLock.withLock { directSwitchGate.noteLeftMouseUp(at: point, time: now) }
+    DispatchQueue.main.async {
+        guard directSwitchLock.withLock({ directSwitchGate.hasPendingClick(recordedAt: now) }) else { return }
+        let hit = pointHitsDock(point)
+        directSwitchLock.withLock { directSwitchGate.resolvePendingClick(recordedAt: now, hitDock: hit) }
+    }
+}
+
+private func consumeDirectSwitchCommit(at now: UInt64, bundleID: String?) -> Bool {
+    switch directSwitchLock.withLock({ directSwitchGate.takeForConsume(at: now) }) {
+    case .appSwitcher: return true
+    case .dockClick: return bundleID != "com.apple.finder"
+    case .checkPoint(let point): return bundleID != "com.apple.finder" && pointHitsDock(point)
+    case .none: return false
+    }
+}
 
 // The last Space seen on each display, updated whenever the display model changes and checked again on every
 // activation, since the model may not have caught up with a swipe posted by another process yet.
@@ -61,6 +128,8 @@ private func spaceChanged() {
 
 func installActivationFollower() {
     noteCurrentSpace()
+    AppState.shared.hotkeys.onAppSwitcherCommit = { noteAppSwitcherCommit() }
+    AppState.shared.hotkeys.onLeftMouseUp = { point in noteLeftMouseUp(at: point) }
     AppState.shared.displays.observe { _ in noteCurrentSpace() }
     let center = NSWorkspace.shared.notificationCenter
     for name in [NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didHideApplicationNotification] {
@@ -77,10 +146,11 @@ func installActivationFollower() {
         let name = app.localizedName ?? "?"
         let follow = AppState.shared.config.followAppActivation
         guard AppState.shared.enabled, follow.enabled else { return }
+        let isDirectSwitch = consumeDirectSwitchCommit(at: uptime(), bundleID: app.bundleIdentifier)
         guard follow.follows(bundleID: app.bundleIdentifier) else { return log("activate \(name): not followed, excluded by config") }
         guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
         guard !isArrivalActivation() else { return log("activate \(name): not followed, macOS activated it on arrival") }
-        activated(app.processIdentifier, name: name, previous: previous)
+        activated(app.processIdentifier, name: name, previous: previous, isDirectSwitch: isDirectSwitch)
     }
 }
 
@@ -99,26 +169,32 @@ func noteGoneWindows(in model: WindowModel) {
 private func isArrivalActivation() -> Bool {
     AppState.shared.displays.reconcile()
     noteCurrentSpace()
+    if SpaceSwitcher.shared.switching { SpaceSwitcher.shared.poll() }
     defer { arrivalPending = false }
     return arrivalPending && uptime() - lastSpaceChangeAt < arrivalWindow
 }
 
 // Stays if the app has a window on the focused display's current Space: then Cmd-Tab brings that window
-// forward. Otherwise waits for one to appear there, then follows the app unless the activation was macOS
-// replacing an app that went away, or something else happened meanwhile.
-private func activated(_ pid: pid_t, name: String, previous: pid_t) {
+// forward. Explicit Cmd-Tab commits and non-Finder Dock clicks follow immediately when the model already
+// sees a normal window; Finder Dock clicks (Trash/folders), hidden apps and other opens keep `windowGrace`.
+private func activated(_ pid: pid_t, name: String, previous: pid_t, isDirectSwitch: Bool) {
     guard let here = AppState.shared.displays.focusedDisplay()?.currentSpaceID else {
         return log("activate \(name): not followed, no focused display")
     }
-    guard !windowSpaces(of: pid).contains(here) else { return log("activate \(name): stayed, it has a window here") }
+    guard !hasWindow(of: pid, onSpace: here) else { return log("activate \(name): stayed, it has a window here") }
     let activatedAt = uptime()
+    let replacedGone = lastGone.pid == previous && lastGone.at + goneWindow > activatedAt
+    if isDirectSwitch, !replacedGone, canDirectFollow(pid) {
+        follow(pid, name: name)
+        return
+    }
     let activation = activations
     DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
         if activation != activations {
             log("activate \(name): not followed, another app was activated")
         } else if lastSpaceChangeAt >= activatedAt {
             log("activate \(name): not followed, the Space changed meanwhile")
-        } else if windowSpaces(of: pid).contains(here) {
+        } else if hasWindow(of: pid, onSpace: here) {
             log("activate \(name): stayed, its new window opened here")
         } else if lastGone.pid == previous, lastGone.at + goneWindow > activatedAt, !hasWindowOnScreen(previous) {
             log("activate \(name): not followed, macOS replaced the app that went away")
@@ -145,6 +221,28 @@ private func noteFollow(_ text: String) {
     recentFollows = []
 }
 
+private func canDirectFollow(_ pid: pid_t) -> Bool {
+    guard dockSetting("workspaces-auto-swoosh") == false,
+          let windows = AppState.shared.coordinator?.model.windows.values else { return false }
+    var hasNormal = false
+    for w in windows where w.pid == pid {
+        if w.isMinimized { return false }
+        if w.isNormal { hasNormal = true }
+    }
+    return hasNormal
+}
+
+// Fast membership check avoiding CGWindowListCopyWindowInfo(.optionAll) (2.5-6.5 ms) when the coordinator is up.
+private func hasWindow(of pid: pid_t, onSpace space: UInt64) -> Bool {
+    if let windows = AppState.shared.coordinator?.model.windows {
+        for window in windows.values where window.pid == pid && window.isNormal {
+            if dinky_window_space_id(window.id) == space { return true }
+        }
+        return false
+    }
+    return windowSpaces(of: pid).contains(space)
+}
+
 // The Spaces of the app's normal windows, front to back: the first one is its frontmost window's.
 private func windowSpaces(of pid: pid_t) -> [UInt64] {
     normalWindows(of: pid, [.optionAll]).map { dinky_window_space_id($0) }
@@ -167,23 +265,36 @@ func normalWindows(of pid: pid_t, _ options: CGWindowListOption) -> [UInt32] {
     }
 }
 
-// Switches to the Space of the app's main window, the one Cmd-Tab brings forward, or else of its frontmost one.
-// The window server's order across Spaces is not the order the app last used its windows in, so on its own it can
-// pick another Space than the window the app makes key. Once there, brings the window forward.
 private func follow(_ pid: pid_t, name: String) {
     let model = AppState.shared.displays
     guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
-    let windows = normalWindows(of: pid, [.optionAll])
-    let main = mainWindowID(of: pid)
-    let candidates = windows.contains(main) ? [main] + windows : windows
-    guard let (window, space, display) = candidates.lazy.compactMap({ wid -> (UInt32, UInt64, Display)? in
-        let sid = dinky_window_space_id(wid)
-        return model.display(containingSpace: sid).map { (wid, sid, $0) }
-    }).first else {
+
+    let resolved: (window: UInt32?, space: UInt64, display: Display)? = {
+        if let known = AppState.shared.coordinator?.model.windows {
+            let matching = known.values.compactMap { w -> (id: UInt32, space: UInt64)? in
+                guard w.pid == pid && w.isNormal else { return nil }
+                let sid = dinky_window_space_id(w.id)
+                return model.display(containingSpace: sid) != nil ? (w.id, sid) : nil
+            }
+            if let first = matching.first, matching.allSatisfy({ $0.space == first.space }),
+               let display = model.display(containingSpace: first.space) {
+                return (matching.count == 1 ? first.id : nil, first.space, display)
+            }
+        }
+        let windows = normalWindows(of: pid, [.optionAll])
+        let main = mainWindowID(of: pid)
+        let candidates = windows.contains(main) ? [main] + windows : windows
+        return candidates.lazy.compactMap { wid -> (UInt32?, UInt64, Display)? in
+            let sid = dinky_window_space_id(wid)
+            return model.display(containingSpace: sid).map { (wid, sid, $0) }
+        }.first
+    }()
+
+    guard let (targetWindow, space, display) = resolved else {
         return log("activate \(name): not followed, no display has its windows' Spaces \(windowSpaces(of: pid))")
     }
     guard space != display.currentSpaceID,
-          switchSpace(toSpaceID: space, on: display, landed: { bringForward(window, of: pid, name: name) }) else {
+          switchSpace(toSpaceID: space, on: display, landed: { bringForward(targetWindow, of: pid, onSpace: space, name: name) }) else {
         return log("activate \(name): not followed, already on Space \(space)")
     }
     let numbers = AppState.shared.numbers
@@ -193,16 +304,31 @@ private func follow(_ pid: pid_t, name: String) {
     noteFollow(text)
 }
 
-// macOS activates an app on the Space a swipe lands on, and on any Space a retargeted switch stopped on, and the
-// arrival rule takes the first of those for its own. One of them can leave another app in front of the one the user
-// chose: one whose window is on top there, or one picked on a Space passed on the way that also has a window here.
-// Focus the window once the display is on its Space.
-private func bringForward(_ window: UInt32, of pid: pid_t, name: String) {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid || frontWindowID() != window else { return }
-    log("activate \(name): brought its window forward after the switch")
-    if let coordinator = AppState.shared.coordinator, coordinator.model.windows[window] != nil {
-        coordinator.focus(window)
+private func bringForward(_ window: UInt32?, of pid: pid_t, onSpace space: UInt64, name: String) {
+    let frontIsTarget = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    let target: UInt32?
+    if let window {
+        if frontIsTarget {
+            let focused = dinky_border_focused_window()
+            if focused == window || (focused == 0 && frontWindowID() == window) { return }
+        }
+        target = window
     } else {
-        focusWindow(pid: pid, id: window)
+        guard !frontIsTarget else { return }
+        let main = mainWindowID(of: pid)
+        target = (main != 0 && dinky_window_space_id(main) == space) ? main
+            : AppState.shared.coordinator?.workspaces[space]?.focused.flatMap { id in
+                AppState.shared.coordinator?.model.windows[id]?.pid == pid ? id : nil
+            } ?? normalWindows(of: pid, [.optionOnScreenOnly]).first
+    }
+    guard let target else {
+        NSRunningApplication(processIdentifier: pid)?.activate()
+        return
+    }
+    log("activate \(name): brought its window forward after the switch")
+    if let coordinator = AppState.shared.coordinator, coordinator.model.windows[target] != nil {
+        coordinator.focus(target)
+    } else {
+        focusWindow(pid: pid, id: target)
     }
 }

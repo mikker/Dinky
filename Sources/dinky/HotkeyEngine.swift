@@ -3,36 +3,91 @@ import CoreGraphics
 import DinkyConfig
 import Foundation
 
-/// One key-down event tap with per-mode bindings. A bound key is swallowed and its command list
-/// handed to `onCommands`, except in apps excluded by that binding; anything else passes through
-/// untouched. Mode commands are the caller's job: it sees `mode service` among the commands and
-/// calls `setMode`.
-final class HotkeyEngine {
+struct AppSwitcherTracker {
+    private(set) var active = false
+
+    mutating func reset() { active = false }
+
+    mutating func handleKeyDown(keycode: Int64, flags: CGEventFlags) {
+        if keycode == 48 {
+            if flags.contains(.maskCommand), !flags.contains(.maskControl), !flags.contains(.maskAlternate) { active = true }
+        } else if active, keycode == 53 || keycode == 12 || keycode == 4 {
+            active = false
+        }
+    }
+
+    mutating func handleFlagsChanged(flags: CGEventFlags) -> Bool {
+        guard active, !flags.contains(.maskCommand) else { return false }
+        active = false
+        return true
+    }
+}
+
+/// Key/mouse event tap on its own high-priority run loop so main-thread work never stalls input.
+final class HotkeyEngine: @unchecked Sendable {
     private let onCommands: ([String]) -> Void
+    private let lock = NSLock()
     private var modes: [String: [KeyPress: KeyBinding]] = [:]
     private var sides = ModifierSides()
-    private(set) var currentMode = "main"
-    var enabled = true
-    /// Called with the new mode's name and the previous one whenever the mode changes.
-    var onModeChange: ((_ mode: String, _ previous: String) -> Void)?
+    private var tapMode = "main"
+    private var pendingPredictions = 0
+    private var reportedMode = "main"
+    private var _enabled = true
+    private var frontmostBundleID: String?
+    private var frontObserver: NSObjectProtocol?
     private var tap: CFMachPort?
+    private var tapThread: Thread?
+    private var _onAppSwitcherCommit: (() -> Void)?
+    private var _onLeftMouseUp: ((CGPoint) -> Void)?
+    private var switcher = AppSwitcherTracker()
+
+    var currentMode: String { lock.withLock { reportedMode } }
+    var enabled: Bool {
+        get { lock.withLock { _enabled } }
+        set { lock.withLock { _enabled = newValue } }
+    }
+    var onModeChange: ((_ mode: String, _ previous: String) -> Void)?
+    var onAppSwitcherCommit: (() -> Void)? {
+        get { lock.withLock { _onAppSwitcherCommit } }
+        set { lock.withLock { _onAppSwitcherCommit = newValue } }
+    }
+    var onLeftMouseUp: ((CGPoint) -> Void)? {
+        get { lock.withLock { _onLeftMouseUp } }
+        set { lock.withLock { _onLeftMouseUp = newValue } }
+    }
 
     /// `onCommands` is called on the main queue with the binding's commands, in order.
     init(onCommands: @escaping ([String]) -> Void) {
         self.onCommands = onCommands
+        frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        frontObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.lock.withLock { self?.frontmostBundleID = app?.bundleIdentifier }
+        }
+    }
+
+    deinit {
+        if let frontObserver { NSWorkspace.shared.notificationCenter.removeObserver(frontObserver) }
     }
 
     /// Replaces all bindings and goes back to `main`.
     func load(modes: [String: Mode], sides: ModifierSides) {
-        self.sides = sides
-        self.modes = modes.mapValues { mode in
+        let compiled = modes.mapValues { mode in
             Dictionary(uniqueKeysWithValues: mode.bindings.map { (KeyPress($0.key), $0.value) })
+        }
+        lock.withLock {
+            self.sides = sides
+            self.modes = compiled
+            if self.pendingPredictions == 0 { self.tapMode = "main" }
         }
         enter("main")
     }
 
     func setMode(_ name: String) {
-        guard modes[name] != nil else {
+        let exists = lock.withLock { modes[name] != nil }
+        guard exists else {
             fputs("hotkeys: unknown mode '\(name)', staying in '\(currentMode)'\n", stderr)
             return
         }
@@ -40,44 +95,94 @@ final class HotkeyEngine {
     }
 
     private func enter(_ name: String) {
-        guard name != currentMode else { return }
-        let previous = currentMode
-        currentMode = name
-        onModeChange?(name, previous)
+        let previous: String? = lock.withLock {
+            if pendingPredictions == 0 { tapMode = name }
+            guard name != reportedMode else { return nil }
+            let old = reportedMode
+            reportedMode = name
+            return old
+        }
+        if let previous { onModeChange?(name, previous) }
     }
 
-    /// Creates the tap on the current run loop, unless it exists. False if it could not (Accessibility missing);
-    /// the caller reports that, since it tries again.
+    /// Creates the tap on a dedicated high-priority run loop, unless it exists. False if it could not
+    /// (Accessibility missing); the caller reports that, since it tries again.
     func start() -> Bool {
-        guard tap == nil else { return true }
+        if lock.withLock({ tap != nil }) { return true }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+            | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseUp.rawValue)
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: hotkeyCallback,
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
-        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        self.tap = tap
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            ready.signal()
+            CFRunLoopRun()
+        }
+        thread.name = "dinky.hotkeys"
+        thread.qualityOfService = .userInteractive
+        lock.withLock {
+            self.tap = tap
+            self.tapThread = thread
+            self.frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        }
+        thread.start()
+        ready.wait()
         return true
     }
 
-    /// The commands bound to this event in the current mode, if dinky should take it.
-    fileprivate func commands(for event: CGEvent) -> [String]? {
-        guard enabled, let press = KeyPress(event, sides: sides) else { return nil }
-        guard let binding = modes[currentMode]?[press],
-              binding.applies(to: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { return nil }
-        return binding.commands
+    func match(_ press: KeyPress) -> (commands: [String], predicted: Bool)? {
+        lock.withLock {
+            guard _enabled, let binding = modes[tapMode]?[press],
+                  binding.applies(to: frontmostBundleID) else { return nil }
+            if let next = binding.commands.compactMap({ line -> String? in
+                let parts = line.split(whereSeparator: \.isWhitespace)
+                guard parts.count == 2, parts[0] == "mode" else { return nil }
+                let target = String(parts[1])
+                return modes[target] != nil ? target : nil
+            }).last {
+                tapMode = next
+                pendingPredictions += 1
+                return (binding.commands, true)
+            }
+            return (binding.commands, false)
+        }
+    }
+
+    func dispatch(_ commands: [String], predicted: Bool) {
+        onCommands(commands)
+        guard predicted else { return }
+        lock.withLock {
+            pendingPredictions = max(0, pendingPredictions - 1)
+            if pendingPredictions == 0 { tapMode = reportedMode }
+        }
     }
 
     fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            switcher.reset()
+            if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard type == .keyDown, let commands = commands(for: event) else { return Unmanaged.passUnretained(event) }
-        // Run the commands after the callback returns, so slow commands never time the tap out.
-        DispatchQueue.main.async { self.onCommands(commands) }
-        return nil
+        if type == .flagsChanged {
+            if switcher.handleFlagsChanged(flags: event.flags) { onAppSwitcherCommit?() }
+            return Unmanaged.passUnretained(event)
+        }
+        if type == .leftMouseUp {
+            onLeftMouseUp?(event.location)
+            return Unmanaged.passUnretained(event)
+        }
+        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+        if let press = KeyPress(event, sides: lock.withLock({ sides })), let matched = match(press) {
+            DispatchQueue.main.async { self.dispatch(matched.commands, predicted: matched.predicted) }
+            return nil
+        }
+        switcher.handleKeyDown(keycode: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags)
+        return Unmanaged.passUnretained(event)
     }
 }
 

@@ -71,20 +71,30 @@ func keyboardWindowID() -> UInt32? {
 /// window, which can still be one on another Space when the activation lands. This is the primitive for windows
 /// no tree models (e.g. `focusOnScreen` when the coordinator is not running); a window the coordinator models is
 /// focused through `Coordinator.focus(_:)`, which also arms the grace against stale focus reads.
+private let fallbackFocusQueue = DispatchQueue(label: "dinky.focus.fallback", qos: .userInteractive)
+
 func focusWindow(pid: pid_t, id: UInt32) {
     // Focus is on a window again, even when it is the one that had it before a `focus-monitor`.
     AppState.shared.displays.focusOverride = nil
     if AppState.shared.displays.display(ofWindow: id) != nil {
         noteOwnSwitch()
     }
-    if let element = axWindow(pid: pid, wid: id, timeout: FrameApplier.timeout) {
-        // Raise alone makes the window main; the app's key window can stay one on another Space, and the
-        // next command would then act on that one. Make this window main and key explicitly.
-        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    if let applier = AppState.shared.coordinator?.applier {
+        applier.focus(pid: pid, id: id)
+        return
     }
-    NSRunningApplication(processIdentifier: pid)?.activate()
+    fallbackFocusQueue.async {
+        if let element = axWindow(pid: pid, wid: id, timeout: FrameApplier.timeout) {
+            // Raise alone makes the window main; the app's key window can stay one on another Space, and the
+            // next command would then act on that one. Make this window main and key explicitly.
+            AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        }
+        DispatchQueue.main.async {
+            NSRunningApplication(processIdentifier: pid)?.activate()
+        }
+    }
 }
 
 /// Activates Finder when `display` has no window to focus, as macOS does on an empty Space with the desktop shown.
