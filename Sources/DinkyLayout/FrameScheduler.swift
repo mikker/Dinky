@@ -47,7 +47,8 @@ public final class FrameScheduler: @unchecked Sendable {
     private let prepare: (Int32) -> Void
     private let beforeBatch: (Int32) -> Void
     private let read: (FrameJob) -> CGRect?
-    private let write: (FrameJob) -> Void
+    private let write: (FrameJob, CGRect?) -> Void
+    private let stepWrite: (FrameJob) -> Void
     private let move: (FrameJob) -> Void
     private let alive: (Int32) -> Bool
 
@@ -60,19 +61,24 @@ public final class FrameScheduler: @unchecked Sendable {
     private var generation = 0
 
     /// `prepare` runs once per process before its first write; `read`, `write` and `move` (position only)
-    /// run on that process's queue. `beforeBatch` refreshes app state before every nonempty drain.
+    /// run on that process's queue. `beforeBatch` refreshes app state before every full layout pass and at
+    /// the start of an animation burst. `writeWithCurrent`, when provided, receives the frame just read before
+    /// an initial write and `nil` on a retry so callers can skip unchanged AX attributes on initial writes.
     /// `alive` says whether a process is still running.
     public init(settle: TimeInterval = 0.1, prepare: @escaping (Int32) -> Void = { _ in },
                 beforeBatch: @escaping (Int32) -> Void = { _ in },
                 alive: @escaping (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM },
                 read: @escaping (FrameJob) -> CGRect?, write: @escaping (FrameJob) -> Void,
+                writeWithCurrent: ((FrameJob, CGRect?) -> Void)? = nil,
+                stepWrite: ((FrameJob) -> Void)? = nil,
                 move: ((FrameJob) -> Void)? = nil) {
         self.settle = settle
         self.prepare = prepare
         self.beforeBatch = beforeBatch
         self.alive = alive
         self.read = read
-        self.write = write
+        self.write = writeWithCurrent ?? { job, _ in write(job) }
+        self.stepWrite = stepWrite ?? write
         self.move = move ?? write
     }
 
@@ -198,13 +204,23 @@ public final class FrameScheduler: @unchecked Sendable {
         // An interrupted write may never have reached the window. Do not reuse its known-size shortcut.
         if app.writtenGeneration != generation {
             app.written = [:]
+            app.stepsPrepared = false
             app.writtenGeneration = generation
         }
-        if needsPrepare { prepare(app.pid) }
-        if !steps.isEmpty || !jobs.isEmpty { beforeBatch(app.pid) }
+        if needsPrepare {
+            prepare(app.pid)
+            app.stepsPrepared = false
+        }
+        if !jobs.isEmpty {
+            beforeBatch(app.pid)
+            app.stepsPrepared = false
+        } else if !steps.isEmpty && !app.stepsPrepared {
+            beforeBatch(app.pid)
+            app.stepsPrepared = true
+        }
         for job in steps {
             guard lock.withLock({ self.generation == generation }) else { break }
-            app.written[job.id] == job.frame.size ? move(job) : write(job)
+            app.written[job.id] == job.frame.size ? move(job) : stepWrite(job)
             app.written[job.id] = job.frame.size
             app.stepSizes[job.id, default: []].insert(job.frame.size)
         }
@@ -233,40 +249,78 @@ public final class FrameScheduler: @unchecked Sendable {
         var results = jobs.map { job in
             let current = read(job), target = reachable(job)
             let write = live(job) && !(current?.isClose(to: target, within: 1) ?? false)
-            if write { self.write(job) }
+            if write { self.write(job, current) }
             return FrameResult(job: job, target: target, got: current, written: write)
         }
         let written = results.indices.filter { results[$0].written }
         guard !written.isEmpty else { return results }
-        wait()
-        for i in written { results[i].got = read(results[i].job) }
+        settleAndRead(&results, indices: written, isRetry: false, live: live)
 
         // Only windows that answered and landed elsewhere; an unreadable (possibly hung) one is not worth a second try.
         let misses = written.filter { i in results[i].got.map { !$0.isClose(to: results[i].target, within: 2) } ?? false }
         for i in misses {
             guard live(results[i].job) else { continue }
-            write(results[i].job)
+            write(results[i].job, nil)
             results[i].retried = true
         }
         let retried = misses.filter { results[$0].retried }
         guard !retried.isEmpty else { return results }
-        wait()
+        settleAndRead(&results, indices: retried, isRetry: true, live: live)
         for i in retried {
-            results[i].got = read(results[i].job)
             guard live(results[i].job) else { continue }
             recordMinimum(results[i], stepSizes: stepSizes[results[i].job.id] ?? [])
         }
         return results
     }
 
+    /// Progressive settle (15%, 45%, 100%). Clean windows confirm on two consecutive matches; retries and
+    /// windows with refusal history wait the full `settle`.
+    private func settleAndRead(_ results: inout [FrameResult], indices: [Int], isRetry: Bool, live: (FrameJob) -> Bool) {
+        guard settle > 0 else {
+            for i in indices { results[i].got = read(results[i].job) }
+            return
+        }
+        let requireFullSettle: Set<Int> = isRetry ? Set(indices) : lock.withLock {
+            Set(indices.filter { i in
+                let id = results[i].job.id
+                return minimums[id] != nil || candidates[id] != nil
+            })
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let checkpoints: [TimeInterval] = [settle * 0.15, settle * 0.45, settle]
+        var pending = indices
+        var matchedOnce: Set<Int> = []
+
+        for (stepIndex, checkpoint) in checkpoints.enumerated() where !pending.isEmpty {
+            let now = ProcessInfo.processInfo.systemUptime
+            let delay = (start + checkpoint) - now
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+
+            let isLast = stepIndex == checkpoints.count - 1
+            var stillWaiting: [Int] = []
+            for i in pending {
+                if !isLast, requireFullSettle.contains(i) {
+                    if live(results[i].job) { stillWaiting.append(i) } else { results[i].got = read(results[i].job) }
+                    continue
+                }
+                let got = read(results[i].job)
+                results[i].got = got
+                guard live(results[i].job), let got else { continue }
+                if got.isClose(to: results[i].target, within: 2) {
+                    if !isLast, matchedOnce.insert(i).inserted { stillWaiting.append(i) }
+                } else {
+                    matchedOnce.remove(i)
+                    if !isLast { stillWaiting.append(i) }
+                }
+            }
+            pending = stillWaiting
+        }
+    }
+
     /// The job's frame grown to the window's recorded minimum size: as close as the window will come.
     private func reachable(_ job: FrameJob) -> CGRect {
         guard let minimum = minimumSizes[job.id] else { return job.frame }
         return CGRect(origin: job.frame.origin, size: job.frame.size.grown(to: minimum))
-    }
-
-    private func wait() {
-        if settle > 0 { Thread.sleep(forTimeInterval: settle) }
     }
 
     /// A window that came back larger than asked, where it was put, may have a minimum size in that dimension. It
@@ -332,6 +386,8 @@ public final class FrameScheduler: @unchecked Sendable {
         var stepSizes: [WindowID: Set<CGSize>] = [:]
         var scheduled = false
         var prepared = false
+        /// Whether `beforeBatch` has already refreshed app state for the current uninterrupted animation burst. Queue only.
+        var stepsPrepared = false
         /// The process quit. Each drain prepares again, in case the pid is a new process's by then, and the queue
         /// is dropped once idle.
         var forgotten = false

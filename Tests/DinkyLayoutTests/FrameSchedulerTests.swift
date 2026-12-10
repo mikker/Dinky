@@ -374,12 +374,16 @@ struct FrameSchedulerTests {
 
     @Test func `Plain tiles need no raises`() {
         let layout = workspace(3, gaps: Gaps(all: 8)).layout()
+        #expect(!layout.hasOverlaps)
         #expect(layout.raises(current: [3, 1, 2]) == [])
-        #expect(workspace(3).layout().raises(current: [2, 3, 1]) == [])
+        let tight = workspace(3).layout()
+        #expect(!tight.hasOverlaps)
+        #expect(tight.raises(current: [2, 3, 1]) == [])
     }
 
     @Test func `Accordion raises only when order differs`() {
         let layout = workspace(3, algorithm: .dwindle(.accordion)).layout()
+        #expect(layout.hasOverlaps)
         #expect(layout.order == [3, 2, 1])
         #expect(layout.raises(current: [3, 99, 2, 1]) == [])
         #expect(layout.raises(current: [1, 2, 3]) == [2, 3], "1 is already below 2, so only 2 and 3 go up")
@@ -469,5 +473,87 @@ struct FrameSchedulerStepTests {
         let results = submitAndWait(scheduler, [job(1, 10, 50)])
         #expect(results[0].retried)
         #expect(scheduler.minimumSizes[10] == nil)
+    }
+
+    @Test func `Animation steps run beforeBatch once per burst, reset on cancel, and use stepWrite`() {
+        let lock = NSLock()
+        var batches = 0, stepWrites = 0, fullWrites = 0
+        let firstStarted = DispatchSemaphore(value: 0), releaseFirst = DispatchSemaphore(value: 0)
+        let stepDone = DispatchSemaphore(value: 0)
+        let scheduler = FrameScheduler(
+            settle: 0,
+            beforeBatch: { _ in lock.withLock { batches += 1 } },
+            read: { $0.frame },
+            write: { _ in lock.withLock { fullWrites += 1 } },
+            stepWrite: { _ in
+                let n = lock.withLock { stepWrites += 1; return stepWrites }
+                if n == 1 { firstStarted.signal(); releaseFirst.wait() }
+                stepDone.signal()
+            }
+        )
+        var s1 = job(1, 10, 0); s1.frame.size.width = 120
+        var s2 = job(1, 10, 10); s2.frame.size.width = 140
+        var s3 = job(1, 10, 20); s3.frame.size.width = 160
+        scheduler.step([s1])
+        #expect(firstStarted.wait(timeout: .now() + 2) == .success)
+        scheduler.step([s2])
+        releaseFirst.signal()
+        #expect(stepDone.wait(timeout: .now() + 2) == .success)
+        #expect(stepDone.wait(timeout: .now() + 2) == .success)
+        #expect(lock.withLock { (batches, stepWrites, fullWrites) } == (1, 2, 0))
+
+        scheduler.cancel()
+        scheduler.step([s3])
+        #expect(stepDone.wait(timeout: .now() + 2) == .success)
+        #expect(lock.withLock { batches } == 2)
+
+        _ = submitAndWait(scheduler, [job(1, 10, 50)])
+        #expect(lock.withLock { batches } == 3)
+    }
+
+    @Test func `Adaptive settle confirms on two matches, retries bounce-back with nil previous, and full-settles after refusal`() {
+        let lock = NSLock()
+        let initial = CGRect(x: 0, y: 0, width: 100, height: 100)
+        var reads = 0, actual = initial, previousSeen: [CGRect?] = [], refuse = false
+        let scheduler = FrameScheduler(
+            settle: 0.04,
+            read: { _ in lock.withLock { reads += 1; return actual } },
+            write: { _ in },
+            writeWithCurrent: { job, previous in
+                lock.withLock {
+                    previousSeen.append(previous)
+                    actual = refuse ? CGRect(origin: job.frame.origin, size: CGSize(width: 574, height: 100)) : job.frame
+                }
+            }
+        )
+        #expect(submitAndWait(scheduler, [job(1, 10, 100)]).map(\.matched) == [true])
+        #expect(lock.withLock { reads } == 3)
+        #expect(lock.withLock { previousSeen } == [initial])
+
+        // Refusal records history, forcing the next clean pass to skip early reads and read once at full settle.
+        lock.withLock { refuse = true }
+        _ = submitAndWait(scheduler, [job(1, 10, 0, width: 300)])
+        lock.withLock { reads = 0; refuse = false }
+        #expect(submitAndWait(scheduler, [job(1, 10, 100, width: 600)]).map(\.matched) == [true])
+        #expect(lock.withLock { reads } == 2)
+
+        // Bounce-back after checkpoint 1 triggers a retry with previous == nil (1 pre + 3 first + 1 retry = 5 reads).
+        var bounceReads = 0, bouncePrevious: [CGRect?] = []
+        let bouncing = FrameScheduler(
+            settle: 0.04,
+            read: { job in
+                lock.withLock {
+                    bounceReads += 1
+                    if bounceReads == 1 { return initial }
+                    if bounceReads == 2 { return job.frame }
+                    return CGRect(x: 0, y: 0, width: 574, height: 100)
+                }
+            },
+            write: { _ in },
+            writeWithCurrent: { _, previous in lock.withLock { bouncePrevious.append(previous) } }
+        )
+        #expect(submitAndWait(bouncing, [job(1, 10, 100)]).map(\.retried) == [true])
+        #expect(lock.withLock { bouncePrevious } == [initial, nil])
+        #expect(lock.withLock { bounceReads } == 5)
     }
 }
