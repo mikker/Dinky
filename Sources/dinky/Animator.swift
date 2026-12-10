@@ -11,6 +11,7 @@ final class Animator: NSObject {
         var animation: FrameAnimation
         let pid: pid_t
         var key: UInt64
+        var lastFrame: CGRect?
     }
 
     private let applier: FrameApplier
@@ -143,10 +144,14 @@ final class Animator: NSObject {
         var jobs: [FrameJob] = [], arrived: [WindowID] = []
         for (id, entry) in entries {
             let done = entries[id]!.animation.step(spring, dt: dt, timeout: timeout)
-            jobs.append(FrameJob(pid: entry.pid, id: id, frame: entries[id]!.animation.frame))
+            let frame = entries[id]!.animation.frame
+            if frame != entry.lastFrame {
+                entries[id]?.lastFrame = frame
+                jobs.append(FrameJob(pid: entry.pid, id: id, frame: frame))
+            }
             if done { entries[id] = nil; arrived.append(id) }
         }
-        applier.step(jobs)
+        if !jobs.isEmpty { applier.step(jobs) }
         if !arrived.isEmpty { onArrive(arrived) }
         finishArrived()
         if entries.isEmpty {

@@ -38,6 +38,19 @@ extension Layout {
         return Array(stack.prefix(n).reversed())
     }
 
+    /// Whether any two tiles in this layout overlap (e.g. accordion or fullscreen). Plain tiles return false,
+    /// allowing callers to skip on-screen stacking queries completely.
+    public var hasOverlaps: Bool {
+        guard order.count > 1 else { return false }
+        for i in 0..<(order.count - 1) {
+            guard let a = frames[order[i]] else { continue }
+            for j in (i + 1)..<order.count {
+                if let b = frames[order[j]], !a.intersection(b).isEmpty { return true }
+            }
+        }
+        return false
+    }
+
     private func overlaps(_ a: WindowID, _ b: WindowID) -> Bool {
         !frames[a]!.intersection(frames[b]!).isEmpty
     }

@@ -23,6 +23,9 @@ final class FrameApplier {
     /// Application Support, so the write-settle-retry chain that discovers a minimum runs once per app ever.
     private var appMinimums: [String: CGSize] = [:]
     private let raiseQueue = DispatchQueue(label: "dinky.frames.raise")
+    /// Per-process focus queues so a hung app cannot stall focusing windows of other apps.
+    private var focusQueues: [pid_t: DispatchQueue] = [:]
+    private var focusGeneration = 0
     /// A pass's raise waits for its slowest app, so a newer pass can raise first; the older one is then skipped.
     private let passes = LatestPasses()
     private let writes = FrameWrites()
@@ -37,9 +40,14 @@ final class FrameApplier {
         scheduler = FrameScheduler(
             beforeBatch: { pid in Self.suppressEnhancedUI(pid) },
             read: { [unowned self] job in withElement(pid: job.pid, id: job.id, frame) ?? nil },
-            write: { [unowned self] job in
+            write: { _ in },
+            writeWithCurrent: { [unowned self] job, previous in
                 guard let permit = writes.permit else { return }
-                withElement(pid: job.pid, id: job.id) { write(job.frame, to: $0, permit: permit) }
+                withElement(pid: job.pid, id: job.id) { write(job.frame, previous: previous, to: $0, permit: permit) }
+            },
+            stepWrite: { [unowned self] job in
+                guard let permit = writes.permit else { return }
+                withElement(pid: job.pid, id: job.id) { stepWrite(job.frame, to: $0, permit: permit) }
             },
             move: { [unowned self] job in
                 guard let permit = writes.permit else { return }
@@ -82,7 +90,10 @@ final class FrameApplier {
 
     /// Forgets a process that quit: its elements and its queue, so a new process given the same pid starts afresh.
     func forget(pid: pid_t) {
-        lock.withLock { elements = elements.filter { $0.key.pid != pid } }
+        lock.withLock {
+            elements = elements.filter { $0.key.pid != pid }
+            focusQueues[pid] = nil
+        }
         scheduler.forget(pid: pid)
     }
 
@@ -103,6 +114,40 @@ final class FrameApplier {
     func updateLayoutState(enabled: Bool, overview: Bool) {
         let state: FrameWrites.State = !enabled ? .restoration : overview ? .overview : .layout
         if writes.transition(to: state) { scheduler.cancel() }
+    }
+
+    /// Focuses a window through its cached AX element on a per-app queue off the main thread, then activates
+    /// its app if another app was frontmost. Rapid focus requests coalesce: superseded entries exit before
+    /// each AX call, and a hung app cannot stall focusing any other app.
+    func focus(pid: pid_t, id: WindowID) {
+        let (generation, queue) = lock.withLock { () -> (Int, DispatchQueue) in
+            focusGeneration &+= 1
+            let q = focusQueues[pid] ?? {
+                let created = DispatchQueue(label: "dinky.frames.focus.\(pid)", qos: .userInteractive)
+                focusQueues[pid] = created
+                return created
+            }()
+            return (focusGeneration, q)
+        }
+        queue.async { [self] in
+            guard lock.withLock({ focusGeneration == generation }) else { return }
+            withElement(pid: pid, id: id) { element in
+                guard lock.withLock({ focusGeneration == generation }) else { return .success }
+                let e1 = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+                if e1 == .invalidUIElement { return e1 }
+                guard lock.withLock({ focusGeneration == generation }) else { return .success }
+                let e2 = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                if e2 == .invalidUIElement { return e2 }
+                guard lock.withLock({ focusGeneration == generation }) else { return .success }
+                return AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            }
+            guard lock.withLock({ focusGeneration == generation }) else { return }
+            DispatchQueue.main.async {
+                guard self.lock.withLock({ self.focusGeneration == generation }),
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier != pid else { return }
+                NSRunningApplication(processIdentifier: pid)?.activate()
+            }
+        }
     }
 
     /// Writes one step of an animation: no readback, no retry, no raising.
@@ -144,6 +189,7 @@ final class FrameApplier {
     }
 
     private func raiseIntoOrder(_ layout: Layout, pids: [WindowID: pid_t], front: WindowID?, pass: Int, permit: Int) {
+        guard layout.hasOverlaps else { return }
         raiseQueue.async { [passes] in
             guard self.writes.allows(permit), passes.isLatest(pass, for: layout.order) else { return }
             var ids = layout.raises(current: onScreenOrder())
@@ -243,7 +289,7 @@ final class FrameApplier {
     /// reopened. So when the app calls the cached element invalid, it is looked up again and `body` runs once more.
     /// Nil when the window has no element.
     @discardableResult
-    private func withElement<T>(pid: pid_t, id: WindowID, _ body: (AXUIElement) -> (T, AXError)) -> T? {
+    func withElement<T>(pid: pid_t, id: WindowID, _ body: (AXUIElement) -> (T, AXError)) -> T? {
         let key = Key(pid: pid, id: id)
         let cached = lock.withLock { elements[key] }
         guard let element = cached ?? lookUp(key) else { return nil }
@@ -269,11 +315,36 @@ final class FrameApplier {
     }
 
     // Size, position, size: the first size lets a window near the screen edge move, the second
-    // fixes the size if the move clamped it. Stops at an invalid element, which takes no writes.
-    private func write(_ frame: CGRect, to element: AXUIElement, permit: Int) -> AXError {
+    // fixes the size if the move clamped it. When the previous read shows only origin or only size changed,
+    // send just that single attribute (retries clear `previous` and run the full three-call sequence).
+    private func write(_ frame: CGRect, previous: CGRect?, to element: AXUIElement, permit: Int) -> AXError {
+        if let previous {
+            let sameSize = abs(previous.width - frame.width) <= 0.5 && abs(previous.height - frame.height) <= 0.5
+            let sameOrigin = abs(previous.minX - frame.minX) <= 0.5 && abs(previous.minY - frame.minY) <= 0.5
+            if sameSize && !sameOrigin {
+                return move(frame.origin, to: element, permit: permit)
+            }
+            if sameOrigin && !sameSize {
+                guard writes.allows(permit) else { return .success }
+                var size = frame.size
+                return AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+            }
+        }
         var size = frame.size, origin = frame.origin
         let sizeValue = AXValueCreate(.cgSize, &size)!, originValue = AXValueCreate(.cgPoint, &origin)!
         for (attribute, value) in [(kAXSizeAttribute, sizeValue), (kAXPositionAttribute, originValue), (kAXSizeAttribute, sizeValue)] {
+            guard writes.allows(permit) else { return .success }
+            let error = AXUIElementSetAttributeValue(element, attribute as CFString, value)
+            if error == .invalidUIElement { return error }
+        }
+        return .success
+    }
+
+    // Lighter two-call write for mid-glide animation frames; the final full pass still runs `write`.
+    private func stepWrite(_ frame: CGRect, to element: AXUIElement, permit: Int) -> AXError {
+        var size = frame.size, origin = frame.origin
+        let sizeValue = AXValueCreate(.cgSize, &size)!, originValue = AXValueCreate(.cgPoint, &origin)!
+        for (attribute, value) in [(kAXSizeAttribute, sizeValue), (kAXPositionAttribute, originValue)] {
             guard writes.allows(permit) else { return .success }
             let error = AXUIElementSetAttributeValue(element, attribute as CFString, value)
             if error == .invalidUIElement { return error }
@@ -289,12 +360,14 @@ final class FrameApplier {
 
     private func frame(_ element: AXUIElement) -> (CGRect?, AXError) {
         var origin = CGPoint.zero, size = CGSize.zero
-        // One variable per copy: a second copy into the same one overwrites the first without releasing it.
-        var position: CFTypeRef?, extent: CFTypeRef?
-        var error = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position)
-        guard error == .success, AXValueGetValue(position as! AXValue, .cgPoint, &origin) else { return (nil, error) }
-        error = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &extent)
-        guard error == .success, AXValueGetValue(extent as! AXValue, .cgSize, &size) else { return (nil, error) }
+        let (values, error) = axMultipleAttributes(element, [kAXPositionAttribute, kAXSizeAttribute])
+        guard error == .success, values.count == 2,
+              let pos = values[0], CFGetTypeID(pos) == AXValueGetTypeID(),
+              AXValueGetValue((pos as! AXValue), .cgPoint, &origin),
+              let ext = values[1], CFGetTypeID(ext) == AXValueGetTypeID(),
+              AXValueGetValue((ext as! AXValue), .cgSize, &size) else {
+            return (nil, error == .success ? .failure : error)
+        }
         return (CGRect(origin: origin, size: size), .success)
     }
 }

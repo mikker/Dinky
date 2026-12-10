@@ -8,10 +8,20 @@ struct WindowFacts: Equatable {
     var identifier: String?
 
     static func read(_ window: Window) -> WindowFacts? {
+        let attributes = [kAXTitleAttribute, kAXSubroleAttribute, "AXIdentifier"]
+        let readFrom: (AXUIElement) -> (WindowFacts?, AXError) = { element in
+            let (attrs, error) = axMultipleAttributes(element, attributes)
+            guard error == .success else { return (nil, error) }
+            let title = attrs[0] as? String ?? ""
+            let subrole = attrs[1] as? String
+            let identifier = (attrs[2] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return (WindowFacts(title: title, kind: windowKind(subrole: subrole), identifier: identifier), .success)
+        }
+        if let applier = AppState.shared.coordinator?.applier {
+            return applier.withElement(pid: window.pid, id: window.id, readFrom) ?? nil
+        }
         guard let element = axWindow(pid: window.pid, wid: window.id, timeout: FrameApplier.timeout) else { return nil }
-        return WindowFacts(title: axString(element, kAXTitleAttribute) ?? "",
-                           kind: windowKind(subrole: axString(element, kAXSubroleAttribute)),
-                           identifier: axString(element, "AXIdentifier").flatMap { $0.isEmpty ? nil : $0 })
+        return readFrom(element).0
     }
 }
 
@@ -115,4 +125,37 @@ func axString(_ element: AXUIElement, _ attribute: String) -> String? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
     return value as? String
+}
+
+func axMultipleAttributes(_ element: AXUIElement, _ attributes: [String]) -> ([CFTypeRef?], AXError) {
+    var values: CFArray?
+    let error = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
+    if error == .success, let array = values as? [AnyObject], array.count == attributes.count {
+        var decoded: [CFTypeRef?] = []
+        decoded.reserveCapacity(attributes.count)
+        for item in array {
+            if CFGetTypeID(item) == AXValueGetTypeID(), AXValueGetType(item as! AXValue) == .axError {
+                var axErr = AXError.success
+                if AXValueGetValue(item as! AXValue, .axError, &axErr), axErr == .invalidUIElement {
+                    return (Array(repeating: nil, count: attributes.count), .invalidUIElement)
+                }
+                decoded.append(nil)
+            } else {
+                decoded.append(item)
+            }
+        }
+        return (decoded, .success)
+    }
+    guard error == .attributeUnsupported || error == .notImplemented else {
+        return (Array(repeating: nil, count: attributes.count), error)
+    }
+    var result: [CFTypeRef?] = []
+    result.reserveCapacity(attributes.count)
+    for attr in attributes {
+        var value: CFTypeRef?
+        let single = AXUIElementCopyAttributeValue(element, attr as CFString, &value)
+        if single == .invalidUIElement { return (Array(repeating: nil, count: attributes.count), single) }
+        result.append(single == .success ? value : nil)
+    }
+    return (result, .success)
 }

@@ -16,19 +16,31 @@ final class ClassificationSettlement {
 extension Coordinator {
     /// Classify only once AX is usable or its settling interval expires. Rules run only on the final snapshot.
     func classify(_ window: Window) -> (floating: Bool, runsRules: Bool)? {
-        guard let element = axWindow(pid: window.pid, wid: window.id, timeout: FrameApplier.timeout) else {
+        let needsTitle = config.rules.contains { $0.match.title != nil }
+            || (config.borders.enabled && config.borders.rules.contains { $0.match.title != nil })
+        var attributes = [kAXSubroleAttribute, "AXIdentifier"]
+        if needsTitle { attributes.append(kAXTitleAttribute) }
+
+        let snapshot: (element: AXUIElement, subrole: String?, identifier: String?, title: String, resizable: Bool)? =
+            applier.withElement(pid: window.pid, id: window.id) { element in
+                let (values, error) = axMultipleAttributes(element, attributes)
+                guard error == .success else { return (nil, error) }
+                var resizable: DarwinBoolean = false
+                let settableError = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable)
+                if settableError == .invalidUIElement { return (nil, settableError) }
+                let identifier = (values[1] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let title = needsTitle ? (values[2] as? String ?? "") : ""
+                return ((element, values[0] as? String, identifier, title, resizable.boolValue), .success)
+            } ?? nil
+
+        guard let snapshot else {
             return awaitClassification(window.id, unsettled: true) ? nil : (true, false)
         }
-        let subrole = axString(element, kAXSubroleAttribute)
-        let kind = windowKind(subrole: subrole) ?? .panel
-        var resizable: DarwinBoolean = false
-        AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable)
-        let title = axString(element, kAXTitleAttribute) ?? ""
-        let identifier = axString(element, "AXIdentifier").flatMap { $0.isEmpty ? nil : $0 }
+        let kind = windowKind(subrole: snapshot.subrole) ?? .panel
         // Standard windows can briefly refuse resizing while opening. Known dialogs and panels need no wait.
-        if awaitClassification(window.id, unsettled: subrole == nil || (kind == .normal && !resizable.boolValue)) { return nil }
-        return classify(window, kind: kind, resizable: resizable.boolValue, title: title, identifier: identifier,
-                        lacksFullscreen: lacksFullscreen(element, bundleID: window.bundleID))
+        if awaitClassification(window.id, unsettled: snapshot.subrole == nil || (kind == .normal && !snapshot.resizable)) { return nil }
+        return classify(window, kind: kind, resizable: snapshot.resizable, title: snapshot.title, identifier: snapshot.identifier,
+                        lacksFullscreen: lacksFullscreen(snapshot.element, bundleID: window.bundleID))
     }
 
     /// One deadline and one retry chain per window, shared by missing AX and incomplete AX facts.
