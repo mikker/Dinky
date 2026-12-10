@@ -88,10 +88,12 @@ extension Coordinator {
     /// Runs a command on the tree of a window (the focused one by default), focused in that tree, and applies
     /// what changed. Nil if the window is not tiled.
     func command<T>(on id: WindowID? = nil, _ change: (inout Workspace) -> T) -> T? {
-        let id = id ?? focusedWindow
+        let id = id ?? effectiveFocusedWindow
         guard let key = placements[id]?.space else { return nil }
-        edit(key) { $0.focus(id) }
-        let result = edit(key, change)
+        let result = edit(key) {
+            $0.focus(id)
+            return change(&$0)
+        }
         flush()
         return result
     }

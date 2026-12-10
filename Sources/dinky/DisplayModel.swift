@@ -123,7 +123,7 @@ final class DisplayModel {
         // The only display, without asking the front app over Accessibility which window has focus.
         if displays.count == 1 { return displays[0] }
         if let chosen = displays.first(where: { $0.uuid == focusOverride }) { return chosen }
-        let wid = wid ?? frontWindowID()
+        let wid = wid ?? AppState.shared.coordinator?.pendingFocusedWindow ?? frontWindowID()
         if wid != 0, let display = display(ofWindow: wid) { return display }
         if let cursor = CGEvent(source: nil)?.location, let display = displays.first(where: { $0.frame.contains(cursor) }) {
             return display

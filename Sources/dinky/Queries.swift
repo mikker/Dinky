@@ -32,7 +32,7 @@ func windowList() -> [WindowInfo] {
         guard w[kCGWindowLayer as String] as? Int == 0, (w[kCGWindowAlpha as String] as? Double ?? 0) > 0,
               window.app != "Dock", window.app != "WindowServer", window.pid != getpid(),
               window.frame.width > 40, window.frame.height > 40,
-              dinky_window_info(window.id).isOrderedIn else { return nil }
+              dinky_window_is_ordered_in(window.id) else { return nil }
         return window
     }
 }
@@ -40,19 +40,19 @@ func windowList() -> [WindowInfo] {
 /// The window a command acts on: the coordinator's focused window (the front app's frontmost document window
 /// on a visible Space), falling back to the front app's AX key window, which can still be one on another Space.
 func focusedWindowID() -> WindowID {
-    if let id = AppState.shared.coordinator?.focusedWindow, id != 0 { return id }
+    if let id = AppState.shared.coordinator?.effectiveFocusedWindow, id != 0 { return id }
     return frontWindowID()
 }
 
 func listWorkspaces(_ query: WorkspaceQuery) -> String {
     let now = QueryState()
-    let occupied = Set(now.windows.map(\.space))
+    let occupied: Set<UInt64>? = query.empty == nil ? nil : Set(now.windows.map(\.space))
     var rows: [[String: String]] = []
     for (n, sid) in now.numbers.sorted(by: { $0.key < $1.key }) {
         guard let i = now.displays.firstIndex(where: { $0.userSpaces.contains(sid) }), now.matches(query.monitors, i) else { continue }
         let visible = sid == now.displays[i].currentSpaceID
         if let only = query.visible, only != visible { continue }
-        if let empty = query.empty, empty == occupied.contains(sid) { continue }
+        if let only = query.empty, only == (occupied?.contains(sid) ?? false) { continue }
         rows.append(row(now.monitorValues(i).merging(now.workspaceValues(n, space: sid, on: now.displays[i])) { a, _ in a },
                         WorkspaceQuery.variables))
     }
@@ -114,14 +114,15 @@ private func row(_ values: [String: String], _ variables: [String]) -> [String: 
     return values
 }
 
-/// What the queries read, taken fresh once per query.
-private struct QueryState {
+/// What the queries read, taken fresh once per query. `windows` is lazy so `list-monitors` and
+/// `list-workspaces` (without `--empty`) skip the expensive CGWindowList(.optionAll) scan.
+private final class QueryState {
     let displays: [Display]
     let focused: Display?
     /// Workspace number to Space.
     let numbers: [Int: UInt64]
     /// Every listed window with the Space it is on, 0 for none.
-    let windows: [(window: WindowInfo, space: UInt64)]
+    lazy var windows: [(window: WindowInfo, space: UInt64)] = windowList().map { ($0, dinky_window_space_id($0.id)) }
 
     init() {
         let model = AppState.shared.displays
@@ -129,7 +130,6 @@ private struct QueryState {
         displays = model.displays
         focused = model.focusedDisplay()
         numbers = AppState.shared.numbers.binding
-        windows = windowList().map { ($0, dinky_window_space_id($0.id)) }
     }
 
     func matches(_ monitors: [MonitorSpec], _ index: Int) -> Bool {

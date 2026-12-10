@@ -133,12 +133,13 @@ enum Dispatcher {
     private static func resolve(_ target: WorkspaceTarget, relativeTo space: UInt64? = nil) throws(Refusal) -> Int {
         let model = AppState.shared.displays
         let numbers = AppState.shared.numbers
-        model.reconcile()
         switch target {
         case .number(let n):
+            if model.displays.isEmpty { model.reconcile() }
             guard (1...numbers.count).contains(n) else { throw Refusal("no workspace \(n), there are \(numbers.count)") }
             return n
         case .prev, .next:
+            model.reconcile()
             let display = space.flatMap { model.display(containingSpace: $0) } ?? model.focusedDisplay()
             guard let display, let current = numbers.number(of: space ?? targetSpaceID(on: display)) else {
                 throw Refusal("not on a numbered workspace")
@@ -167,7 +168,8 @@ enum Dispatcher {
             return .error("workspace \(n) has no Space; see `dinky doctor`")
         }
         // On screen and staying there; a switch still on its way is not, and takes `arrive` for when it lands.
-        let showing = display.currentSpaceID == space && targetSpaceID(on: display) == space
+        let currentSpace = dinky_current_space_id(display.uuid as CFString)
+        let showing = currentSpace == space && (SpaceSwitcher.shared.destination(on: display.uuid) ?? currentSpace) == space
         let elsewhere = model.focusedDisplay()?.uuid != display.uuid
         if showing, !elsewhere, landed == nil { return .ok("already on workspace \(n)") }
         // Arriving on a Space, macOS activates an app, which can be one whose window is on another Space when the
@@ -175,7 +177,14 @@ enum Dispatcher {
         let arrive = landed ?? {
             model.reconcile()
             guard let shown = model.displays.first(where: { $0.uuid == display.uuid }) else { return }
-            if !elsewhere, dinky_window_space_id(frontWindowID()) == shown.currentSpaceID { return }
+            if !elsewhere {
+                let focused = dinky_border_focused_window()
+                if focused != 0 {
+                    if dinky_window_space_id(focused) == shown.currentSpaceID { return }
+                } else if dinky_window_space_id(frontWindowID()) == shown.currentSpaceID {
+                    return
+                }
+            }
             _ = focus(shown, window: AppState.shared.coordinator?.workspace(on: shown)?.focused)
         }
         if showing {
@@ -222,7 +231,7 @@ enum Dispatcher {
     /// and in a scrolling layout its column. Anything but floating tiles a floating window first.
     private static func layout(_ names: [LayoutName], window: WindowID?) -> Reply {
         guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
-        let id = window ?? coordinator.focusedWindow
+        let id = window ?? coordinator.effectiveFocusedWindow
         guard let floating = coordinator.isFloating(id) else { return .error("layout: no window dinky manages is focused") }
         var current: [LayoutName] = floating ? [.floating] : [.tiling]
         if !floating, let (container, axis) = coordinator.layoutContainer(of: id) {
@@ -243,7 +252,7 @@ enum Dispatcher {
     /// tiling a floating window first.
     private static func workspaceLayout(_ names: [WorkspaceLayoutName], window: WindowID?) -> Reply {
         guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
-        let id = window ?? coordinator.focusedWindow
+        let id = window ?? coordinator.effectiveFocusedWindow
         guard let floating = coordinator.isFloating(id) else { return .error("workspace-layout: no window dinky manages is focused") }
         if floating { coordinator.setFloating(id, false) }
         guard let algorithm = coordinator.tilingAlgorithm(of: id) else { return .error("workspace-layout: the window is not tiled") }
@@ -292,7 +301,7 @@ enum Dispatcher {
             // Let the caller perform --follow even when no move is needed.
             return follow ? nil : .ok("window \(wid) is already on \(destination)")
         }
-        let refocusFrom: UInt64? = !follow && wid == AppState.shared.coordinator?.focusedWindow ? source : nil
+        let refocusFrom: UInt64? = !follow && wid == AppState.shared.coordinator?.effectiveFocusedWindow ? source : nil
         let from = AppState.shared.displays.display(ofWindow: wid)
         if let error = move(wid, to: space, arriving: destination) { return error }
         if let from { keepOffset(of: wid, from: from, to: to) }
@@ -316,7 +325,7 @@ enum Dispatcher {
     private static func move(_ wid: WindowID, to space: UInt64, arriving destination: String) -> Reply? {
         var ids = [wid]
         guard dinky_move_windows_to_space(&ids, 1, space) else { return .error("move failed") }
-        guard waitUntil(0.5, { dinky_window_space_id(wid) == space }) else {
+        guard waitUntil(0.5, interval: 2_000, { dinky_window_space_id(wid) == space }) else {
             return .error("window \(wid) did not arrive on \(destination)")
         }
         return nil

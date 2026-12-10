@@ -17,7 +17,7 @@ extension Dispatcher {
         }
         if let id = found { return focus(window: id) }
         let model = AppState.shared.displays
-        if boundaries == .allMonitorsOuterFrame, let from = model.display(ofWindow: coordinator.focusedWindow) {
+        if boundaries == .allMonitorsOuterFrame, let from = model.display(ofWindow: coordinator.effectiveFocusedWindow) {
             let line = displays(inLineWith: from, direction.orientation, model.displays)
             let index = line.firstIndex(of: from)! + (direction.isForward ? 1 : -1)
             if line.indices.contains(index) { return enter(line[index], from: direction) }
@@ -136,7 +136,8 @@ extension Dispatcher {
         guard let main = model.displays.first(where: \.isMain) ?? model.displays.first else { return .error("no display") }
         let onSpace = Set(dinky_space_window_ids(main.currentSpaceID, false).map(\.uint32Value))
         let windows = windowList().filter { onSpace.contains($0.id) }
-        guard let front = windows.first(where: { $0.id == frontWindowID() }) else { return .error("no focused window") }
+        let frontID = AppState.shared.coordinator?.pendingFocusedWindow ?? frontWindowID()
+        guard let front = windows.first(where: { $0.id == frontID }) else { return .error("no focused window") }
         let from = CGPoint(x: front.frame.midX, y: front.frame.midY)
         let candidates = windows.filter { w in
             let dx = w.frame.midX - from.x, dy = w.frame.midY - from.y

@@ -85,6 +85,8 @@ final class Coordinator {
     private var snap: Set<UInt64> = []
     /// While set, `flush` leaves the trees for later. See `spacesShown`.
     private var holding = false
+    /// Trailing debounce for delayed focus syncs across bursts of front-app and reorder events.
+    private var delayedFocusWork: DispatchWorkItem?
 
     init(displays: DisplayModel, config: Config, applier: FrameApplier = FrameApplier(),
          windowFacts: WindowFactsCache = WindowFactsCache(), model: WindowModel = WindowModel()) {
@@ -171,7 +173,8 @@ final class Coordinator {
 
     private func handle(_ event: WindowEvent) {
         // Detected here, not in the border manager, so hover focus stands down even with borders off.
-        if MissionControl.shared.update(from: model) {
+        if (event.window == nil || event.window?.bundleID == "com.apple.WindowManager"),
+           MissionControl.shared.update(from: model) {
             overviewChanged()
             borders?.missionControlChanged()
         }
@@ -191,12 +194,17 @@ final class Coordinator {
         }
         if [.frontApp, .windowReorder, .windowCreate].contains(event.kind) { syncFocus() }
         if [.frontApp, .windowReorder].contains(event.kind) {
+            delayedFocusWork?.cancel()
             // The front window settles a few ms after the event, as the border manager also knows: Cmd-` or a click
             // between one app's windows can report the previous window still in front.
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in
-                self?.syncFocus()
-                self?.flush()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.delayedFocusWork = nil
+                self.syncFocus()
+                self.flush()
             }
+            delayedFocusWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20), execute: work)
         }
         flush()
     }
@@ -222,7 +230,8 @@ final class Coordinator {
               isVisible(key), let tile = workspaces[key]?.layout().frames[id] else { return }
         let eligible = dragging == nil && !CGEventSource.buttonState(.combinedSessionState, button: .left)
             && !animator.isAnimating(id) && applying[key, default: 0] == 0
-        let resting = animator.isResting(id, at: dinky_window_info(id).frame, for: tile)
+        let frame = model.windows[id]?.frame ?? dinky_window_frame(id)
+        let resting = !frame.isNull && animator.isResting(id, at: frame, for: tile)
         if frameRecovery[id, default: FrameRecovery()].shouldReapply(tile: tile, resting: resting, eligible: eligible) {
             layouts.dirty.insert(key)
             snap.insert(key)
@@ -278,7 +287,8 @@ final class Coordinator {
             guard var workspace = workspaces[key] else { continue }
             workspace.minimumSizes = minimumSizes(in: workspace)
             let resting = workspace.layout().frames.allSatisfy { id, tile in
-                animator.isResting(id, at: dinky_window_info(id).frame, for: tile)
+                let frame = dinky_window_frame(id)
+                return !frame.isNull && animator.isResting(id, at: frame, for: tile)
             }
             if layouts.dirty.contains(key) || !resting {
                 layouts.dirty.insert(key)
@@ -300,9 +310,13 @@ final class Coordinator {
     /// main, or be another display, as when macOS moves a disconnected display's Spaces. A tree whose Space is on
     /// no display is left as it is; one whose layout this changes is marked dirty.
     private func fitToDisplays() {
+        let autohides = dockAutohides()
         for key in workspaces.keys {
-            guard let display = displays.display(containingSpace: key) else { continue }
-            let (bounds, gaps, walls) = (area(of: display), self.gaps(on: display), self.walls(of: display))
+            guard let workspace = workspaces[key], let display = displays.display(containingSpace: key) else { continue }
+            let bounds = tilingArea(frame: display.frame, visible: display.visibleArea, dockAutohides: autohides)
+            let gaps = self.gaps(on: display)
+            let walls = self.walls(of: display)
+            guard workspace.bounds != bounds || workspace.gaps != gaps || workspace.walls != walls else { continue }
             edit(key) {
                 $0.bounds = bounds
                 $0.gaps = gaps
@@ -432,6 +446,15 @@ final class Coordinator {
     /// The front app's frontmost document window on a current Space.
     var focusedWindow: WindowID { dinky_border_focused_window() }
 
+    var pendingFocusedWindow: WindowID? {
+        guard let focusing, Date() < focusing.until, model.windows[focusing.id] != nil else { return nil }
+        return focusing.id
+    }
+
+    var effectiveFocusedWindow: WindowID {
+        pendingFocusedWindow ?? focusedWindow
+    }
+
     private var focusOwner: WindowID {
         if let focusing, Date() < focusing.until { return focusing.id }
         return lastFocused
@@ -443,7 +466,11 @@ final class Coordinator {
         cancelRefocus()
         guard let window = model.windows[id] else { return }
         focusing = (id, Date() + 0.5)
-        focusWindow(pid: window.pid, id: id)
+        displays.focusOverride = nil
+        if displays.display(ofWindow: id) != nil {
+            noteOwnSwitch()
+        }
+        applier.focus(pid: window.pid, id: id)
     }
 
     /// Follows focus into the trees, so new windows land beside the focused one and accordions show it.
