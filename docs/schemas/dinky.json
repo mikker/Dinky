@@ -330,6 +330,7 @@
           "window-identifier": { "type": "string", "minLength": 1, "description": "Case-insensitive regex found anywhere in AXIdentifier. An unavailable identifier never matches." },
           "exclude-window-identifier": { "type": "string", "minLength": 1, "description": "Reject this rule when AXIdentifier matches this case-insensitive regex. Unavailable identifiers are not excluded." },
           "kind": { "type": "string", "enum": ["normal", "dialog", "sheet", "panel"], "description": "The kind of window." },
+          "only-if-tileable": { "type": "boolean", "default": false, "description": "Run this rule only for windows dinky would tile before applying layout rules." },
           "run": { "$ref": "#/definitions/commands", "description": "The command or commands to run for a matching window." }
         }
       }

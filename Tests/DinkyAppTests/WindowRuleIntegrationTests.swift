@@ -11,7 +11,7 @@ struct WindowRuleIntegrationTests {
                                 appName: "Editor", bundleID: "com.example.editor")
 
     private func coordinator(_ extra: String = "") throws -> Coordinator {
-        let config = try Config.parse("""
+        try coordinator(rules: """
         [[rules]]
         app-id = 'com.example.editor'
         exclude-window-identifier = '^Settings$'
@@ -22,8 +22,12 @@ struct WindowRuleIntegrationTests {
         run = 'layout floating'
         \(extra)
         """)
+    }
+
+    private func coordinator(rules: String) throws -> Coordinator {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent("dinky-pr59-\(UUID())")
-        return Coordinator(displays: DisplayModel(), config: config, applier: FrameApplier(supportURL: support))
+
+        return try Coordinator(displays: DisplayModel(), config: Config.parse(rules), applier: FrameApplier(supportURL: support))
     }
 
     @Test func auxiliaryExclusionSkipsAllCommandsInTheRule() throws {
@@ -37,6 +41,55 @@ struct WindowRuleIntegrationTests {
         #expect(!result.runsRules)
         #expect(queued.isEmpty) // Neither workspace move nor exec; not just the layout command.
         #expect(owner.windowFacts.facts(for: window)?.identifier == "sEtTiNgS")
+    }
+
+    @Test(arguments: [true, false])
+    func tileableWorkspaceRuleUsesDefaultBeforeLayoutOverrides(lacksFullscreen: Bool) throws {
+        let owner = try coordinator(rules: """
+        [[rules]]
+        run = 'layout tiling'
+        [[rules]]
+        only-if-tileable = true
+        run = ['layout floating', 'move-window-to-workspace 3 --follow']
+        """)
+        var queued: [Command] = []
+
+        let result = owner.classify(window, kind: .normal, resizable: true, title: "", identifier: nil,
+                                    lacksFullscreen: lacksFullscreen) { command, id in
+            #expect(id == window.id)
+            queued.append(command)
+        }
+
+        if lacksFullscreen {
+            #expect(!result.floating) // The unfiltered tiling rule still applies.
+            #expect(!result.runsRules)
+            #expect(queued.isEmpty)
+        } else {
+            #expect(result.floating) // The matching rule can itself change the layout.
+            #expect(result.runsRules)
+            #expect(queued == [.moveWindowToWorkspace(.number(3), follow: true)])
+        }
+    }
+
+    @Test(arguments: [WindowKind.normal, .dialog])
+    func tileableRuleSharesTheDefaultFullscreenCheck(_ kind: WindowKind) throws {
+        let owner = try coordinator(rules: """
+        [[rules]]
+        only-if-tileable = true
+        run = 'move-window-to-workspace 3 --follow'
+        """)
+        var reads = 0
+        func lacksFullscreen() -> Bool {
+            reads += 1
+
+            return false
+        }
+
+        let result = owner.classify(window, kind: kind, resizable: true, title: "", identifier: nil,
+                                    lacksFullscreen: lacksFullscreen()) { _, _ in }
+
+        #expect(result.runsRules == (kind == .normal))
+        #expect(reads == (kind == .normal ? 1 : 0))
     }
 
     @Test func documentQueuesCommandsInOrderForTheClassifiedWindow() throws {

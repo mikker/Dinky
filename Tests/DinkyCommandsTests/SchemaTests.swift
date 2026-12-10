@@ -176,6 +176,7 @@ struct SchemaTests {
         exclude-window-identifier = '^Inspector$'
         title = 'settings'
         kind = 'dialog'
+        only-if-tileable = true
         run = ['layout floating', 'move-window-to-workspace 2']
 
         [mode.main]

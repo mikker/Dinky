@@ -575,6 +575,7 @@ it goes instead.
 | `window-identifier` | Case-insensitive regex against the window's `AXIdentifier`. |
 | `exclude-window-identifier` | Skip the rule when `AXIdentifier` matches this case-insensitive regex. |
 | `kind` | `'normal'`, `'dialog'`, `'sheet'` or `'panel'`. |
+| `only-if-tileable` | Set to `true` to run this rule only for windows dinky would tile before applying layout rules. Defaults to `false`. |
 | `run` | Required. A command or a list. |
 
 </div>
@@ -586,6 +587,21 @@ run = ['layout floating', 'move-window-to-workspace 5']
 ```
 
 ### Distinguishing auxiliary windows
+
+To send new project windows to a workspace and leave automatically floating
+windows where the app opened them, add `only-if-tileable` to the assignment rule.
+
+```toml
+[[rules]]
+app-id = 'com.jetbrains.WebStorm'
+only-if-tileable = true
+run = 'move-window-to-workspace 3 --follow'
+```
+
+This uses the window kind, resizability and the configured
+`float-windows-without-fullscreen` heuristic. A separate `layout tiling` rule
+can tile a normally floating window, but it still skips this assignment.
+Auxiliary windows that the app presents as tileable also match.
 
 Some apps give document and auxiliary windows the same title and window kind.
 Use their Accessibility identifiers to keep document windows tiled while a

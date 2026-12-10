@@ -41,12 +41,14 @@ public struct WindowMatcher: Equatable {
 /// One-shot commands for a newly classified window.
 public struct WindowRule: Equatable {
     public var match = WindowMatcher()
+    public var onlyIfTileable = false
     public var run: [String] = []
 
     public init() {}
 
     init(_ t: Table) throws {
         match = try WindowMatcher(t)
+        onlyIfTileable = try t.bool("only-if-tileable") ?? false
         guard let run = try t.commands("run") else { throw ConfigError(path: t.path("run"), "missing, every rule needs 'run'") }
         self.run = run
         try t.done()

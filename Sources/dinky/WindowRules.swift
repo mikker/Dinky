@@ -70,12 +70,16 @@ extension Coordinator {
                   lacksFullscreen: @autoclosure () -> Bool,
                   enqueue: ((Command, UInt32) -> Void)? = nil) -> (floating: Bool, runsRules: Bool) {
         windowFacts.record(window, facts: WindowFacts(title: title, kind: kind, identifier: identifier))
+        let alwaysFloats = kind != .normal || !resizable
+        lazy var floatsByDefault = alwaysFloats || (config.floatWindowsWithoutFullscreen && lacksFullscreen())
+
         // `layout floating` and `layout tiling` decide here, the last one wins. Other rule commands, such as
         // move-window-to-workspace, run for this window once it is placed.
         let enqueue = enqueue ?? enqueueWindowRule
         var floats: Bool?
         var runsRules = false
-        for command in config.commands(for: window, kind: kind, title: title, identifier: identifier) {
+        for command in config.commands(for: window, kind: kind, title: title, identifier: identifier,
+                                       tileable: !floatsByDefault) {
             switch command {
             case .layout([.floating]): floats = true
             case .layout([.tiling]): floats = false
@@ -84,9 +88,8 @@ extension Coordinator {
                 enqueue(command, window.id)
             }
         }
-        let floating = kind != .normal || !resizable
-            || (floats ?? (config.floatWindowsWithoutFullscreen && lacksFullscreen()))
-        return (floating, runsRules)
+
+        return (alwaysFloats || (floats ?? floatsByDefault), runsRules)
     }
 }
 
@@ -128,8 +131,12 @@ private func buttonEnabled(_ element: AXUIElement, _ attribute: String) -> Bool 
 
 extension Config {
     /// The commands of every rule that matches, in order. Commands that do not parse are skipped.
-    func commands(for window: Window, kind: WindowKind, title: String, identifier: String?) -> [Command] {
-        rules.filter { $0.match.matches(appId: window.bundleID, appName: window.appName, title: title, kind: kind, windowIdentifier: identifier) }
+    func commands(for window: Window, kind: WindowKind, title: String, identifier: String?,
+                  tileable: @autoclosure () -> Bool) -> [Command] {
+        rules.filter { rule in
+            rule.match.matches(appId: window.bundleID, appName: window.appName, title: title, kind: kind, windowIdentifier: identifier)
+                && (!rule.onlyIfTileable || tileable())
+        }
             .flatMap { $0.run.compactMap { try? Command.parse($0) } }
     }
 }
