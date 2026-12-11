@@ -209,16 +209,21 @@ static CGEventRef dock_swipe_augment(CGEventRef event)
     return augmented;
 }
 
+static NSInteger os_major_version(void)
+{
+    static NSInteger major = 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+    });
+    return major;
+}
+
 // mimi MimiDockSwipeRequiresAugmentation: the Dock reads the IOHID payload from macOS 27 on. Before that it
 // reads the plain CGEvent fields, with the Space-index sign.
 static bool requires_augmentation(void)
 {
-    static bool augmented = false;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        augmented = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
-    });
-    return augmented;
+    return os_major_version() >= 27;
 }
 
 // mimi mimiAugmentedDockSwipeSign: the sign the macOS 27 payload is read with. It runs opposite to the
@@ -331,9 +336,9 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
     });
 
     CGPoint restore = cursor_location();
-    bool warp = !CGRectContainsPoint(CGDisplayBounds(displayID), restore);
+    CGRect bounds = CGDisplayBounds(displayID);
+    bool warp = !CGRectContainsPoint(bounds, restore);
     if (warp) {
-        CGRect bounds = CGDisplayBounds(displayID);
         CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
         pump(kMimiStepDelay);  // mimi waits this long after its warp too
     }
@@ -410,7 +415,7 @@ bool dinky_read_dock_swipe(CGEventRef event, DinkySwipePhase *phase, bool *verti
         *direction = augmented_sign(value > 0.0 ? 1.0 : -1.0) > 0.0 ? -1 : 1;
     } else {
         // Toward higher indices is positive on macOS 26 and negative before it (iss).
-        bool reversed = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26;
+        bool reversed = os_major_version() >= 26;
         *direction = (value > 0.0) == reversed ? 1 : -1;
     }
     // Up and down run the other way round from sideways for the same sign. Seen on 27.0.1.
