@@ -81,15 +81,120 @@ struct SpaceSwitcherTests {
         #expect(w.switcher.destination(on: "A") == 13)
         #expect(w.switcher.switching)
         #expect(w.settlements == ["A"])
-        w.now *= 10
+        w.now = 4_000_000_000 // still within abandonment grace window; no retry
         w.switcher.poll()
         #expect(w.posts.count == 1)
+        #expect(w.switcher.switching)
         w.observe(13)
         #expect(!arrived)
         #expect(!w.switcher.switching)
         #expect(w.switcher.destination(on: "A") == nil)
         #expect(w.settlements == ["A"])
         #expect(w.posts.count == 1)
+    }
+
+    @Test func stalledMovementAbandonsAfterGracePeriodWithoutAutoRetry() {
+        let w = World()
+        var arrived = false
+        _ = w.switcher.request(15, on: "A", landed: { arrived = true })
+        w.now = 2_000_000_001
+        w.switcher.poll()
+        #expect(w.switcher.switching)
+        #expect(w.settlements == ["A"])
+        w.now = 5_000_000_000
+        w.switcher.poll()
+        #expect(w.switcher.switching)
+        w.now = 5_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(w.switcher.destination(on: "A") == nil)
+        #expect(!arrived)
+        #expect(w.posts == ["A:1->2"])
+        #expect(w.settlements == ["A"])
+    }
+
+    @Test func abandonmentSettlesQueuedRequestWithoutPosting() {
+        let w = World(batches: true)
+        var secondArrived = false
+        _ = w.switcher.request(15, on: "A")
+        w.now = 2_500_000_000
+        w.switcher.poll()
+        w.now = 4_000_000_000
+        _ = w.switcher.request(17, on: "A", landed: { secondArrived = true })
+        w.now = 5_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(!secondArrived)
+        #expect(w.posts == ["A:1->4"])
+        #expect(w.settlements == ["A", "A"])
+    }
+
+    @Test func newRequestAfterAbandonmentPostsFromObservedSpace() {
+        let w = World(batches: true)
+        var secondArrived = false
+        _ = w.switcher.request(15, on: "A")
+        w.now = 3_000_000_000
+        w.switcher.poll()
+        w.now = 5_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(w.switcher.request(17, on: "A", landed: { secondArrived = true }))
+        #expect(w.posts == ["A:1->4", "A:1->6"])
+        w.observe(17)
+        #expect(secondArrived)
+        #expect(!w.switcher.switching)
+    }
+
+    @Test func intermediateProgressExtendsAbandonWindow() {
+        let w = World(batches: true)
+        _ = w.switcher.request(15, on: "A")
+        w.now = 3_000_000_000
+        w.observe(13)
+        #expect(w.switcher.switching)
+        w.now = 7_000_000_000
+        w.switcher.poll()
+        #expect(w.switcher.switching)
+        w.now = 8_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+    }
+
+    @Test func externalMovementStillAbandonsAtHardCap() {
+        let w = World(batches: true)
+        _ = w.switcher.request(15, on: "A")
+        for (t, space): (UInt64, UInt64) in [(3_000_000_000, 13), (6_000_000_000, 99), (9_000_000_000, 13)] {
+            w.now = t
+            w.observe(space)
+            #expect(w.switcher.switching)
+        }
+        w.now = 10_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+    }
+
+    @Test func samePassGiveUpAndAbandonSettlesOnceAndToleratesReentrantRequest() {
+        let w = World()
+        _ = w.switcher.request(15, on: "A")
+        w.now = 6_000_000_000
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(w.settlements == ["A"])
+        #expect(w.posts == ["A:1->2"])
+
+        let r = World()
+        r.switcher.onSettled = { uuid in
+            r.settlements.append(uuid)
+            if r.settlements.count == 1 {
+                r.now += 1_000_000_000 // later timestamp than poll's captured `now`
+                _ = r.switcher.request(17, on: uuid)
+            }
+        }
+        _ = r.switcher.request(15, on: "A")
+        r.now = 6_000_000_000
+        r.switcher.poll()
+        #expect(!r.switcher.switching)
+        #expect(r.settlements == ["A", "A"])
+        #expect(r.posts == ["A:1->2"])
     }
 
     @Test func newRequestsAfterGiveUpCoalesceBehindUnresolvedNativeMovement() {

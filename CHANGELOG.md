@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A Space swipe macOS never acknowledges now abandons after 5 s without Space movement (10 s hard cap) instead of locking workspace switching until restart (#100).
+
 ## 0.31
 
 ### Agents

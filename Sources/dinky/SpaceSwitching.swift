@@ -28,7 +28,8 @@ func targetSpaceID(on display: Display) -> UInt64 {
 }
 
 // Native movement is not cancellable. Keep its ownership until WindowServer acknowledges the posted
-// destination, even after giving up the logical request. New requests only replace the queued target.
+// destination, or until the swipe stalls past the abandonment deadline (recovering from silently dropped
+// Dock gestures without auto-replaying input). New requests only replace the queued target.
 final class SpaceSwitcher {
     static let shared = SpaceSwitcher()
 
@@ -42,6 +43,8 @@ final class SpaceSwitcher {
         var request: Request?
         var posted: UInt64?
         var postedAt: UInt64 = 0
+        var lastObserved: UInt64 = 0
+        var lastProgressAt: UInt64 = 0
         var dockProcess: pid_t?
     }
 
@@ -58,10 +61,15 @@ final class SpaceSwitcher {
     private var posting = false
     // Preserve the old two-second give-up budget, without treating it as native cancellation.
     private let requestTimeout: UInt64 = 2_000_000_000
+    // Abandon a stalled swipe after 5 s with no Space movement (or 10 s after posting), so a silently
+    // dropped Dock gesture stops locking out workspace switching. Never auto-replays input.
+    private let abandonTimeout: UInt64 = 5_000_000_000
+    private let maxPendingDuration: UInt64 = 10_000_000_000
 
     /// Starts and retargets logical requests; intermediate native steps do not announce new targets.
     var onTarget: ((String, UInt64) -> Void)?
-    /// Logical completion, including give-up. Outstanding native movement remains owned after give-up.
+    /// Logical completion, including give-up and abandonment of a queued request.
+    /// Outstanding native movement remains owned until landing or abandonment.
     var onSettled: ((String) -> Void)?
 
     init(currentSpace: @escaping (String) -> UInt64 = { dinky_current_space_id($0 as CFString) },
@@ -96,6 +104,16 @@ final class SpaceSwitcher {
     /// Includes unacknowledged native movement whose logical request has timed out.
     var switching: Bool { !flights.isEmpty }
 
+    // Guard against unsigned underflow if a reentrant request from onSettled records a later timestamp than `now`.
+    private func elapsed(_ since: UInt64, now: UInt64) -> UInt64 {
+        now >= since ? now - since : 0
+    }
+
+    private func shouldAbandon(_ flight: Flight, now: UInt64) -> Bool {
+        elapsed(flight.lastProgressAt, now: now) > abandonTimeout
+            || elapsed(flight.postedAt, now: now) > maxPendingDuration
+    }
+
     func request(_ target: UInt64, on uuid: String, landed: (() -> Void)? = nil) -> Bool {
         let previous = flights[uuid]?.request?.target
         if flights[uuid] == nil {
@@ -120,8 +138,11 @@ final class SpaceSwitcher {
         // Augmented gestures retain their fast, final-only redraw. Legacy gestures acknowledge each
         // adjacent landing; neither form may replay or retarget its outstanding native movement.
         let to = batchMovement ? target : from + (target > from ? 1 : -1)
+        let now = clock()
         flight.posted = spaces[to]
-        flight.postedAt = clock()
+        flight.postedAt = now
+        flight.lastObserved = current
+        flight.lastProgressAt = now
         flight.dockProcess = dockProcess()
         flights[uuid] = flight
         posting = true
@@ -136,6 +157,7 @@ final class SpaceSwitcher {
         let dock = dockProcess()
         for uuid in Array(flights.keys) {
             guard var flight = flights[uuid] else { continue }
+            let now = clock()
             if let posted = flight.posted {
                 // A native endpoint is meaningful only in the context it was posted into. Never carry
                 // its relative intent over to replacement Spaces, a reconnected display or a new Dock.
@@ -144,24 +166,39 @@ final class SpaceSwitcher {
                     finish(uuid, "switch: native context changed while waiting for Space \(posted) on display \(uuid)")
                     continue
                 }
-            }
-            if let posted = flight.posted, currentSpace(uuid) == posted {
-                flight.posted = nil
-                flights[uuid] = flight
+                let observed = currentSpace(uuid)
+                if observed == posted {
+                    flight.posted = nil
+                    flights[uuid] = flight
+                } else if observed != flight.lastObserved {
+                    flight.lastObserved = observed
+                    flight.lastProgressAt = now
+                    flights[uuid] = flight
+                }
             }
             if flight.posted == nil {
                 if flight.request == nil {
-                    flights.removeValue(forKey: uuid) // late acknowledgment of an abandoned request
+                    flights.removeValue(forKey: uuid) // late landing after logical give-up
                 } else {
                     post(on: uuid)
                 }
-            } else if let posted = flight.posted, let request = flight.request,
-                      clock() - max(flight.postedAt, request.startedAt) > requestTimeout {
-                // A timeout cannot revoke an event already sent to Dock. Retire only the logical request;
-                // keep the pending destination, so neither a new request nor a late landing can replay it.
-                flights[uuid]!.request = nil
-                fputs("\(stamp()) switch: gave up on Space \(request.target); waiting for pending Space \(posted) on display \(uuid)\n", stderr)
-                onSettled?(uuid)
+            } else if let posted = flight.posted {
+                if let request = flight.request,
+                   elapsed(max(flight.postedAt, request.startedAt), now: now) > requestTimeout {
+                    // A timeout cannot revoke an event already sent to Dock. Retire only the logical request;
+                    // keep the pending destination until it lands or stalls past the abandonment deadline.
+                    flights[uuid]?.request = nil
+                    fputs("\(stamp()) switch: gave up on Space \(request.target); waiting for pending Space \(posted) on display \(uuid)\n", stderr)
+                    onSettled?(uuid)
+                    guard let updated = flights[uuid] else { continue }
+                    flight = updated
+                }
+                if flight.posted == posted, shouldAbandon(flight, now: now) {
+                    let removed = flights.removeValue(forKey: uuid)
+                    let dropped = removed?.request.map { " (dropped queued Space \($0.target))" } ?? ""
+                    fputs("\(stamp()) switch: abandoned stalled Space \(posted)\(dropped) on display \(uuid)\n", stderr)
+                    if removed?.request != nil { onSettled?(uuid) }
+                }
             }
         }
         if flights.isEmpty {
