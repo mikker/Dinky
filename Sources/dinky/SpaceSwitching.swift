@@ -99,7 +99,7 @@ final class SpaceSwitcher {
 
     init(currentSpace: @escaping (String) -> UInt64 = { dinky_current_space_id($0 as CFString) },
          spaceIDs: @escaping (String) -> [UInt64] = { uuid in
-             dinky_displays().first { $0.uuid == uuid }?.spaces.map(\.spaceID) ?? []
+             dinky_display_space_ids(uuid as CFString).map(\.uint64Value)
          },
          swipe: @escaping (Int32, Int32, String) -> Bool = { from, to, uuid in
              noteOwnSwitch()

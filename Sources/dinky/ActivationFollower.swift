@@ -257,10 +257,15 @@ private func hasWindowOnScreen(_ pid: pid_t) -> Bool {
 // on any Space, don't. The window server's list supplies the front-to-back order.
 func normalWindows(of pid: pid_t, _ options: CGWindowListOption) -> [UInt32] {
     let known = AppState.shared.coordinator?.model.windows ?? [:]
-    let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+    // The full list can contain hundreds of helper windows. On-screen lists are already small.
+    let candidates = options == .optionAll
+        ? Set(known.values.compactMap { $0.isNormal ? NSNumber(value: $0.id) : nil })
+        : nil
+    let info = dinky_copy_window_info(options, candidates) as? [NSDictionary] ?? []
+
     return info.compactMap { w in
-        guard w[kCGWindowOwnerPID as String] as? pid_t == pid, w[kCGWindowLayer as String] as? Int == 0,
-              let id = w[kCGWindowNumber as String] as? UInt32, known[id]?.isNormal == true else { return nil }
+        guard w[kCGWindowOwnerPID] as? pid_t == pid, w[kCGWindowLayer] as? Int == 0,
+              let id = w[kCGWindowNumber] as? UInt32, known[id]?.isNormal == true else { return nil }
         return id
     }
 }

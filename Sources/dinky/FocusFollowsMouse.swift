@@ -192,7 +192,7 @@ private struct OnScreenWindows {
     let candidates: [(id: WindowID, rect: CGRect)]
 
     init() {
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [NSDictionary] ?? []
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         let modalLevel = Int(CGWindowLevelForKey(.modalPanelWindow))
         let levels = 0...modalLevel
@@ -200,18 +200,18 @@ private struct OnScreenWindows {
         var blocked = false
         var candidates: [(id: WindowID, rect: CGRect)] = []
         for w in info {
-            let layer = w[kCGWindowLayer as String] as? Int
+            let layer = w[kCGWindowLayer] as? Int
             if layer == menuLevel || layer == modalLevel { blocked = true }
             guard let layer, levels.contains(layer) else { continue }
-            let id = w[kCGWindowNumber as String] as? UInt32
-            if w[kCGWindowOwnerPID as String] as? pid_t == own {
+            let id = w[kCGWindowNumber] as? UInt32
+            if w[kCGWindowOwnerPID] as? pid_t == own {
                 // dinky is an accessory app, so a dialog of its own never makes it the front app: the front
                 // app's focused window stays a tile, and only the window list shows the dialog.
                 if AppState.shared.coordinator?.isBorderWindow(id ?? 0) != true { blocked = true }
                 continue
             }
-            guard let id, (w[kCGWindowAlpha as String] as? Double ?? 0) > 0,
-                  let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+            guard let id, (w[kCGWindowAlpha] as? Double ?? 0) > 0,
+                  let bounds = w[kCGWindowBounds] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
             candidates.append((id, rect))
         }

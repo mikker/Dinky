@@ -193,6 +193,8 @@ final class FrameApplier {
         raiseQueue.async { [passes] in
             guard self.writes.allows(permit), passes.isLatest(pass, for: layout.order) else { return }
             var ids = layout.raises(current: onScreenOrder())
+            guard !ids.isEmpty else { return }
+
             // Raising makes a window its app's key window, so the front window goes last when its app had another
             // raised: it overlaps nothing (a column in view of a scrolling strip) and would lose focus otherwise.
             if let front, ids.last != front, let pid = pids[front], ids.contains(where: { pids[$0] == pid }) {
@@ -374,6 +376,5 @@ final class FrameApplier {
 
 /// On-screen windows, front to back.
 func onScreenOrder() -> [WindowID] {
-    let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-    return info.compactMap { $0[kCGWindowNumber as String] as? WindowID }
+    dinky_on_screen_window_ids().map(\.uint32Value)
 }
