@@ -21,7 +21,7 @@ enum Dispatcher {
     static func run(_ command: Command, window: WindowID? = nil, env: [String: String] = [:]) -> Reply {
         switch command {
         case .targetWindow(let id, let command):
-            guard windowList().contains(where: { $0.id == id }),
+            guard windowList(restrictedTo: [NSNumber(value: id)]).contains(where: { $0.id == id }),
                   !dinky_window_info(id).isMinimized,
                   AppState.shared.coordinator?.isFloating(id) != nil,
                   AppState.shared.numbers.number(of: dinky_window_space_id(id)) != nil else {

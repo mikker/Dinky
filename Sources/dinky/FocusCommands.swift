@@ -99,8 +99,8 @@ extension Dispatcher {
         let model = AppState.shared.displays
         model.reconcile()
         guard let main = model.displays.first(where: \.isMain) ?? model.displays.first else { return .error("no display") }
-        let onSpace = Set(dinky_space_window_ids(main.currentSpaceID, false).map(\.uint32Value))
-        let windows = windowList().filter { onSpace.contains($0.id) }
+        let onSpace = Set(dinky_space_window_ids(main.currentSpaceID, false))
+        let windows = windowList(restrictedTo: onSpace)
         let frontID = AppState.shared.coordinator?.pendingFocusedWindow ?? frontWindowID()
         guard let front = windows.first(where: { $0.id == frontID }) else { return .error("no focused window") }
         let from = CGPoint(x: front.frame.midX, y: front.frame.midY)

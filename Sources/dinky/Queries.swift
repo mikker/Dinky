@@ -20,17 +20,19 @@ struct WindowInfo {
 /// that the app keeps around hidden: WindowServer still lists those, on the Space they were last shown on.
 /// No titles: WindowServer gives other apps' titles only to a process with Screen Recording, which dinky does not
 /// ask for. `listWindows` reads them through Accessibility, as rules do.
-func windowList() -> [WindowInfo] {
-    let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+func windowList(restrictedTo ids: Set<NSNumber>? = nil) -> [WindowInfo] {
+    let info = dinky_copy_window_info(.optionAll, ids) as? [NSDictionary] ?? []
+
     return info.compactMap { w in
-        let bounds = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+        guard w[kCGWindowLayer] as? Int == 0, (w[kCGWindowAlpha] as? Double ?? 0) > 0 else { return nil }
+
+        let bounds = w[kCGWindowBounds] as? [String: CGFloat] ?? [:]
         let window = WindowInfo(
-            id: w[kCGWindowNumber as String] as? UInt32 ?? 0,
-            pid: w[kCGWindowOwnerPID as String] as? pid_t ?? 0,
-            app: w[kCGWindowOwnerName as String] as? String ?? "",
+            id: w[kCGWindowNumber] as? UInt32 ?? 0,
+            pid: w[kCGWindowOwnerPID] as? pid_t ?? 0,
+            app: w[kCGWindowOwnerName] as? String ?? "",
             frame: CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0))
-        guard w[kCGWindowLayer as String] as? Int == 0, (w[kCGWindowAlpha as String] as? Double ?? 0) > 0,
-              window.app != "Dock", window.app != "WindowServer", window.pid != getpid(),
+        guard window.app != "Dock", window.app != "WindowServer", window.pid != getpid(),
               window.frame.width > 40, window.frame.height > 40,
               dinky_window_is_ordered_in(window.id) else { return nil }
         return window
@@ -46,7 +48,7 @@ func focusedWindowID() -> WindowID {
 
 func listWorkspaces(_ query: WorkspaceQuery) -> String {
     let now = QueryState()
-    let occupied: Set<UInt64>? = query.empty == nil ? nil : Set(now.windows.map(\.space))
+    let occupied: Set<UInt64>? = query.empty == nil ? nil : Set(now.windows().map(\.space))
     var rows: [[String: String]] = []
     for (n, sid) in now.numbers.sorted(by: { $0.key < $1.key }) {
         guard let i = now.displays.firstIndex(where: { $0.userSpaces.contains(sid) }), now.matches(query.monitors, i) else { continue }
@@ -67,7 +69,7 @@ func listWindows(_ query: WindowQuery) -> Reply {
     // Each title is an AX call, so only made when the format shows them.
     let titles = query.format.uses("window-title")
     var rows: [(display: Int, workspace: Int, id: UInt32, values: [String: String])] = []
-    for (window, sid) in now.windows {
+    for (window, sid) in now.windows(focused: focused) {
         guard let i = now.displays.firstIndex(where: { $0.spaces.contains(sid) }) else { continue }
         let display = now.displays[i], n = now.numbers.first { $0.value == sid }?.key
         if let focused { guard window.id == focused else { continue } } else if !now.matches(query.monitors, i) { continue }
@@ -114,15 +116,12 @@ private func row(_ values: [String: String], _ variables: [String]) -> [String: 
     return values
 }
 
-/// What the queries read, taken fresh once per query. `windows` is lazy so `list-monitors` and
-/// `list-workspaces` (without `--empty`) skip the expensive CGWindowList(.optionAll) scan.
+/// What the queries read, taken fresh once per query.
 private final class QueryState {
     let displays: [Display]
     let focused: Display?
     /// Workspace number to Space.
     let numbers: [Int: UInt64]
-    /// Every listed window with the Space it is on, 0 for none.
-    lazy var windows: [(window: WindowInfo, space: UInt64)] = windowList().map { ($0, dinky_window_space_id($0.id)) }
 
     init() {
         let model = AppState.shared.displays
@@ -130,6 +129,13 @@ private final class QueryState {
         displays = model.displays
         focused = model.focusedDisplay()
         numbers = AppState.shared.numbers.binding
+    }
+
+    /// Only read descriptions and Space IDs for windows the query can return.
+    func windows(focused id: WindowID? = nil) -> [(window: WindowInfo, space: UInt64)] {
+        let ids: Set<NSNumber>? = id.map { [NSNumber(value: $0)] }
+
+        return windowList(restrictedTo: ids).map { ($0, dinky_window_space_id($0.id)) }
     }
 
     func matches(_ monitors: [MonitorSpec], _ index: Int) -> Bool {

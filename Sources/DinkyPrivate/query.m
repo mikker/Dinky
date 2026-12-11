@@ -93,6 +93,75 @@ uint64_t dinky_current_space_id(CFStringRef displayUUID)
     return SLSManagedDisplayGetCurrentSpace(dinky_connection(), displayUUID);
 }
 
+NSArray<NSNumber *> *dinky_display_space_ids(CFStringRef displayUUID)
+{
+    // Poll fresh topology without resolving every display ID, current Space and Space type.
+    NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(dinky_connection()));
+    for (NSDictionary *entry in managed) {
+        NSString *identifier = entry[@"Display Identifier"];
+        if ([identifier isEqualToString:@"Main"]) {
+            CGDirectDisplayID did;
+            identifier = real_uuid(identifier, &did);
+        }
+        if (![identifier isEqualToString:(__bridge NSString *)displayUUID]) continue;
+
+        NSArray *spaces = entry[@"Spaces"];
+        NSMutableArray *ids = [NSMutableArray arrayWithCapacity:spaces.count];
+        for (NSDictionary *space in spaces) [ids addObject:space[@"id64"] ?: @0];
+
+        return ids;
+    }
+
+    return @[];
+}
+
+NSArray<NSNumber *> *dinky_on_screen_window_ids(void)
+{
+    CFArrayRef windows = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    if (!windows) return @[];
+
+    // CGWindowListCreate stores raw CGWindowIDs in pointer slots, not CFNumbers.
+    CFIndex count = CFArrayGetCount(windows);
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:count];
+    for (CFIndex i = 0; i < count; i++) {
+        CGWindowID wid = (CGWindowID)(uintptr_t)CFArrayGetValueAtIndex(windows, i);
+        [ids addObject:@(wid)];
+    }
+    CFRelease(windows);
+
+    return ids;
+}
+
+CFArrayRef dinky_copy_window_info(CGWindowListOption options, NSSet<NSNumber *> *candidates)
+{
+    if (!candidates) return CGWindowListCopyWindowInfo(options, kCGNullWindowID);
+    if (!candidates.count) return NULL;
+
+    // Keep the requested list even for one ID. kCGWindowListOptionIncludingWindow drops ordered-out windows.
+    CFArrayRef windows = CGWindowListCreate(options, kCGNullWindowID);
+    if (!windows) return NULL;
+
+    // Both CG APIs use raw IDs. NULL callbacks keep Core Foundation from retaining them as objects.
+    CFMutableArrayRef selected = CFArrayCreateMutable(NULL, 0, NULL);
+    if (!selected) {
+        CFRelease(windows);
+        return NULL;
+    }
+
+    CFIndex count = CFArrayGetCount(windows);
+    for (CFIndex i = 0; i < count; i++) {
+        const void *value = CFArrayGetValueAtIndex(windows, i);
+        CGWindowID wid = (CGWindowID)(uintptr_t)value;
+        if ([candidates containsObject:@(wid)]) CFArrayAppendValue(selected, value);
+    }
+    CFRelease(windows);
+
+    CFArrayRef info = CFArrayGetCount(selected) ? CGWindowListCreateDescriptionFromArray(selected) : NULL;
+    CFRelease(selected);
+
+    return info;
+}
+
 uint64_t dinky_window_space_id(uint32_t windowID)
 {
     NSArray *windows = @[@(windowID)];

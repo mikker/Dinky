@@ -36,6 +36,15 @@ NSArray<NSNumber *> *dinky_current_space_ids(void);
 
 uint64_t dinky_current_space_id(CFStringRef displayUUID);
 
+// Space IDs for one display, including full-screen Spaces, in Mission Control order.
+NSArray<NSNumber *> *dinky_display_space_ids(CFStringRef displayUUID);
+
+// On-screen windows in front-to-back order, without fetching their descriptions.
+NSArray<NSNumber *> *dinky_on_screen_window_ids(void);
+
+// Keep WindowServer order but fetch descriptions only for candidate IDs. Nil selects all windows.
+CFArrayRef _Nullable dinky_copy_window_info(CGWindowListOption options, NSSet<NSNumber *> * _Nullable candidates) CF_RETURNS_RETAINED;
+
 // First Space of the window (SLSCopySpacesForWindows selector 0x7), 0 if none.
 uint64_t dinky_window_space_id(uint32_t windowID);
 
