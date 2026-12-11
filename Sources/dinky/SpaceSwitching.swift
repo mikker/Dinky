@@ -28,8 +28,7 @@ func targetSpaceID(on display: Display) -> UInt64 {
 }
 
 // Native movement is not cancellable. Keep its ownership until WindowServer acknowledges the posted
-// destination, or until the swipe stalls past the abandonment deadline (recovering from silently dropped
-// Dock gestures without auto-replaying input). New requests only replace the queued target.
+// destination or the stall deadline expires. New requests only replace the queued target.
 final class SpaceSwitcher {
     static let shared = SpaceSwitcher()
 
@@ -61,15 +60,13 @@ final class SpaceSwitcher {
     private var posting = false
     // Preserve the old two-second give-up budget, without treating it as native cancellation.
     private let requestTimeout: UInt64 = 2_000_000_000
-    // Abandon a stalled swipe after 5 s with no Space movement (or 10 s after posting), so a silently
-    // dropped Dock gesture stops locking out workspace switching. Never auto-replays input.
+    // Abandon a stalled swipe after 5 s without Space movement (10 s hard cap) rather than locking out switching.
     private let abandonTimeout: UInt64 = 5_000_000_000
     private let maxPendingDuration: UInt64 = 10_000_000_000
 
     /// Starts and retargets logical requests; intermediate native steps do not announce new targets.
     var onTarget: ((String, UInt64) -> Void)?
-    /// Logical completion, including give-up and abandonment of a queued request.
-    /// Outstanding native movement remains owned until landing or abandonment.
+    /// Logical completion, including give-up and abandonment.
     var onSettled: ((String) -> Void)?
 
     init(currentSpace: @escaping (String) -> UInt64 = { dinky_current_space_id($0 as CFString) },
@@ -104,7 +101,7 @@ final class SpaceSwitcher {
     /// Includes unacknowledged native movement whose logical request has timed out.
     var switching: Bool { !flights.isEmpty }
 
-    // Guard against unsigned underflow if a reentrant request from onSettled records a later timestamp than `now`.
+    // Reentrant onSettled requests can advance the clock past poll's captured timestamp.
     private func elapsed(_ since: UInt64, now: UInt64) -> UInt64 {
         now >= since ? now - since : 0
     }
@@ -185,8 +182,7 @@ final class SpaceSwitcher {
             } else if let posted = flight.posted {
                 if let request = flight.request,
                    elapsed(max(flight.postedAt, request.startedAt), now: now) > requestTimeout {
-                    // A timeout cannot revoke an event already sent to Dock. Retire only the logical request;
-                    // keep the pending destination until it lands or stalls past the abandonment deadline.
+                    // A timeout cannot revoke an event already sent to Dock; retire only the logical request.
                     flights[uuid]?.request = nil
                     fputs("\(stamp()) switch: gave up on Space \(request.target); waiting for pending Space \(posted) on display \(uuid)\n", stderr)
                     onSettled?(uuid)
