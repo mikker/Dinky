@@ -255,12 +255,14 @@ private func hasWindowOnScreen(_ pid: pid_t) -> Bool {
 
 // Only the windows the window model tracks as normal count, so an app's hidden helper windows, which can sit
 // on any Space, don't. The window server's list supplies the front-to-back order.
+func normalWindowCandidates(of pid: pid_t, in known: [UInt32: Window]) -> Set<NSNumber> {
+    Set(known.values.compactMap { $0.pid == pid && $0.isNormal ? NSNumber(value: $0.id) : nil })
+}
+
 func normalWindows(of pid: pid_t, _ options: CGWindowListOption) -> [UInt32] {
     let known = AppState.shared.coordinator?.model.windows ?? [:]
     // The full list can contain hundreds of helper windows. On-screen lists are already small.
-    let candidates = options == .optionAll
-        ? Set(known.values.compactMap { $0.isNormal ? NSNumber(value: $0.id) : nil })
-        : nil
+    let candidates = options == .optionAll ? normalWindowCandidates(of: pid, in: known) : nil
     let info = dinky_copy_window_info(options, candidates) as? [NSDictionary] ?? []
 
     return info.compactMap { w in

@@ -136,7 +136,7 @@ extension Dispatcher {
         guard let main = model.displays.first(where: \.isMain) ?? model.displays.first else { return .error("no display") }
         let onSpace = Set(dinky_space_window_ids(main.currentSpaceID, false))
         let windows = windowList(restrictedTo: onSpace)
-        let frontID = AppState.shared.coordinator?.pendingFocusedWindow ?? frontWindowID()
+        let frontID = focusedWindowID()
         guard let front = windows.first(where: { $0.id == frontID }) else { return .error("no focused window") }
         let from = CGPoint(x: front.frame.midX, y: front.frame.midY)
         let candidates = windows.filter { w in

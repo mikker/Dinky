@@ -38,14 +38,25 @@ func targetSpaceID(on display: Display) -> UInt64 {
 
 // Caches the Dock PID so polling does not hit LaunchServices on every tick.
 // Verified with kill(pid, 0) (~0.5 us); Dock.app is LSUIElement so NSWorkspace exit/launch notices do not fire for it.
-final class DockPIDCache {
+final class DockPIDCache: @unchecked Sendable {
     static let shared = DockPIDCache()
+    private let lock = NSLock()
+    private let isAlive: (pid_t) -> Bool
+    private let lookup: () -> pid_t?
     private var pid: pid_t?
 
+    init(isAlive: @escaping (pid_t) -> Bool = { kill($0, 0) == 0 || errno == EPERM },
+         lookup: @escaping () -> pid_t? = {
+             NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+         }) {
+        self.isAlive = isAlive
+        self.lookup = lookup
+    }
+
     func current() -> pid_t? {
-        if let pid, kill(pid, 0) == 0 || errno == EPERM { return pid }
-        let found = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
-        pid = found
+        if let cached = lock.withLock({ pid }), isAlive(cached) { return cached }
+        let found = lookup()
+        lock.withLock { pid = found }
         return found
     }
 }

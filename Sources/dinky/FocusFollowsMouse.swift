@@ -103,7 +103,7 @@ final class HoverFocus {
             guard under != windows.window(at: parked) else { return cancel() }
             parkedAt = nil
         }
-        guard let candidate = under, candidate != AppState.shared.coordinator?.focusedWindow,
+        guard let candidate = under, candidate != AppState.shared.coordinator?.effectiveFocusedWindow,
               let id = hoverable(candidate) else { return cancel() }
         let spaces = currentSpaces()
         let work = DispatchWorkItem { [weak self] in self?.fire(id, spaces) }
@@ -115,7 +115,7 @@ final class HoverFocus {
     private func fire(_ id: WindowID, _ spaces: [UInt64]) {
         dwell = nil
         guard let point = CGEvent(source: nil)?.location, currentSpaces() == spaces,
-              let coordinator = AppState.shared.coordinator, id != coordinator.focusedWindow,
+              let coordinator = AppState.shared.coordinator, id != coordinator.effectiveFocusedWindow,
               hoverable(OnScreenWindows().window(at: point)) == id else { return }
         ownActivation = (coordinator.model.windows[id]?.pid ?? 0, uptime())
         coordinator.focus(id)

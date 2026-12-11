@@ -113,7 +113,10 @@ final class FrameApplier {
     /// admitted may finish, but no old frame, completion or raise permit revives across a transition.
     func updateLayoutState(enabled: Bool, overview: Bool) {
         let state: FrameWrites.State = !enabled ? .restoration : overview ? .overview : .layout
-        if writes.transition(to: state) { scheduler.cancel() }
+        if writes.transition(to: state) {
+            scheduler.cancel()
+            lock.withLock { focusGeneration &+= 1 }
+        }
     }
 
     /// Focuses a window through its cached AX element on a per-app queue off the main thread, then activates

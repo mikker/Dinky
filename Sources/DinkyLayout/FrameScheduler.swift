@@ -299,13 +299,17 @@ public final class FrameScheduler: @unchecked Sendable {
             let isLast = stepIndex == checkpoints.count - 1
             var stillWaiting: [Int] = []
             for i in pending {
+                guard live(results[i].job) else {
+                    results[i].got = read(results[i].job)
+                    continue
+                }
                 if !isLast, requireFullSettle.contains(i) {
-                    if live(results[i].job) { stillWaiting.append(i) } else { results[i].got = read(results[i].job) }
+                    stillWaiting.append(i)
                     continue
                 }
                 let got = read(results[i].job)
                 results[i].got = got
-                guard live(results[i].job), let got else { continue }
+                guard let got else { continue }
                 if got.isClose(to: results[i].target, within: 2) {
                     if !isLast, matchedOnce.insert(i).inserted { stillWaiting.append(i) }
                 } else {

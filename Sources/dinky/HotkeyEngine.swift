@@ -77,32 +77,32 @@ final class HotkeyEngine: @unchecked Sendable {
         let compiled = modes.mapValues { mode in
             Dictionary(uniqueKeysWithValues: mode.bindings.map { (KeyPress($0.key), $0.value) })
         }
-        lock.withLock {
+        let previous: String? = lock.withLock {
             self.sides = sides
             self.modes = compiled
-            if self.pendingPredictions == 0 { self.tapMode = "main" }
+            return setReportedModeLocked("main")
         }
-        enter("main")
+        if let previous { onModeChange?("main", previous) }
     }
 
     func setMode(_ name: String) {
-        let exists = lock.withLock { modes[name] != nil }
+        let (exists, previous): (Bool, String?) = lock.withLock {
+            guard modes[name] != nil else { return (false, nil) }
+            return (true, setReportedModeLocked(name))
+        }
         guard exists else {
             fputs("hotkeys: unknown mode '\(name)', staying in '\(currentMode)'\n", stderr)
             return
         }
-        enter(name)
+        if let previous { onModeChange?(name, previous) }
     }
 
-    private func enter(_ name: String) {
-        let previous: String? = lock.withLock {
-            if pendingPredictions == 0 { tapMode = name }
-            guard name != reportedMode else { return nil }
-            let old = reportedMode
-            reportedMode = name
-            return old
-        }
-        if let previous { onModeChange?(name, previous) }
+    private func setReportedModeLocked(_ name: String) -> String? {
+        if pendingPredictions == 0 { tapMode = name }
+        guard name != reportedMode else { return nil }
+        let old = reportedMode
+        reportedMode = name
+        return old
     }
 
     /// Creates the tap on a dedicated high-priority run loop, unless it exists. False if it could not
@@ -136,21 +136,31 @@ final class HotkeyEngine: @unchecked Sendable {
     }
 
     func match(_ press: KeyPress) -> (commands: [String], predicted: Bool)? {
+        lock.withLock { matchLocked(press) }
+    }
+
+    /// Reads `sides` and matches against `modes` under a single lock so a concurrent `load()` cannot split them.
+    func match(_ event: CGEvent) -> (commands: [String], predicted: Bool)? {
         lock.withLock {
-            guard _enabled, let binding = modes[tapMode]?[press],
-                  binding.applies(to: frontmostBundleID) else { return nil }
-            if let next = binding.commands.compactMap({ line -> String? in
-                let parts = line.split(whereSeparator: \.isWhitespace)
-                guard parts.count == 2, parts[0] == "mode" else { return nil }
-                let target = String(parts[1])
-                return modes[target] != nil ? target : nil
-            }).last {
-                tapMode = next
-                pendingPredictions += 1
-                return (binding.commands, true)
-            }
-            return (binding.commands, false)
+            guard let press = KeyPress(event, sides: sides) else { return nil }
+            return matchLocked(press)
         }
+    }
+
+    private func matchLocked(_ press: KeyPress) -> (commands: [String], predicted: Bool)? {
+        guard _enabled, let binding = modes[tapMode]?[press],
+              binding.applies(to: frontmostBundleID) else { return nil }
+        if let next = binding.commands.compactMap({ line -> String? in
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count == 2, parts[0] == "mode" else { return nil }
+            let target = String(parts[1])
+            return modes[target] != nil ? target : nil
+        }).last {
+            tapMode = next
+            pendingPredictions += 1
+            return (binding.commands, true)
+        }
+        return (binding.commands, false)
     }
 
     func dispatch(_ commands: [String], predicted: Bool) {
@@ -173,11 +183,12 @@ final class HotkeyEngine: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         if type == .leftMouseUp {
+            switcher.reset()
             onLeftMouseUp?(event.location)
             return Unmanaged.passUnretained(event)
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-        if let press = KeyPress(event, sides: lock.withLock({ sides })), let matched = match(press) {
+        if let matched = match(event) {
             DispatchQueue.main.async { self.dispatch(matched.commands, predicted: matched.predicted) }
             return nil
         }

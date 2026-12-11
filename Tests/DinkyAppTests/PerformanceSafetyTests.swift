@@ -113,4 +113,68 @@ struct PerformanceSafetyTests {
         gate.noteAppSwitcherCommit(at: 4500)
         #expect(take(4900) == .none)
     }
+
+    @Test func dockPIDCacheSynchronizesReadsAndRefreshesOnlyWhenDead() {
+        let lock = NSLock()
+        var alivePID: pid_t = 100
+        var lookups = 0
+        let cache = DockPIDCache(
+            isAlive: { pid in lock.withLock { pid == alivePID } },
+            lookup: { lock.withLock { lookups += 1; return alivePID } }
+        )
+
+        #expect(cache.current() == 100)
+        #expect(cache.current() == 100)
+        #expect(lock.withLock { lookups } == 1)
+
+        // Concurrent reads against a live PID never re-enter lookup.
+        DispatchQueue.concurrentPerform(iterations: 32) { _ in
+            #expect(cache.current() == 100)
+        }
+        #expect(lock.withLock { lookups } == 1)
+
+        // When the cached PID dies, lookup refreshes it.
+        lock.withLock { alivePID = 200 }
+        #expect(cache.current() == 200)
+        #expect(lock.withLock { lookups } == 2)
+    }
+
+    @Test func hotkeyEngineMatchesEventAtomicallyWithSidesAndModes() throws {
+        let config = try Config.parse("""
+        [mode.main]
+        alt-m = 'mode move'
+
+        [mode.move]
+        1 = 'mode main'
+        """)
+        let engine = HotkeyEngine { _ in }
+        engine.load(modes: config.modes, sides: config.modifiers)
+
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 46, keyDown: true))
+        event.flags = .maskAlternate
+        let matched = try #require(engine.match(event))
+        #expect(matched.commands == ["mode move"])
+        #expect(matched.predicted)
+    }
+
+    @Test func normalWindowCandidatesFiltersByPIDAndIsNormal() {
+        let now = Date()
+        func make(_ id: UInt32, pid: pid_t, normal: Bool) -> Window {
+            Window(identity: Window.Identity(id: id, pid: pid, firstSeen: now),
+                   appName: "App", bundleID: "com.example.app",
+                   frame: CGRect(x: 0, y: 0, width: 200, height: 200),
+                   level: normal ? 0 : 3, spaceID: 1,
+                   isOrderedIn: true, isDocument: true, isVisible: true, isMinimized: false,
+                   cornerRadius: 0)
+        }
+        let known: [UInt32: Window] = [
+            1: make(1, pid: 10, normal: true),
+            2: make(2, pid: 10, normal: false),
+            3: make(3, pid: 20, normal: true),
+            4: make(4, pid: 10, normal: true),
+        ]
+        #expect(normalWindowCandidates(of: 10, in: known) == [NSNumber(value: 1), NSNumber(value: 4)])
+        #expect(normalWindowCandidates(of: 20, in: known) == [NSNumber(value: 3)])
+        #expect(normalWindowCandidates(of: 30, in: known).isEmpty)
+    }
 }
