@@ -65,6 +65,7 @@ extension Config {
     [borders]
     enabled = true
     width = 4
+    # active-width = 4              # focused window only; omitted uses width
     active-color = '#e1e3e4'        # '#rrggbb' or '#rrggbbaa'
     inactive-color = '#494d64'
     order = 'below'                 # below | above (a click-through ring over the window)
@@ -72,6 +73,7 @@ extension Config {
 
     # Optional per-window decoration; independent of [[rules]] placement commands.
     # Last match wins; [borders].enabled = false and exclude-apps always veto.
+    # Each rule sets enabled, width, and/or active-width.
     # [[borders.rules]]
     # app-id = 'com.example.editor'
     # window-identifier = '^DocumentSettingsWindow$' # AXIdentifier, not a numeric window ID

@@ -41,9 +41,10 @@ final class BorderWindow {
 
     /// Place and draw the border around `window`. With `moveOnly`, a border whose shape would change hides instead,
     /// as redrawing it at every size of a resize costs more than a frame; a new colour alone is drawn, once.
-    func update(_ window: Window, color: DinkyConfig.Color, config: Borders, moveOnly: Bool = false) {
+    func update(_ window: Window, color: DinkyConfig.Color, width: Double, order borderOrder: BorderOrder,
+                moveOnly: Bool = false) {
         let look = Look(size: window.frame.size, cornerRadius: window.cornerRadius,
-                        color: color, width: config.width)
+                        color: color, width: width)
         if moveOnly, drawn?.with(color: color) != look { return hide() }
         let scale = backingScale(of: window.frame)
         if scale != self.scale { recreate(scale: scale) }
@@ -53,12 +54,12 @@ final class BorderWindow {
             dinky_border_move_to_space(&border, window.spaceID)
             spaceID = window.spaceID
         }
-        let order: DinkyBorderOrder = config.order == .above ? .above : .below
+        let order: DinkyBorderOrder = borderOrder == .above ? .above : .below
         if look == drawn {
-            dinky_border_move(&border, target, window.frame, config.width, order)
+            dinky_border_move(&border, target, window.frame, width, order)
         } else {
             let rgba = DinkyBorderColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
-            dinky_border_update(&border, target, window.frame, Int32(window.cornerRadius), rgba, config.width, order)
+            dinky_border_update(&border, target, window.frame, Int32(window.cornerRadius), rgba, width, order)
             drawn = look
         }
         isShown = true

@@ -2,6 +2,11 @@ import Testing
 @testable import DinkyConfig
 
 struct BorderRulesTests {
+    private func style(_ borders: Borders, identifier: String? = "Settings", title: String = "Untitled",
+                       kind: WindowKind? = .normal, app: String? = "com.example.editor") -> BorderStyle? {
+        borders.style(bundleID: app, appName: "Editor", title: title, kind: kind, identifier: identifier)
+    }
+
     private func decorates(_ borders: Borders, identifier: String? = "Settings", title: String = "Untitled",
                            kind: WindowKind? = .normal, app: String? = "com.example.editor") -> Bool {
         borders.decorates(bundleID: app, appName: "Editor", title: title, kind: kind, identifier: identifier)
@@ -72,10 +77,75 @@ struct BorderRulesTests {
         #expect(decorates(borders, identifier: "Document"))
     }
 
-    @Test func rejectsMissingEnabledCommandsAndInvalidPatterns() {
-        assertError("[[borders.rules]]\ntitle = 'Settings'", path: "borders.rules[0].enabled", contains: "missing")
+    @Test func widthAndActiveWidthResolution() throws {
+        let defaults = Borders()
+        #expect(style(defaults) == BorderStyle(width: 4, activeWidth: 4))
+
+        let topLevel = try Config.parse("""
+        [borders]
+        width = 1.5
+        active-width = 4
+        """).borders
+        #expect(style(topLevel) == BorderStyle(width: 1.5, activeWidth: 4))
+
+        let rules = try Config.parse("""
+        [borders]
+        width = 1
+        active-width = 4
+
+        [[borders.rules]]
+        app-id = 'com.example.width-only'
+        width = 2
+
+        [[borders.rules]]
+        app-id = 'com.example.active-only'
+        active-width = 6
+
+        [[borders.rules]]
+        app-id = 'com.example.both'
+        width = 0
+        active-width = 3
+
+        [[borders.rules]]
+        app-id = 'com.example.disabled'
+        enabled = false
+        width = 2
+        active-width = 5
+
+        [[borders.rules]]
+        app-id = 'com.example.reenabled'
+        enabled = false
+
+        [[borders.rules]]
+        app-id = 'com.example.reenabled'
+        width = 2.5
+        """).borders
+
+        #expect(style(rules, app: "com.other.app") == BorderStyle(width: 1, activeWidth: 4))
+        // Rule setting only width overrides both inactive and active width to that width.
+        #expect(style(rules, app: "com.example.width-only") == BorderStyle(width: 2, activeWidth: 2))
+        // Rule setting only active-width keeps top-level width for inactive windows.
+        #expect(style(rules, app: "com.example.active-only") == BorderStyle(width: 1, activeWidth: 6))
+        // Rule setting both supports width = 0 for active-only borders on matching windows.
+        #expect(style(rules, app: "com.example.both") == BorderStyle(width: 0, activeWidth: 3))
+        // enabled = false still disables borders even when widths are present.
+        #expect(style(rules, app: "com.example.disabled") == nil)
+        // Last matching rule wins: a later width-only rule implies enabled = true.
+        #expect(style(rules, app: "com.example.reenabled") == BorderStyle(width: 2.5, activeWidth: 2.5))
+    }
+
+    @Test func rejectsMissingActionCommandsAndInvalidPatternsOrWidths() {
+        assertError("[[borders.rules]]\ntitle = 'Settings'", path: "borders.rules[0]", contains: "missing")
         assertError("[[borders.rules]]\nenabled = false\nrun = 'layout floating'",
                     path: "borders.rules[0].run", contains: "unknown")
+        for key in ["width", "active-width"] {
+            assertError("[[borders.rules]]\n\(key) = -1",
+                        path: "borders.rules[0].\(key)", contains: "finite number, 0 or more")
+            assertError("[[borders.rules]]\n\(key) = nan",
+                        path: "borders.rules[0].\(key)", contains: "finite number, 0 or more")
+            assertError("[[borders.rules]]\n\(key) = inf",
+                        path: "borders.rules[0].\(key)", contains: "finite number, 0 or more")
+        }
         for key in ["app-id-regex", "app-name", "title", "window-identifier", "exclude-window-identifier"] {
             assertError("[[borders.rules]]\nenabled = false\n\(key) = '['",
                         path: "borders.rules[0].\(key)", contains: "not a valid regex")
@@ -88,6 +158,7 @@ struct BorderRulesTests {
         var changed = try Config.parse("[[borders.rules]]\nenabled = false")
         changed.borders.enabled = false
         changed.borders.width = 8
+        changed.borders.activeWidth = 10
         changed.borders.excludeApps = ["com.example.editor"]
         #expect(!changed.requiresWindowUpdate(comparedTo: previous))
         changed.workspaces += 1

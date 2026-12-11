@@ -24,14 +24,14 @@ final class BorderManager {
     /// Whether dinky is animating the window, when its border only follows moves: redrawing it at every
     /// size of a resize costs more than a frame.
     private let isAnimating: (UInt32) -> Bool
-    private let decorates: (Window, Borders) -> Bool
+    private let styleFor: (Window, Borders) -> BorderStyle?
 
     init(config: Borders, model: WindowModel, displays: [Display], isAnimating: @escaping (UInt32) -> Bool,
-         decorates: @escaping (Window, Borders) -> Bool) {
+         styleFor: @escaping (Window, Borders) -> BorderStyle?) {
         self.config = config
         self.model = model
         self.isAnimating = isAnimating
-        self.decorates = decorates
+        self.styleFor = styleFor
         visibleSpaces = Self.visibleSpaces(on: displays)
         focusedID = dinky_border_focused_window()
         syncAll()
@@ -161,20 +161,23 @@ final class BorderManager {
     }
 
     private func sync(_ window: Window) {
-        guard config.enabled, window.isDocument, decorates(window, config) else {
+        guard config.enabled, window.isDocument, let style = styleFor(window, config) else {
             borders[window.id] = nil
             return
         }
+        let focused = window.id == focusedID
+        let width = style.width(focused: focused)
         // Minimized windows land here too (they are still documents, just not visible), so the border hides.
-        guard window.isOrderedIn, window.isVisible, !window.isMinimized, visibleSpaces.contains(window.spaceID), !MissionControl.shared.active else {
+        // A 0-width border (e.g. width = 0 with active-width = 4 on an unfocused window) also hides instead of
+        // drawing an empty ring.
+        guard width > 0, window.isOrderedIn, window.isVisible, !window.isMinimized, visibleSpaces.contains(window.spaceID), !MissionControl.shared.active else {
             borders[window.id]?.hide()
             return
         }
-        let focused = window.id == focusedID
         let border = borders[window.id] ?? BorderWindow(target: window.id)
         borders[window.id] = border
-        border.update(window, color: focused ? config.activeColor : config.inactiveColor, config: config,
-                      moveOnly: isAnimating(window.id))
+        border.update(window, color: focused ? config.activeColor : config.inactiveColor, width: width,
+                      order: config.order, moveOnly: isAnimating(window.id))
     }
 
     private func refocus() {

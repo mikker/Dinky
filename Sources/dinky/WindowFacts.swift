@@ -103,10 +103,14 @@ final class WindowFactsCache {
         }
     }
 
-    func decorates(_ window: Window, config: Borders) -> Bool {
+    func borderStyle(_ window: Window, config: Borders) -> BorderStyle? {
         let facts = facts(for: window)
-        return config.decorates(bundleID: window.bundleID, appName: window.appName, title: facts?.title ?? "",
-                                kind: facts?.kind, identifier: facts?.identifier)
+        return config.style(bundleID: window.bundleID, appName: window.appName, title: facts?.title ?? "",
+                            kind: facts?.kind, identifier: facts?.identifier)
+    }
+
+    func decorates(_ window: Window, config: Borders) -> Bool {
+        borderStyle(window, config: config) != nil
     }
 }
 

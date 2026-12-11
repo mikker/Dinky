@@ -138,6 +138,34 @@ struct BorderRuleIntegrationTests {
         #expect(!facts.decorates(auxiliary, config: borders))
     }
 
+    @Test func borderStyleResolvesPerWindowWidthsFromCachedFacts() throws {
+        let config = try Config.parse("""
+        [borders]
+        width = 1
+        active-width = 4
+
+        [[borders.rules]]
+        app-id = 'com.example.editor'
+        window-identifier = '^Settings$'
+        width = 0
+        active-width = 2
+        """)
+        let facts = WindowFactsCache(read: { _ in Issue.record("Drawing must not query AX"); return nil })
+        let owner = coordinator(config: config, facts: facts)
+        _ = owner.classify(auxiliary, kind: .normal, resizable: true, title: "Settings",
+                           identifier: "Settings", lacksFullscreen: false) { _, _ in }
+        _ = owner.classify(document, kind: .normal, resizable: true, title: "Untitled",
+                           identifier: "Document", lacksFullscreen: false) { _, _ in }
+        let auxStyle = facts.borderStyle(auxiliary, config: owner.config.borders)
+        let docStyle = facts.borderStyle(document, config: owner.config.borders)
+        #expect(auxStyle == BorderStyle(width: 0, activeWidth: 2))
+        #expect(auxStyle?.width(focused: false) == 0)
+        #expect(auxStyle?.width(focused: true) == 2)
+        #expect(docStyle == BorderStyle(width: 1, activeWidth: 4))
+        #expect(docStyle?.width(focused: false) == 1)
+        #expect(docStyle?.width(focused: true) == 4)
+    }
+
     @Test func forgetCancelsRetryAndReusedWindowIDsCannotReuseFacts() {
         var pending: [() -> Void] = []
         var reads = 0

@@ -37,7 +37,13 @@ final class Table {
 
     func bool(_ key: String) throws -> Bool? { try scalar(key, "true or false") { try $0.bool(forKey: $1) } }
     func int(_ key: String) throws -> Int? { try scalar(key, "an integer") { Int(try $0.integer(forKey: $1)) } }
-    func double(_ key: String) throws -> Double? { try scalar(key, "a number") { try $0.float(forKey: $1) } }
+    func double(_ key: String) throws -> Double? {
+        // TOMLDecoder's float(forKey:) rejects integer `0` (while accepting non-zero integers).
+        try scalar(key, "a number") {
+            if let value = try? $0.float(forKey: $1) { return value }
+            return Double(try $0.integer(forKey: $1))
+        }
+    }
 
     func string(_ key: String) throws -> String? {
         // TOMLDecoder crashes reading a one digit integer as a string, so rule integers out first.

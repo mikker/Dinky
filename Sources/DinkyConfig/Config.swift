@@ -296,6 +296,13 @@ extension Table {
         guard (0.1...1).contains(width) else { throw ConfigError(path: path(key), "must be 0.1 to 1") }
         return width
     }
+
+    /// Strict border width for new keys (`[borders] active-width` and `[[borders.rules]]` widths).
+    func nonNegativeWidth(_ key: String) throws -> Double? {
+        guard let width = try double(key) else { return nil }
+        guard width.isFinite, width >= 0 else { throw ConfigError(path: path(key), "must be a finite number, 0 or more") }
+        return width
+    }
 }
 
 /// What a container's orientation becomes when it switches to accordion: `auto`, following its longer side,
@@ -366,9 +373,26 @@ public enum BorderOrder: String, CaseIterable {
     case below, above
 }
 
+/// Resolved per-window border widths after applying `[borders]` defaults and `[[borders.rules]]`.
+public struct BorderStyle: Equatable {
+    public var width: Double
+    public var activeWidth: Double
+
+    public init(width: Double, activeWidth: Double) {
+        self.width = width
+        self.activeWidth = activeWidth
+    }
+
+    public func width(focused: Bool) -> Double {
+        focused ? activeWidth : width
+    }
+}
+
 public struct Borders: Equatable {
     public var enabled = true
     public var width = 4.0
+    /// Focused window border width, or nil to use `width`.
+    public var activeWidth: Double?
     public var activeColor = try! Color(hex: "#e1e3e4")
     public var inactiveColor = try! Color(hex: "#494d64")
     public var order = BorderOrder.below
@@ -393,6 +417,7 @@ public struct Borders: Equatable {
             let written = configNumber(width)
             t.warn("width", "should be 0 or more; still read as \(written)", fix: ConfigFix(replace: written, with: "0"))
         }
+        activeWidth = try t.nonNegativeWidth("active-width")
         activeColor = try t.color("active-color") ?? activeColor
         inactiveColor = try t.color("inactive-color") ?? inactiveColor
         order = try t.choice("order") ?? order
@@ -401,11 +426,21 @@ public struct Borders: Equatable {
         try t.done()
     }
 
+    /// Resolved border style for a window, or nil when it should not be decorated.
+    /// Global disable and app exclusions veto even an explicit per-window enable.
+    public func style(bundleID: String?, appName: String?, title: String, kind: WindowKind?, identifier: String?) -> BorderStyle? {
+        guard enabled, decorates(bundleID: bundleID) else { return nil }
+        let matched = rules.last { $0.match.matches(appId: bundleID, appName: appName, title: title, kind: kind,
+                                                    windowIdentifier: identifier) }
+        guard matched?.enabled ?? true else { return nil }
+        let inactive = matched?.width ?? width
+        let active = matched?.activeWidth ?? matched?.width ?? activeWidth ?? width
+        return BorderStyle(width: inactive, activeWidth: active)
+    }
+
     /// Global disable and app exclusions veto even an explicit per-window enable.
     public func decorates(bundleID: String?, appName: String?, title: String, kind: WindowKind?, identifier: String?) -> Bool {
-        guard enabled, decorates(bundleID: bundleID) else { return false }
-        return rules.last { $0.match.matches(appId: bundleID, appName: appName, title: title, kind: kind,
-                                             windowIdentifier: identifier) }?.enabled ?? true
+        style(bundleID: bundleID, appName: appName, title: title, kind: kind, identifier: identifier) != nil
     }
 
     /// Whether windows of the app with this bundle ID get a border.

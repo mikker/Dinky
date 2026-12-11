@@ -369,7 +369,8 @@ fullscreen-width = 0.55
 | Key | Default | |
 |---|---|---|
 | `enabled` | `true` | |
-| `width` | `4` | Points, 0 or more; may be fractional. A negative value gives a warning but is still used as written; `inf` or `nan` is read as the default with a warning. |
+| `width` | `4` | Points, 0 or more; may be fractional. A negative value gives a warning but is still used as written; `inf` or `nan` is read as the default with a warning. Used for inactive windows, and for active windows when `active-width` is omitted. `0` hides the border. |
+| `active-width` | `width` | Focused window border width in points, 0 or more; may be fractional. Omitted uses `width`. Set `width = 0` and `active-width = 4` to border only the focused window. |
 | `active-color` | `'#e1e3e4'` | `'#rrggbb'` or `'#rrggbbaa'`. |
 | `inactive-color` | `'#494d64'` | |
 | `order` | `'below'` | `'above'` draws a click-through ring over the window. |
@@ -382,7 +383,10 @@ fullscreen-width = 0.55
 
 Use the same [selectors as window rules](#rules): `app-id`, `app-id-regex`,
 `app-name`, `title`, `kind`, `window-identifier`, and `exclude-window-identifier`.
-Each border rule requires `enabled = true` or `enabled = false`, **not** `run`.
+Each border rule sets at least one of `enabled` (`true` or `false`), `width`, or
+`active-width`, **not** `run`. Omitting `enabled` leaves the window decorated;
+omitting `active-width` falls back to the rule's `width` when the rule sets one,
+else to `[borders]`'s `active-width` (or `width`).
 All supplied selectors must match; the **last matching rule wins**. With no match,
 document windows keep their borders. Global `[borders].enabled = false` and
 `exclude-apps` always veto per-window enabling. Rules cannot add borders to
@@ -720,6 +724,7 @@ outer = 8                       # or { top = 8, bottom = 8, left = 8, right = 8 
 [borders]
 enabled = true
 width = 4
+# active-width = 4              # focused window only; omitted uses width
 active-color = '#e1e3e4'        # '#rrggbb' or '#rrggbbaa'
 inactive-color = '#494d64'
 order = 'below'                 # below | above (a click-through ring over the window)
@@ -727,6 +732,7 @@ exclude-apps = []               # bundle IDs whose windows get no border
 
 # Optional per-window decoration; independent of [[rules]] placement commands.
 # Last match wins; [borders].enabled = false and exclude-apps always veto.
+# Each rule sets enabled, width, and/or active-width.
 # [[borders.rules]]
 # app-id = 'com.example.editor'
 # window-identifier = '^DocumentSettingsWindow$' # AXIdentifier, not a numeric window ID

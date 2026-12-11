@@ -120,6 +120,7 @@ struct SchemaTests {
         [borders]
         enabled = true
         width = 2.5
+        active-width = 4
         active-color = '#ff0000'
         inactive-color = '#00ff0080'
         order = 'above'
@@ -134,6 +135,8 @@ struct SchemaTests {
         window-identifier = '^Settings$'
         exclude-window-identifier = '^Document$'
         enabled = false
+        width = 1
+        active-width = 3
 
         [focus-follows-mouse]
         enabled = true

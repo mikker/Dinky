@@ -454,19 +454,38 @@ struct ConfigTests {
 
     @Test func borders() throws {
         #expect(Config().borders.order == .below)
+        #expect(Config().borders.activeWidth == nil)
         let borders = try Config.parse("""
         [borders]
         order = 'above'
         width = 2.5
+        active-width = 4.5
         exclude-apps = ['com.apple.finder', 'com.apple.Terminal']
         """).borders
         #expect(borders.order == .above)
         #expect(borders.width == 2.5)
+        #expect(borders.activeWidth == 4.5)
         #expect(borders.excludeApps == ["com.apple.finder", "com.apple.Terminal"])
         #expect(!borders.decorates(bundleID: "com.apple.finder"))
         #expect(borders.decorates(bundleID: "com.apple.TextEdit"))
         #expect(borders.decorates(bundleID: nil))
+        let style = borders.style(bundleID: "com.apple.TextEdit", appName: "TextEdit", title: "", kind: .normal, identifier: nil)
+        #expect(style == BorderStyle(width: 2.5, activeWidth: 4.5))
+        #expect(style?.width(focused: true) == 4.5)
+        #expect(style?.width(focused: false) == 2.5)
 
+        let zeroInactive = try Config.parse("[borders]\nwidth = 0\nactive-width = 3\n").borders
+        #expect(zeroInactive.width == 0)
+        #expect(zeroInactive.activeWidth == 3)
+
+        let zeroActive = try Config.parse("[borders]\nwidth = 2\nactive-width = 0\n").borders
+        #expect(zeroActive.width == 2)
+        #expect(zeroActive.activeWidth == 0)
+
+        assertError("[borders]\nactive-width = -1\n", path: "borders.active-width", line: 2, contains: "finite number, 0 or more")
+        assertError("[borders]\nactive-width = nan\n", path: "borders.active-width", line: 2, contains: "finite number, 0 or more")
+        assertError("[borders]\nactive-width = inf\n", path: "borders.active-width", line: 2, contains: "finite number, 0 or more")
+        assertError("[borders]\nactive-width = 'wide'\n", path: "borders.active-width", line: 2, contains: "expected a number")
         assertError("[borders]\norder = 'over'\n", path: "borders.order", line: 2, contains: "'below', 'above'")
         assertError("[borders]\nexclude-apps = 'com.apple.finder'\n", path: "borders.exclude-apps", line: 2, contains: "list of strings")
     }

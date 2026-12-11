@@ -172,7 +172,8 @@
       "description": "The border drawn around windows.",
       "properties": {
         "enabled": { "type": "boolean", "default": true, "description": "Draw a border around windows." },
-        "width": { "type": "number", "minimum": 0, "default": 4, "description": "Border width in points." },
+        "width": { "type": "number", "minimum": 0, "default": 4, "description": "Border width in points. Used for inactive windows, and for the focused window when active-width is omitted. 0 hides the border." },
+        "active-width": { "type": "number", "minimum": 0, "description": "Focused window border width in points. Omitted uses width." },
         "active-color": { "$ref": "#/definitions/color", "default": "#e1e3e4", "description": "Colour of the focused window's border." },
         "inactive-color": { "$ref": "#/definitions/color", "default": "#494d64", "description": "Colour of other windows' borders." },
         "order": {
@@ -188,7 +189,11 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["enabled"],
+            "anyOf": [
+              { "required": ["enabled"] },
+              { "required": ["width"] },
+              { "required": ["active-width"] }
+            ],
             "properties": {
               "app-id": { "type": "string", "minLength": 1, "description": "The app's bundle ID, e.g. com.apple.Safari." },
               "app-id-regex": { "type": "string", "minLength": 1, "description": "Case-insensitive regex found anywhere in the app's bundle ID, e.g. ^com\\.apple\\. for every Apple app." },
@@ -197,7 +202,9 @@
               "window-identifier": { "type": "string", "minLength": 1, "description": "Case-insensitive regex found anywhere in AXIdentifier. An unavailable identifier never matches." },
               "exclude-window-identifier": { "type": "string", "minLength": 1, "description": "Reject this rule when AXIdentifier matches this case-insensitive regex. Unavailable identifiers are not excluded." },
               "kind": { "type": "string", "enum": ["normal", "dialog", "sheet", "panel"], "description": "The kind of window." },
-              "enabled": { "type": "boolean", "description": "Whether matching document windows get a border, floating or tiled." }
+              "enabled": { "type": "boolean", "description": "Whether matching document windows get a border, floating or tiled. Omitted keeps borders enabled." },
+              "width": { "type": "number", "minimum": 0, "description": "Border width in points for matching windows. Used for inactive windows, and for focused windows unless active-width is also set on this rule." },
+              "active-width": { "type": "number", "minimum": 0, "description": "Focused window border width in points for matching windows." }
             }
           }
         },

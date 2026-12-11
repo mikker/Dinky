@@ -56,14 +56,18 @@ public struct WindowRule: Equatable {
 /// Persistent decoration, independent of placement. The last matching border rule wins.
 public struct BorderRule: Equatable {
     public var match = WindowMatcher()
-    public var enabled: Bool
+    public var enabled: Bool?
+    public var width: Double?
+    public var activeWidth: Double?
 
     init(_ t: Table) throws {
         match = try WindowMatcher(t)
-        guard let enabled = try t.bool("enabled") else {
-            throw ConfigError(path: t.path("enabled"), "missing, every border rule needs 'enabled'")
+        enabled = try t.bool("enabled")
+        width = try t.nonNegativeWidth("width")
+        activeWidth = try t.nonNegativeWidth("active-width")
+        guard enabled != nil || width != nil || activeWidth != nil else {
+            throw ConfigError(path: t.path, "missing, every border rule needs 'enabled', 'width', or 'active-width'")
         }
-        self.enabled = enabled
         try t.done()
     }
 }
