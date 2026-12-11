@@ -16,7 +16,74 @@ private let ms: UInt64 = 1_000_000
 private let arrivalWindow = 300 * ms
 private let goneWindow = 300 * ms
 private let windowGrace = 250 * ms
+private let pendingFollowWindow = 1_750 * ms
 private let appSwitcherWindow = 350 * ms
+
+/// Holds at most one activation that had no normal window yet after `windowGrace`, waiting for a
+/// reopened or unminimized window of that app to appear. Any newer activation, Space change,
+/// window opening on the current Space, or deadline expiry clears it.
+struct PendingActivationFollow: Equatable {
+    enum Outcome: Equatable {
+        case stay
+        case follow(pid: pid_t, name: String)
+        case cancel
+        case expire
+    }
+
+    struct Entry: Equatable {
+        let pid: pid_t
+        let name: String
+        let originSpace: UInt64
+        let activation: Int
+        let deadline: UInt64
+    }
+
+    private(set) var entry: Entry?
+
+    mutating func arm(pid: pid_t, name: String, originSpace: UInt64, activation: Int,
+                      now: UInt64, window: UInt64 = pendingFollowWindow) {
+        entry = Entry(pid: pid, name: name, originSpace: originSpace, activation: activation,
+                      deadline: now &+ window)
+    }
+
+    mutating func clear() { entry = nil }
+
+    mutating func handleWindow(_ window: Window, spaceID: UInt64, enabled: Bool,
+                               currentActivation: Int, now: UInt64) -> Outcome {
+        guard let current = entry else { return .stay }
+        guard enabled, currentActivation == current.activation else {
+            entry = nil
+            return .cancel
+        }
+        guard now <= current.deadline else {
+            entry = nil
+            return .expire
+        }
+        guard window.pid == current.pid, window.isNormal else { return .stay }
+        entry = nil
+        if spaceID == current.originSpace { return .cancel }
+        return .follow(pid: current.pid, name: current.name)
+    }
+
+    mutating func expireIfDue(activation: Int, now: UInt64) -> Bool {
+        guard let current = entry, current.activation == activation, now >= current.deadline else { return false }
+        entry = nil
+        return true
+    }
+}
+
+/// Evaluates `follow` once, refreshing the app's known non-normal windows (and falling back to a full
+/// WindowServer scan) when no normal window is found on the first pass.
+func resolveFollowWithRefresh<Target>(
+    findTarget: () -> Target?,
+    refreshKnownNonNormal: () -> Bool,
+    reconcileAll: () -> Void
+) -> Target? {
+    if let target = findTarget() { return target }
+    if refreshKnownNonNormal(), let target = findTarget() { return target }
+    reconcileAll()
+    return findTarget()
+}
 
 struct DirectSwitchGate {
     enum Consumption: Equatable { case appSwitcher, dockClick, checkPoint(CGPoint), none }
@@ -95,6 +162,8 @@ private var lastGone: (pid: pid_t, at: UInt64) = (0, 0)
 private var activePID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
 /// Counts activations, so a follow waiting for a window knows when a newer activation replaced it.
 private var activations = 0
+private var pendingFollow = PendingActivationFollow()
+private var pendingFollowExpiry: DispatchWorkItem?
 /// The last few follows, to notice a loop: dinky and macOS chasing each other's activations between two
 /// Spaces. `loopFollows` follows within `loopWindow` pause following for `loopPause`, logged with the trail.
 private var recentFollows: [(at: UInt64, text: String)] = []
@@ -121,9 +190,29 @@ func noteOwnSwitch() {
     spaceChanged()
 }
 
+private func clearPendingFollow() {
+    pendingFollowExpiry?.cancel()
+    pendingFollowExpiry = nil
+    pendingFollow.clear()
+}
+
+private func armPendingFollow(pid: pid_t, name: String, originSpace: UInt64, activation: Int) {
+    clearPendingFollow()
+    let now = uptime()
+    pendingFollow.arm(pid: pid, name: name, originSpace: originSpace, activation: activation, now: now)
+    let work = DispatchWorkItem {
+        guard pendingFollow.expireIfDue(activation: activation, now: uptime()) else { return }
+        pendingFollowExpiry = nil
+        log("activate \(name): not followed, no window appeared")
+    }
+    pendingFollowExpiry = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(pendingFollowWindow)), execute: work)
+}
+
 private func spaceChanged() {
     lastSpaceChangeAt = uptime()
     arrivalPending = true
+    clearPendingFollow()
 }
 
 func installActivationFollower() {
@@ -143,6 +232,7 @@ func installActivationFollower() {
         let previous = activePID
         activePID = app.processIdentifier
         activations += 1
+        clearPendingFollow()
         let name = app.localizedName ?? "?"
         let follow = AppState.shared.config.followAppActivation
         guard AppState.shared.enabled, follow.enabled else { return }
@@ -154,13 +244,27 @@ func installActivationFollower() {
     }
 }
 
-// Remembers the owner of each window that closes, as an app losing a window. Call once, with the coordinator's
-// window model.
+// Observes the coordinator's window model for closing windows (for `lastGone`) and for late-appearing
+// windows of a pending activation follow. Call once, with the coordinator's window model.
 func noteGoneWindows(in model: WindowModel) {
     model.observe { event in
-        guard [.windowClose, .windowDestroy].contains(event.kind) else { return }
-        let pid = event.window?.pid ?? event.pid
-        if pid != 0 { lastGone = (pid, uptime()) }
+        if [.windowClose, .windowDestroy].contains(event.kind) {
+            let pid = event.window?.pid ?? event.pid
+            if pid != 0 { lastGone = (pid, uptime()) }
+        }
+        guard event.change != .removed, let window = event.window, pendingFollow.entry != nil else { return }
+        let enabled = AppState.shared.enabled && AppState.shared.config.followAppActivation.enabled
+        let spaceID = window.spaceID != 0 ? window.spaceID : dinky_window_space_id(window.id)
+        switch pendingFollow.handleWindow(window, spaceID: spaceID, enabled: enabled,
+                                          currentActivation: activations, now: uptime()) {
+        case .stay:
+            break
+        case .cancel, .expire:
+            clearPendingFollow()
+        case .follow(let pid, let name):
+            clearPendingFollow()
+            follow(pid, name: name)
+        }
     }
 }
 
@@ -199,7 +303,7 @@ private func activated(_ pid: pid_t, name: String, previous: pid_t, isDirectSwit
         } else if lastGone.pid == previous, lastGone.at + goneWindow > activatedAt, !hasWindowOnScreen(previous) {
             log("activate \(name): not followed, macOS replaced the app that went away")
         } else {
-            follow(pid, name: name)
+            follow(pid, name: name, pending: (originSpace: here, activation: activation))
         }
     }
 }
@@ -272,32 +376,54 @@ func normalWindows(of pid: pid_t, _ options: CGWindowListOption) -> [UInt32] {
     }
 }
 
-private func follow(_ pid: pid_t, name: String) {
-    let model = AppState.shared.displays
+private func resolveTarget(of pid: pid_t, in displays: DisplayModel) -> (window: UInt32?, space: UInt64, display: Display)? {
+    if let known = AppState.shared.coordinator?.model.windows {
+        let matching = known.values.compactMap { w -> (id: UInt32, space: UInt64)? in
+            guard w.pid == pid && w.isNormal else { return nil }
+            let sid = dinky_window_space_id(w.id)
+            return displays.display(containingSpace: sid) != nil ? (w.id, sid) : nil
+        }
+        if let first = matching.first, matching.allSatisfy({ $0.space == first.space }),
+           let display = displays.display(containingSpace: first.space) {
+            return (matching.count == 1 ? first.id : nil, first.space, display)
+        }
+    }
+    let windows = normalWindows(of: pid, [.optionAll])
+    let main = mainWindowID(of: pid)
+    let candidates = windows.contains(main) ? [main] + windows : windows
+    return candidates.lazy.compactMap { wid -> (UInt32?, UInt64, Display)? in
+        let sid = dinky_window_space_id(wid)
+        return displays.display(containingSpace: sid).map { (wid, sid, $0) }
+    }.first
+}
+
+private func refreshNonNormalWindows(of pid: pid_t, in model: WindowModel) -> Bool {
+    let staleIDs = model.windows.values.compactMap { $0.pid == pid && !$0.isNormal ? $0.id : nil }
+    guard !staleIDs.isEmpty else { return false }
+    model.reconcile(staleIDs)
+    return true
+}
+
+private func follow(_ pid: pid_t, name: String, pending: (originSpace: UInt64, activation: Int)? = nil) {
+    let displays = AppState.shared.displays
     guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
 
-    let resolved: (window: UInt32?, space: UInt64, display: Display)? = {
-        if let known = AppState.shared.coordinator?.model.windows {
-            let matching = known.values.compactMap { w -> (id: UInt32, space: UInt64)? in
-                guard w.pid == pid && w.isNormal else { return nil }
-                let sid = dinky_window_space_id(w.id)
-                return model.display(containingSpace: sid) != nil ? (w.id, sid) : nil
-            }
-            if let first = matching.first, matching.allSatisfy({ $0.space == first.space }),
-               let display = model.display(containingSpace: first.space) {
-                return (matching.count == 1 ? first.id : nil, first.space, display)
-            }
-        }
-        let windows = normalWindows(of: pid, [.optionAll])
-        let main = mainWindowID(of: pid)
-        let candidates = windows.contains(main) ? [main] + windows : windows
-        return candidates.lazy.compactMap { wid -> (UInt32?, UInt64, Display)? in
-            let sid = dinky_window_space_id(wid)
-            return model.display(containingSpace: sid).map { (wid, sid, $0) }
-        }.first
-    }()
+    let windowModel = AppState.shared.coordinator?.model
+    let resolved = resolveFollowWithRefresh(
+        findTarget: { resolveTarget(of: pid, in: displays) },
+        refreshKnownNonNormal: { windowModel.map { refreshNonNormalWindows(of: pid, in: $0) } ?? false },
+        reconcileAll: { windowModel?.reconcile() }
+    )
+
+    if let pending, hasWindow(of: pid, onSpace: pending.originSpace) {
+        return log("activate \(name): stayed, its new window opened here")
+    }
 
     guard let (targetWindow, space, display) = resolved else {
+        if let pending, windowModel != nil {
+            armPendingFollow(pid: pid, name: name, originSpace: pending.originSpace, activation: pending.activation)
+            return
+        }
         return log("activate \(name): not followed, no display has its windows' Spaces \(windowSpaces(of: pid))")
     }
     guard space != display.currentSpaceID,
