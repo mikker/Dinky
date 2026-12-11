@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Configuration
+
+- `[borders]` now supports `active-width` for the focused window (falling back to `width`), and `[[borders.rules]]` accepts optional `width` and `active-width` overrides (#102, requested by @g0ben).
+
 ### Focus
 
 - New `move-mouse monitor-lazy-center` and `move-mouse window-lazy-center` move the cursor to the centre of the focused display or window, unless it is already there, as in AeroSpace (#95, thanks @codeOfDUlbrich).
@@ -15,6 +19,7 @@
 
 - Fixed a brief Space-switch preview flash on macOS 27 (#106, thanks @exsesx).
 - A Space swipe macOS never acknowledges now abandons after 5 s without Space movement (10 s hard cap) instead of locking workspace switching until restart (#108, thanks @exsesx).
+- Following an activated app now refreshes hidden/minimized windows on other Spaces and watches briefly for late-reappearing windows, so reopening an app like Notes follows it to its workspace (#97, reported by @g0ben).
 
 ## 0.31
 

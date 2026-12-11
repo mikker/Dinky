@@ -97,6 +97,11 @@ struct ActivationFollowerTests {
         let stillHidden = makeWindow(id: 1, pid: 42, spaceID: 10, normal: false, minimized: true)
         #expect(pending.handleWindow(stillHidden, spaceID: 10, enabled: true, currentActivation: 7, now: 1_300) == .stay)
 
+        // A settling window whose Space ID is not yet reported (0) does not burn the pending follow.
+        let settling = makeWindow(id: 1, pid: 42, spaceID: 0, normal: true)
+        #expect(pending.handleWindow(settling, spaceID: 0, enabled: true, currentActivation: 7, now: 1_350) == .stay)
+        #expect(pending.entry != nil)
+
         // Notes unminimizes on workspace 1 (Space 10) within the deadline: follow once and clear.
         let reopened = makeWindow(id: 1, pid: 42, spaceID: 10, normal: true)
         #expect(pending.handleWindow(reopened, spaceID: 10, enabled: true, currentActivation: 7, now: 1_500)

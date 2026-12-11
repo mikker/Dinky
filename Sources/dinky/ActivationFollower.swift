@@ -59,7 +59,7 @@ struct PendingActivationFollow: Equatable {
             entry = nil
             return .expire
         }
-        guard window.pid == current.pid, window.isNormal else { return .stay }
+        guard window.pid == current.pid, window.isNormal, spaceID != 0 else { return .stay }
         entry = nil
         if spaceID == current.originSpace { return .cancel }
         return .follow(pid: current.pid, name: current.name)
@@ -200,13 +200,40 @@ private func armPendingFollow(pid: pid_t, name: String, originSpace: UInt64, act
     clearPendingFollow()
     let now = uptime()
     pendingFollow.arm(pid: pid, name: name, originSpace: originSpace, activation: activation, now: now)
+    schedulePendingFollowPoll(pid: pid, name: name, originSpace: originSpace, activation: activation)
+}
+
+/// Polls WindowModel briefly while a pending follow is armed, in case a newly created or unminimized window
+/// on a non-visible Space doesn't emit a SkyLight event.
+private func schedulePendingFollowPoll(pid: pid_t, name: String, originSpace: UInt64, activation: Int) {
+    let pollInterval = 250 * ms
     let work = DispatchWorkItem {
-        guard pendingFollow.expireIfDue(activation: activation, now: uptime()) else { return }
-        pendingFollowExpiry = nil
-        log("activate \(name): not followed, no window appeared")
+        guard let entry = pendingFollow.entry, entry.activation == activation else { return }
+        let now = uptime()
+        if pendingFollow.expireIfDue(activation: activation, now: now) {
+            pendingFollowExpiry = nil
+            log("activate \(name): not followed, no window appeared")
+            return
+        }
+        guard AppState.shared.enabled, AppState.shared.config.followAppActivation.enabled else {
+            clearPendingFollow()
+            return
+        }
+        if let model = AppState.shared.coordinator?.model {
+            if !refreshNonNormalWindows(of: pid, in: model) {
+                model.reconcile()
+            }
+        }
+        // Re-check: the reconcile above may have already triggered the observer to follow or cancel.
+        guard let stillPending = pendingFollow.entry, stillPending.activation == activation else { return }
+        schedulePendingFollowPoll(pid: pid, name: name, originSpace: originSpace, activation: activation)
     }
     pendingFollowExpiry = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(pendingFollowWindow)), execute: work)
+    let remaining = pendingFollow.entry.map { entry -> UInt64 in
+        let now = uptime()
+        return entry.deadline > now ? min(pollInterval, entry.deadline - now) : 0
+    } ?? 0
+    DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(remaining)), execute: work)
 }
 
 private func spaceChanged() {
