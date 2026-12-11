@@ -48,10 +48,13 @@ app's Space has no number, nor does the Space of a display without workspaces.
 
 Switches wait for macOS to report the posted destination before sending more
 input. If the log says `waiting for pending Space`, the request has timed out
-but native movement is still outstanding; newer workspace commands wait behind
-it. Switching and desktop arrangements can remain paused if that destination is
-never observed. If they stay stuck, quit dinky, restart the Dock (`killall Dock`),
-then reopen dinky.
+(2 s) while native movement may still be in flight; newer workspace commands
+queue behind it. If that display sees no Space change for 5 s (capped at 10 s
+after posting even if other Spaces change), dinky abandons the stalled switch
+(`abandoned stalled Space`) and drops any queued request rather than replaying
+it, so commands sent afterward and desktop arrangements resume on their own. If
+switches keep failing because the Dock is out of sync, restart the Dock
+(`killall Dock`).
 
 ### Targeting a window
 
