@@ -82,9 +82,18 @@ extension Dispatcher {
             area = frame
             name = "window \(id)"
         }
-        if let cursor = CGEvent(source: nil)?.location, area.contains(cursor) { return .ok("mouse already on \(name)") }
-        dinky_warp_cursor(CGPoint(x: area.midX, y: area.midY))
+        guard let destination = lazyCenterWarpDestination(in: area, cursor: CGEvent(source: nil)?.location) else {
+            return .ok("mouse already on \(name)")
+        }
+        dinky_warp_cursor(destination)
+        AppState.shared.hoverFocus.noteWarp(to: destination)
         return .ok("moved mouse to \(name)")
+    }
+
+    /// The centre of `area` to warp to, or nil when `cursor` is already inside `area`.
+    static func lazyCenterWarpDestination(in area: CGRect, cursor: CGPoint?) -> CGPoint? {
+        if let cursor, area.contains(cursor) { return nil }
+        return CGPoint(x: area.midX, y: area.midY)
     }
 
     /// Enters a display from `direction`: the window at the edge facing where focus came from.

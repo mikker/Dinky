@@ -320,6 +320,16 @@ static CGPoint cursor_location(void)
     return point;
 }
 
+// After CGWarpMouseCursorPosition macOS drops the user's mouse events for a quarter second unless
+// the suppression interval is zero. yabai sets this at startup for the same reason.
+static void disable_local_events_suppression(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGSetLocalEventsSuppressionInterval(0.0);
+    });
+}
+
 // SpaceSwitcher owns acknowledgment of the complete movement before posting another.
 //
 // The Dock swipes the display under the cursor; nothing in the event or the IOHID payload names a
@@ -330,10 +340,8 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [NSApplication sharedApplication];  // mimiEnsureApplication
-        // After CGWarpMouseCursorPosition macOS drops the user's mouse events for a quarter second
-        // unless the suppression interval is zero. yabai sets this at startup for the same reason.
-        CGSetLocalEventsSuppressionInterval(0.0);
     });
+    disable_local_events_suppression();
 
     CGPoint restore = cursor_location();
     CGRect bounds = CGDisplayBounds(displayID);
@@ -356,10 +364,7 @@ static bool mimi_post_movement(double sign, int count, CGDirectDisplayID display
 
 void dinky_warp_cursor(CGPoint point)
 {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        CGSetLocalEventsSuppressionInterval(0.0);  // as in mimi_post_movement
-    });
+    disable_local_events_suppression();
     CGWarpMouseCursorPosition(point);
     CGAssociateMouseAndMouseCursorPosition(true);
 }

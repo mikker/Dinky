@@ -4,8 +4,8 @@
 
 ### Focus
 
-- New `move-mouse monitor-lazy-center` and `move-mouse window-lazy-center` move the cursor to the centre of the focused display or window, unless it is already there, as in AeroSpace.
-- New `focused-display-changed` hook runs when focus moves to another display, with `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY` set. With `focused-display-changed = 'move-mouse monitor-lazy-center'` the cursor follows focus between displays, like AeroSpace's `on-focused-monitor-changed`.
+- New `move-mouse monitor-lazy-center` and `move-mouse window-lazy-center` move the cursor to the centre of the focused display or window, unless it is already there, as in AeroSpace (#95, thanks @codeOfDUlbrich).
+- New `focused-display-changed` hook runs when focus moves to another display, with `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY` set (#95, thanks @codeOfDUlbrich). With `focused-display-changed = 'move-mouse monitor-lazy-center'` the cursor follows focus between displays, like AeroSpace's `on-focused-monitor-changed`.
 
 ### Fixes
 

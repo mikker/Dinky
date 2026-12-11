@@ -22,8 +22,8 @@ final class HoverFocus {
     /// Where the last move event put the pointer. Read from the event: asking the system right away in
     /// the callback can still answer with the position before the move.
     private var latestPoint = CGPoint(x: -1, y: -1)
-    /// Where the pointer rested at the last Space change, config load or activation hover did not cause. Hover
-    /// is off until the pointer is over another window than the one at this spot.
+    /// Where the pointer rested at the last Space change, config load, cursor warp or activation hover did not
+    /// cause. Hover is off until the pointer is over another window than the one at this spot.
     private var parkedAt: CGPoint?
     /// The app hover last activated itself, and when, so that activation does not park hover.
     private var ownActivation: (pid: pid_t, at: UInt64)?
@@ -164,9 +164,15 @@ final class HoverFocus {
         park()
     }
 
-    private func park() {
+    /// Parks hover at `point` after dinky warps the cursor (`move-mouse`), so a twitch after a warp onto
+    /// another window does not immediately steal focus back from the window that was just focused.
+    func noteWarp(to point: CGPoint) {
+        park(at: point)
+    }
+
+    private func park(at point: CGPoint? = nil) {
         cancel()
-        parkedAt = CGEvent(source: nil)?.location
+        parkedAt = point ?? CGEvent(source: nil)?.location
     }
 
     private func cancel() {

@@ -12,8 +12,7 @@ final class Hooks {
     private var workspaceHooks: WorkspaceHooks?
     private var pendingFocus: DispatchWorkItem?
     private var pendingDisplayFocus: DispatchWorkItem?
-    /// The focused display when last seen, by UUID.
-    private var focusedDisplay: String?
+    private var focusedDisplay = FocusedDisplayHookState()
     /// The displays connected when last seen, by UUID.
     private var connected: Set<String> = []
 
@@ -26,7 +25,7 @@ final class Hooks {
         connected = Set(state.displays.displays.map(\.uuid))
         state.numbers.onArranged = { [weak self] in self?.arranged() }
         SpaceSwitcher.shared.onTarget = { [weak self] uuid, target in self?.switchTargeted(uuid, target) }
-        focusedDisplay = state.displays.focusedDisplay()?.uuid
+        focusedDisplay = FocusedDisplayHookState(current: state.displays.focusedDisplay()?.uuid)
         state.coordinator?.onFocusChange = { [weak self] in
             self?.focusChanged()
             self?.focusMayHaveMoved()
@@ -62,18 +61,19 @@ final class Hooks {
     }
 
     private func focusChanged() {
-        pendingFocus?.cancel()
-        let work = DispatchWorkItem { run(AppState.shared.config.hooks.focusChanged) }
-        pendingFocus = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+        debounce(&pendingFocus) { run(AppState.shared.config.hooks.focusChanged) }
     }
 
     /// Checks the focused display once focus has settled: a workspace switch can focus a window and clear the
     /// override in one go, which should report one move, not two.
     private func focusMayHaveMoved() {
-        pendingDisplayFocus?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.reportFocusedDisplay() }
-        pendingDisplayFocus = work
+        debounce(&pendingDisplayFocus) { [weak self] in self?.reportFocusedDisplay() }
+    }
+
+    private func debounce(_ pending: inout DispatchWorkItem?, _ action: @escaping () -> Void) {
+        pending?.cancel()
+        let work = DispatchWorkItem(block: action)
+        pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
 
@@ -81,16 +81,33 @@ final class Hooks {
     /// previous display has gone: `display-changed` covers that.
     private func reportFocusedDisplay() {
         let model = AppState.shared.displays
-        guard let now = model.focusedDisplay(), now.uuid != focusedDisplay else { return }
-        let previous = model.displays.firstIndex { $0.uuid == focusedDisplay }
-        focusedDisplay = now.uuid
-        guard let previous, let current = model.displays.firstIndex(of: now) else { return }
+        guard let change = focusedDisplay.update(to: model.focusedDisplay()?.uuid,
+                                                 displays: model.displays.map(\.uuid)) else { return }
         run(AppState.shared.config.hooks.focusedDisplayChanged,
-            env: ["DINKY_DISPLAY": "\(current + 1)", "DINKY_PREV_DISPLAY": "\(previous + 1)"])
+            env: ["DINKY_DISPLAY": "\(change.current)", "DINKY_PREV_DISPLAY": "\(change.previous)"])
     }
 
     private func number(_ display: Display) -> String {
         AppState.shared.numbers.label(of: display.currentSpaceID)
+    }
+}
+
+/// Bookkeeping for `focused-display-changed`. Reports 1-based display numbers only when focus moves between
+/// two currently connected displays; initial seeding, same-display churn, and moves away from a disconnected
+/// display update the recorded UUID without emitting a hook (`display-changed` covers topology changes).
+struct FocusedDisplayHookState {
+    private(set) var current: String?
+
+    init(current: String? = nil) {
+        self.current = current
+    }
+
+    mutating func update(to now: String?, displays: [String]) -> (current: Int, previous: Int)? {
+        guard let now, now != current else { return nil }
+        let previous = current.flatMap { displays.firstIndex(of: $0) }
+        current = now
+        guard let previous, let currentIndex = displays.firstIndex(of: now) else { return nil }
+        return (current: currentIndex + 1, previous: previous + 1)
     }
 }
 

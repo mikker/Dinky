@@ -33,7 +33,7 @@ final class AppState {
     /// The journal of original frames that disable, quit and `dinky recover` restore.
     let recovery = Recovery()
     private let hooks = Hooks()
-    private let hoverFocus = HoverFocus()
+    let hoverFocus = HoverFocus()
     private let swipeFocus: SwipeFocus
     private var watcher: ConfigWatcher?
 
