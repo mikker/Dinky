@@ -164,20 +164,40 @@ struct SpaceSwitcherTests {
         #expect(!capped.switcher.switching)
     }
 
-    @Test func reentrantRequestDuringSamePassGiveUpAndAbandonDoesNotUnderflowOrReplay() {
+    @Test func samePassAbandonmentSettlesOnceAndAllowsFreshReentrantRequest() {
         let w = World()
+        var firstArrived = false
+        var reentrantArrived = false
         w.switcher.onSettled = { uuid in
             w.settlements.append(uuid)
             if w.settlements.count == 1 {
                 w.now += 1_000_000_000
-                _ = w.switcher.request(17, on: uuid)
+                _ = w.switcher.request(17, on: uuid, landed: { reentrantArrived = true })
             }
         }
-        _ = w.switcher.request(15, on: "A")
+        _ = w.switcher.request(15, on: "A", landed: { firstArrived = true })
+        w.now = 6_000_000_000
+        w.switcher.poll()
+        #expect(w.switcher.switching)
+        #expect(w.switcher.target(on: "A") == 17)
+        #expect(w.settlements == ["A"])
+        #expect(w.posts == ["A:1->2", "A:1->2"])
+        #expect(!firstArrived)
+        for id: UInt64 in [13, 99, 15, 16, 17] { w.observe(id) }
+        #expect(reentrantArrived)
+        #expect(!w.switcher.switching)
+        #expect(w.settlements == ["A", "A"])
+    }
+
+    @Test func abandonmentDuringStallWithUnsettledRequestSettlesOnce() {
+        let w = World()
+        var arrived = false
+        _ = w.switcher.request(15, on: "A", landed: { arrived = true })
         w.now = 6_000_000_000
         w.switcher.poll()
         #expect(!w.switcher.switching)
-        #expect(w.settlements == ["A", "A"])
+        #expect(!arrived)
+        #expect(w.settlements == ["A"])
         #expect(w.posts == ["A:1->2"])
     }
 
