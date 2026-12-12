@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A fixed layout that a tree command has edited is no longer taken for its grid when the edited tree happens to look like a smaller grid. A new window splits the focused tile, and closing a window leaves no empty cell (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration

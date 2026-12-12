@@ -183,12 +183,17 @@ public struct Workspace: Equatable, Sendable {
         Container(.horizontal, .tiles, (0..<columns).map { _ in fixedColumn(rows: rows) })
     }
 
-    /// Recognize the template in the tree. A manual tree command may break this shape; it must not be
-    /// silently undone just because another window appeared.
+    /// Recognize the template in the tree: its reserved columns and rows, and more of them only the way it
+    /// expands. A manual tree command may break this shape; it must not be silently undone just because another
+    /// window appeared.
     var isFixedTree: Bool {
-        guard root.orientation == .horizontal, root.mode == .tiles,
+        guard case .fixed(let rows, let columns, let expand) = algorithm,
+              root.orientation == .horizontal, root.mode == .tiles,
               let first = root.children.first, case .container(let firstColumn) = first,
               !firstColumn.children.isEmpty else { return false }
+        let (rowCount, columnCount) = (firstColumn.children.count, root.children.count)
+        guard expand == .columns ? columnCount >= columns : columnCount == columns,
+              expand == .rows ? rowCount >= rows : rowCount == rows else { return false }
         return root.children.allSatisfy { node in
             guard case .container(let column) = node, column.orientation == .vertical,
                   column.mode == .tiles, column.children.count == firstColumn.children.count else { return false }

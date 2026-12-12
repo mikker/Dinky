@@ -176,6 +176,31 @@ struct FixedLayoutTests {
         #expect(ws.layout().frames[2] == rect(0, 0, 600, 300))
     }
 
+    @Test func `A tree an edit left with fewer cells than the template is not taken for it`() {
+        var ws = workspace(3, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 1, columns: 3, expand: .columns))
+        ws.join(.left)
+        ws.remove(1)
+        #expect(!ws.isFixedTree, "one column of two rows is not one row of three columns")
+        ws.insert(4)
+        #expect(shape(ws.root) == "v[2 h[3 4]]", "the new window splits the focused tile")
+    }
+
+    @Test func `A window closed in a tree smaller than the template leaves no empty cell`() {
+        var ws = workspace(3, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 1, columns: 3, expand: .columns))
+        ws.join(.left)
+        ws.remove(1)
+        ws.remove(2)
+        #expect(ws.layout().frames[3] == rect(0, 0, 1200, 900))
+    }
+
+    @Test func `Move in a tree smaller than the template leaves the column`() {
+        var ws = workspace(3, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 1, columns: 3, expand: .columns))
+        ws.join(.left)
+        ws.remove(1)
+        #expect(ws.move(.right) == true)
+        #expect(shape(ws.root) == "h[2 3]")
+    }
+
     @Test func `A layout command that changes nothing keeps the template and its empty cells`() {
         var ws = workspace(3, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 2, columns: 2, expand: .columns))
         ws.focus(1)
