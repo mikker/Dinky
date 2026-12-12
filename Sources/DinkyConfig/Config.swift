@@ -87,15 +87,14 @@ public struct Config: Equatable {
     }
 
     public static func parse(_ toml: String) throws(ConfigError) -> Config {
-        let root: TOMLTable
+        let table: Table
         do {
-            root = try TOMLTable(source: toml)
+            table = try Table(TOMLTable(source: toml + "\n"))
         } catch {
             // Syntax errors; TOMLDecoder's text already carries the line.
             throw ConfigError("\(error)")
         }
         do {
-            let table = Table(root)
             var config = try Config(table)
             config.warnings = table.warningSink.warnings.map { warning in
                 var warning = warning

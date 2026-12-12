@@ -15,13 +15,19 @@ final class ConfigWarningSink {
 final class Table {
     let path: String
     private let table: TOMLTable
+    private let values: [String: Any]
     let warningSink: ConfigWarningSink
     private var used: Set<String> = []
     /// Old key names already warned about, so reading a key twice warns once.
     private var compatibilityWarnings: Set<String> = []
 
-    init(_ table: TOMLTable, path: String = "", warningSink: ConfigWarningSink = ConfigWarningSink()) {
+    convenience init(_ table: TOMLTable) throws(TOMLError) {
+        self.init(table, values: try Dictionary(table), path: "", warningSink: ConfigWarningSink())
+    }
+
+    private init(_ table: TOMLTable, values: [String: Any], path: String, warningSink: ConfigWarningSink) {
         self.table = table
+        self.values = values
         self.path = path
         self.warningSink = warningSink
     }
@@ -46,10 +52,9 @@ final class Table {
     }
 
     func string(_ key: String) throws -> String? {
-        // TOMLDecoder crashes reading a one digit integer as a string, so rule integers out first.
         guard let actualKey = use(key) else { return nil }
-        if (try? table.integer(forKey: actualKey)) != nil { throw ConfigError(path: path(actualKey), "expected a string") }
-        return try scalar(actualKey, "a string") { try $0.string(forKey: $1) }
+        guard let string = values[actualKey] as? String else { throw ConfigError(path: path(actualKey), "expected a string") }
+        return string
     }
 
     /// A value that must be one of `T`'s raw values, e.g. `'tiles'` for `LayoutKind`.
@@ -89,18 +94,24 @@ final class Table {
 
     func table(_ key: String) throws -> Table? {
         guard let actualKey = use(key) else { return nil }
-        guard let nested = try? table.table(forKey: actualKey) else { throw ConfigError(path: path(actualKey), "expected a table") }
-        return Table(nested, path: path(actualKey), warningSink: warningSink)
+        guard let nested = try? table.table(forKey: actualKey), let values = values[actualKey] as? [String: Any] else {
+            throw ConfigError(path: path(actualKey), "expected a table")
+        }
+        return Table(nested, values: values, path: path(actualKey), warningSink: warningSink)
     }
 
     /// An array of tables, as written with `[[key]]`.
     func tables(_ key: String) throws -> [Table]? {
         guard let actualKey = use(key) else { return nil }
-        guard let array = try? table.array(forKey: actualKey) else { throw ConfigError(path: path(actualKey), "expected a list of tables") }
+        guard let array = try? table.array(forKey: actualKey), let values = values[actualKey] as? [Any] else {
+            throw ConfigError(path: path(actualKey), "expected a list of tables")
+        }
         return try (0..<array.count).map { index in
             let path = "\(path(actualKey))[\(index)]"
-            guard let nested = try? array.table(atIndex: index) else { throw ConfigError(path: path, "expected a table") }
-            return Table(nested, path: path, warningSink: warningSink)
+            guard let nested = try? array.table(atIndex: index), let values = values[index] as? [String: Any] else {
+                throw ConfigError(path: path, "expected a table")
+            }
+            return Table(nested, values: values, path: path, warningSink: warningSink)
         }
     }
 
@@ -160,14 +171,7 @@ final class Table {
 
     /// The array at `key` if it holds only strings.
     private func stringArray(_ key: String) -> [String]? {
-        guard let array = try? table.array(forKey: key) else { return nil }
-        var strings: [String] = []
-        for index in 0..<array.count {
-            // As in string(_:): rule integers out before reading a string.
-            guard (try? array.integer(atIndex: index)) == nil, let string = try? array.string(atIndex: index) else { return nil }
-            strings.append(string)
-        }
-        return strings
+        values[key] as? [String]
     }
 
     private func scalar<T>(_ key: String, _ expected: String, _ read: (TOMLTable, String) throws -> T) throws -> T? {
