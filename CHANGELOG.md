@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- An orientation set with `layout` is kept when its container merges into its parent, so a later `layout accordion` no longer runs along the other axis (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration

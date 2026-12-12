@@ -98,6 +98,34 @@ struct OrientationTests {
         #expect(shape(ws.root) == "h[1 av[2 3]]")
     }
 
+    @Test func `An orientation chosen by command survives merging into the parent`() {
+        var ws = workspace(2)
+        ws.autoOrientAccordions = true
+        ws.move(.up)
+        ws.insert(3)
+        #expect(shape(ws.root) == "v[h[2 3] 1]")
+        ws.setOrientation(.vertical)
+        #expect(shape(ws.root) == "v[2 3 1]")
+        ws.setMode(.accordion)
+        #expect(shape(ws.root) == "av[2 3 1]", "auto would run along the longer side, left to right")
+    }
+
+    @Test func `An orientation chosen by command survives a later merge into the parent`() {
+        var ws = workspace(2)
+        ws.autoOrientAccordions = true
+        ws.move(.up)
+        ws.insert(3)
+        ws.insert(4)
+        ws.focus(3)
+        ws.join(.left)
+        ws.setOrientation(.vertical)
+        #expect(shape(ws.root) == "v[h[v[2 3] 4] 1]")
+        ws.remove(4)
+        #expect(shape(ws.root) == "v[2 3 1]")
+        ws.setMode(.accordion)
+        #expect(shape(ws.root) == "av[2 3 1]")
+    }
+
     @Test func `Mode and orientation together do not merge halfway`() {
         var ws = column()
         ws.setLayout(.accordion, .horizontal)

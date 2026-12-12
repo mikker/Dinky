@@ -165,6 +165,7 @@ public struct Container: Equatable, Sendable {
 
     /// Collapse redundant structure bottom-up without changing geometry: drop empty containers,
     /// replace single-child containers with their child, splice children of same-orientation, same-mode containers.
+    /// A spliced container whose orientation a `layout` command chose passes that on to the container it joins.
     /// `auto` containers are not spliced: their axis depends on their own rectangle.
     mutating func normalize() {
         var newChildren: [Node] = [], newRatios: [Double] = [], newActive = 0
@@ -180,6 +181,7 @@ public struct Container: Equatable, Sendable {
                 continue
             case .container(let c) where c.orientation == orientation && orientation != .auto && c.mode == mode:
                 if i == activeIndex { newActive += c.activeIndex }
+                if c.orientationChosen { orientationChosen = true }
                 newChildren += c.children
                 newRatios += c.ratios.map { $0 * ratios[i] }
             default:
