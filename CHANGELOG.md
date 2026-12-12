@@ -4,22 +4,22 @@
 
 ### Configuration
 
-- `[borders]` now supports `active-width` for the focused window (falling back to `width`), and `[[borders.rules]]` accepts optional `width` and `active-width` overrides (#102, requested by @g0ben).
+- `[borders]` now supports `active-width` for the focused window (use `width = 0` to border only the focused window), and `[[borders.rules]]` can override `width` and `active-width` per window (#102, requested by @g0ben).
 
 ### Focus
 
-- New `move-mouse monitor-lazy-center` and `move-mouse window-lazy-center` move the cursor to the centre of the focused display or window, unless it is already there, as in AeroSpace (#95, thanks @codeOfDUlbrich).
-- New `focused-display-changed` hook runs when focus moves to another display, with `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY` set (#95, thanks @codeOfDUlbrich). With `focused-display-changed = 'move-mouse monitor-lazy-center'` the cursor follows focus between displays, like AeroSpace's `on-focused-monitor-changed`.
+- New `move-mouse monitor-lazy-center` and `move-mouse window-lazy-center` move the cursor to the centre of the focused display or window unless it is already there, as in AeroSpace (#95, thanks @codeOfDUlbrich).
+- New `focused-display-changed` hook runs when focus moves to another display, setting `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY` (#95, thanks @codeOfDUlbrich). Set `focused-display-changed = 'move-mouse monitor-lazy-center'` to have the cursor follow focus between displays.
 
 ### Performance
 
-- Reduced input latency, Space-switch and app-switching overhead, AX read/write cost during tiling and animations, and idle main-thread work (#107, thanks @exsesx).
+- Hotkeys, Cmd-Tab and Dock switches respond faster, tiling and animations feel smoother, idle CPU use is lower, and unnecessary Space rearrangements are avoided (#107, thanks @exsesx).
 
 ### Fixes
 
 - Fixed a brief Space-switch preview flash on macOS 27 (#106, thanks @exsesx).
-- A Space swipe macOS never acknowledges now abandons after 5 s without Space movement (10 s hard cap) instead of locking workspace switching until restart (#108, thanks @exsesx).
-- Following an activated app now refreshes hidden/minimized windows on other Spaces and watches briefly for late-reappearing windows, so reopening an app like Notes follows it to its workspace (#97, reported by @g0ben).
+- A Space switch that macOS never acknowledges now times out after 5 s without movement (10 s at most) instead of locking workspace switching until restart (#108, thanks @exsesx).
+- Reopening a hidden or minimized app on another Space (such as Notes) now follows it to its workspace when `follow-app-activation` is enabled (#97, reported by @g0ben).
 
 ## 0.31
 
