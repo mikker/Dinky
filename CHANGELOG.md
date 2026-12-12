@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- In the scrolling layout, the focused column stays in view when a column to its left closes, and when a `layout` command splits its column into columns (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration
