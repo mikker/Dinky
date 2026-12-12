@@ -193,12 +193,16 @@ struct FrameSchedulerTests {
 
     @Test func `Cancel stops the second try`() {
         var writes = 0
+        let wrote = DispatchSemaphore(value: 0)
         let scheduler = FrameScheduler(settle: 0.2, read: { _ in CGRect(x: 0, y: 0, width: 574, height: 100) },
-                                       write: { _ in writes += 1 })
+                                       write: { _ in
+                                           writes += 1
+                                           if writes == 1 { wrote.signal() }
+                                       })
         let done = DispatchSemaphore(value: 0)
         var results: [FrameResult] = []
         scheduler.submit([job(1, 10, 0)]) { results = $0; done.signal() }
-        Thread.sleep(forTimeInterval: 0.1)  // the first write is done and settling
+        #expect(wrote.wait(timeout: .now() + 2) == .success)  // the first write is done and settling
         scheduler.cancel()
         #expect(done.wait(timeout: .now() + 2) == .success)
         #expect(writes == 1)
