@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- `flatten-workspace-tree` and layout switches keep the windows in order. A 2x2 dwindle layout, a scrolling strip of stacked columns and a fixed grid that had overflowed into a new column came back reshuffled (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration

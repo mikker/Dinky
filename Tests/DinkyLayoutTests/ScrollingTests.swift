@@ -273,6 +273,16 @@ struct ScrollingCommandTests {
         #expect(shape(ws.root) == "h[1 2 3]")
     }
 
+    @Test func `Flatten keeps columns of equal height in order`() {
+        var ws = strip(4)
+        ws.join(.left)
+        ws.focus(2)
+        ws.join(.left)
+        #expect(shape(ws.root) == "h[v[1 2] v[3 4]]")
+        ws.flatten()
+        #expect(shape(ws.root) == "h[1 2 3 4]")
+    }
+
     @Test func `Layout commands leave the strip alone`() {
         var ws = strip(2)
         ws.setMode(.accordion)

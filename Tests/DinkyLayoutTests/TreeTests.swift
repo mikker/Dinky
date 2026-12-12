@@ -207,6 +207,16 @@ struct FixedLayoutTests {
         #expect(ws.layout().frames[1] == rect(0, 0, 600, 900))
         #expect(ws.layout().frames[3] == rect(600, 0, 600, 900))
     }
+
+    @Test func `Flatten leaves an untouched overflow column where it filled`() {
+        var ws = workspace(3, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 2, columns: 1, expand: .columns))
+        #expect(shape(ws.root) == "h[v[1 2] v[3 h[]]]")
+        var flattened = ws
+        flattened.flatten()
+        #expect(shape(flattened.root) == "h[v[1 2] v[3 h[]]]", "no tree edit to undo")
+        ws.setAlgorithm(.dwindle(.tiles))
+        #expect(ws.windows == [1, 2, 3], "the order the grid filled in")
+    }
 }
 
 struct RemoveTests {
@@ -276,6 +286,15 @@ struct FlattenAndModeTests {
         ws.flatten()
         #expect(shape(ws.root) == "ah[1 2 3]")
         #expect(ws.focused == 2)
+    }
+
+    @Test func `Flatten keeps tree order in a dwindle tree shaped like a grid`() {
+        var ws = workspace(3)
+        ws.focus(1)
+        ws.insert(4)
+        #expect(shape(ws.root) == "h[v[1 4] v[2 3]]")
+        ws.flatten()
+        #expect(shape(ws.root) == "h[1 4 2 3]")
     }
 
     @Test func `Flatten restores the fixed template`() {
