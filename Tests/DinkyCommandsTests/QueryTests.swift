@@ -96,6 +96,11 @@ struct FormatTests {
         #expect(try render("%{a}", []) == "")
     }
 
+    @Test func `A combining mark after a variable is text`() throws {
+        #expect(try render("%{a}\u{FE0F}\u{20E3} %{b}\u{301}", [["a": "1", "b": "e"]]) == "1\u{FE0F}\u{20E3} e\u{301}")
+        #expect(try Format("%{a}\u{301}", variables: ["a"]).parts == [.variable("a"), .text("\u{301}")])
+    }
+
     @Test func `Right padding aligns columns`() throws {
         let rows = [["a": "1", "b": "Safari"], ["a": "12345", "b": "Terminal"], ["a": "77", "b": "Finder"]]
         #expect(try render("%{a}%{right-padding} | %{b}", rows) == "1     | Safari\n12345 | Terminal\n77    | Finder")

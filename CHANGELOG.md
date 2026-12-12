@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration

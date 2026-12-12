@@ -15,29 +15,27 @@ public struct Format: Equatable, Sendable {
     /// Parses a format string, accepting only `variables` and the special ones. Throws a message naming
     /// the offending token.
     public init(_ string: String, variables: [String]) throws(CommandError) {
-        var parts: [Part] = [], text = ""
-        var i = string.startIndex
-        while i < string.endIndex {
-            guard string[i...].hasPrefix("%{") else {
-                text.append(string[i])
-                i = string.index(after: i)
+        var parts: [Part] = [], text = String.UnicodeScalarView()
+        var rest = string.unicodeScalars[...]
+        while let c = rest.popFirst() {
+            guard c == "%", rest.first == "{" else {
+                text.append(c)
                 continue
             }
-            let nameStart = string.index(i, offsetBy: 2)
-            guard let end = string[nameStart...].firstIndex(of: "}") else {
+            guard let end = rest.firstIndex(of: "}") else {
                 throw CommandError(input: string, message: "unclosed '%{' in format '\(string)'")
             }
-            let name = String(string[nameStart..<end])
+            let name = String(rest[rest.index(after: rest.startIndex)..<end])
             guard variables.contains(name) || Self.special.contains(name) else {
                 let known = (variables + Self.special.sorted()).map { "%{\($0)}" }.joined(separator: ", ")
                 throw CommandError(input: string, message: "unknown format variable '%{\(name)}', expected one of: \(known)")
             }
-            if !text.isEmpty { parts.append(.text(text)) }
-            text = ""
+            if !text.isEmpty { parts.append(.text(String(text))) }
+            text = String.UnicodeScalarView()
             parts.append(.variable(name))
-            i = string.index(after: end)
+            rest = rest[rest.index(after: end)...]
         }
-        if !text.isEmpty { parts.append(.text(text)) }
+        if !text.isEmpty { parts.append(.text(String(text))) }
         self.parts = parts
     }
 
