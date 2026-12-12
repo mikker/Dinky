@@ -19,7 +19,7 @@ final class Animator: NSObject {
     /// By tree, the rest of its latest pass, run once its windows have arrived.
     private var finishes: [UInt64: () -> Void] = [:]
     private var link: CADisplayLink?
-    private var lastTick: CFTimeInterval?
+    private var clock = AnimationClock()
     /// When a frame was last stepped, on the wall clock, so a display link that stopped firing is noticed.
     private var lastStepAt = CACurrentMediaTime()
     private var watchdog: Timer?
@@ -54,9 +54,11 @@ final class Animator: NSObject {
     var animating: [WindowID] { Array(entries.keys) }
 
     /// Move the tree's windows from `starts` to `targets`, then run `finish`. Windows already there, or with
-    /// no start, are left to `finish`; with none left to move, it runs at once.
+    /// no start, are left to `finish`; with none left to move, it runs at once. With nothing moving before, the
+    /// first step is written at once.
     func animate(_ key: UInt64, from starts: [WindowID: CGRect], to targets: [WindowID: CGRect],
                  pids: [WindowID: pid_t], then finish: @escaping () -> Void) {
+        let wasMoving = !entries.isEmpty
         for (id, entry) in entries where entry.key == key && targets[id] == nil { entries[id] = nil }
         for (id, target) in targets {
             if entries[id] != nil {
@@ -68,6 +70,9 @@ final class Animator: NSObject {
         }
         finishes[key] = finish
         finishArrived()
+        if !wasMoving, !entries.isEmpty, let screen {
+            step(dt: clock.advance(to: CACurrentMediaTime(), firstStep: screen.minimumRefreshInterval))
+        }
         if !entries.isEmpty { run() }
     }
 
@@ -94,14 +99,16 @@ final class Animator: NSObject {
         entries = [:]
         finishes = [:]
         link?.isPaused = true
-        lastTick = nil
+        clock = AnimationClock()
         watchdog?.invalidate()
         watchdog = nil
     }
 
+    private var screen: NSScreen? { NSScreen.main ?? NSScreen.screens.first }
+
     private func run() {
         if link == nil {
-            link = (NSScreen.main ?? NSScreen.screens.first)?.displayLink(target: self, selector: #selector(tick))
+            link = screen?.displayLink(target: self, selector: #selector(tick))
             link?.add(to: .main, forMode: .common)
         }
         link?.isPaused = false
@@ -128,14 +135,11 @@ final class Animator: NSObject {
     private func dropLink() {
         link?.invalidate()
         link = nil
-        lastTick = nil
+        clock = AnimationClock()
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        // A stalled clock (sleep, a busy main thread) resumes where it was rather than leaping ahead.
-        let dt = min(lastTick.map { link.timestamp - $0 } ?? link.duration, 1.0 / 30)
-        lastTick = link.timestamp
-        step(dt: dt)
+        step(dt: clock.advance(to: link.timestamp, firstStep: link.duration))
     }
 
     /// Advances every window by `dt` seconds and writes the frames; `dt` of `timeout` or more lands them all.
@@ -156,7 +160,7 @@ final class Animator: NSObject {
         finishArrived()
         if entries.isEmpty {
             link?.isPaused = true
-            lastTick = nil
+            clock = AnimationClock()
             watchdog?.invalidate()
             watchdog = nil
         }

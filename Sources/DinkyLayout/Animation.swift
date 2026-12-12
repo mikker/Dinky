@@ -24,6 +24,25 @@ public struct Spring: Equatable, Sendable {
     }
 }
 
+/// When windows were last stepped, on the display's clock, so each step advances them by the time since.
+public struct AnimationClock: Sendable {
+    private var lastStep: Double?
+
+    public init() {}
+
+    /// The seconds a step at `now` advances windows by: `firstStep` when none was taken before, else the time since
+    /// the latest step, never negative, so no instant is stepped twice. At most 1/30 s, so a stalled clock (sleep,
+    /// a busy main thread) resumes where it was rather than leaping ahead.
+    public mutating func advance(to now: Double, firstStep: Double) -> Double {
+        guard let last = lastStep else {
+            lastStep = now
+            return min(firstStep, 1.0 / 30)
+        }
+        lastStep = max(last, now)
+        return min(max(now - last, 0), 1.0 / 30)
+    }
+}
+
 /// One window moving from where it is to its tile: x, y, width and height each on the same spring,
 /// so shared edges of neighbouring windows move together.
 public struct FrameAnimation: Equatable, Sendable {
