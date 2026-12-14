@@ -95,14 +95,14 @@ private struct StripSession {
         tiled.isEmpty ? nil : tiled.sorted()[index % tiled.count]
     }
 
-    mutating func run(_ command: StripCommand) -> StripStep {
+    mutating func run(_ command: StripCommand, at index: Int) -> StripStep {
         var before = workspace
-        if case .resizeTo(let index, _, _, _) = command, let id = window(at: index) {
+        if case .resizeTo(let windowIndex, _, _, _) = command, let id = window(at: windowIndex) {
             workspace.focus(id)
             before = workspace
         }
         let returned = apply(command)
-        return StripStep(before: before, command: command, returned: returned, session: self)
+        return StripStep(index: index, before: before, command: command, returned: returned, session: self)
     }
 
     private mutating func apply(_ command: StripCommand) -> Bool? {
@@ -205,17 +205,10 @@ private let stripWalls: [[Direction]] = [
 
 private let stripColumnWidths = [0.5, 0.49, 0.1, 1, 0.33, 0.8]
 
-private let otherAlgorithms: [TilingAlgorithm] = [
-    .dwindle(.tiles), .dwindle(.accordion), .master,
-    .fixed(rows: 2, columns: 2, expand: .rows),
-    .fixed(rows: 1, columns: 3, expand: .columns),
-    .fixed(rows: 2, columns: 1, expand: .accordion),
-]
-
 private func stripScripts() -> Generator<StripScript, some SendableSequenceType> {
     let window = Gen.int(in: 0...7)
     let direction = oneOf(allDirections)
-    let algorithm = Gen.frequency((3, Gen.always(TilingAlgorithm.scrolling)), (1, oneOf(otherAlgorithms)))
+    let algorithm = Gen.frequency((3, Gen.always(TilingAlgorithm.scrolling)), (1, oneOf(onScreenAlgorithms)))
     let command = Gen.frequency(
         (6, Gen.always(StripCommand.insert)),
         (2, window.map { StripCommand.remove(windowAt: $0) }),
@@ -258,23 +251,16 @@ private func bounding(_ column: Node, in frames: [WindowID: CGRect]) -> CGRect {
 }
 
 private func stateViolation(_ step: StripStep) -> String? {
-    let workspace = step.workspace, windows = workspace.windows, tiled = step.session.tiled
-    if windows.sorted() != tiled.sorted() { return "the tree holds \(windows), the tiled windows are \(tiled.sorted())" }
-    if let focused = workspace.focused {
-        if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-    } else if !windows.isEmpty {
-        return "no window is focused among \(windows)"
-    }
+    let workspace = step.workspace, tiled = step.session.tiled
     if !workspace.scrollOffset.isFinite { return "scroll offset is \(workspace.scrollOffset)" }
     let strip = workspace.tiledLayout(), layout = workspace.layout()
     let sized = workspace.isScrolling && (workspace.minimumSizes.isEmpty || isPlainStrip(workspace))
-    for (name, frames) in [("strip", strip.frames), ("layout", layout.frames)] {
-        if Set(frames.keys) != tiled { return "\(name) frames for \(frames.keys.sorted()), the tiled windows are \(tiled.sorted())" }
-        for (id, frame) in frames where !isFinite(frame) || (sized && !(frame.width >= 1 && frame.height >= 1)) {
-            return "window \(id) has \(name) frame \(frame)"
-        }
+    if let violation = workspaceConsistencyViolation(workspace, tiled: tiled, layout: strip, requirePositiveFrames: sized) {
+        return "strip: \(violation)"
     }
-    if layout.order.sorted() != windows.sorted() { return "stacking order \(layout.order) is not the windows \(windows)" }
+    if let violation = workspaceConsistencyViolation(workspace, tiled: tiled, layout: layout, requirePositiveFrames: sized) {
+        return violation
+    }
     if let fullscreen = workspace.fullscreen {
         if layout.order.first != fullscreen { return "fullscreen window \(fullscreen) is not frontmost in \(layout.order)" }
         let whole = workspace.gaps.inset(workspace.bounds), frame = layout.frames[fullscreen]!
@@ -504,24 +490,22 @@ private func roundTripViolation(_ step: StripStep) -> String? {
     let workspace = step.workspace
     guard workspace.isScrolling else { return nil }
     let algorithm = roundTripAlgorithms[step.index % roundTripAlgorithms.count]
-    do {
-        var back = workspace
-        back.setAlgorithm(algorithm)
-        if back.focused != workspace.focused { return "switching to \(algorithm) moved the focus to \(String(describing: back.focused))" }
-        back.setAlgorithm(.scrolling)
-        if back.focused != workspace.focused {
-            return "switching to \(algorithm) and back moved the focus to \(String(describing: back.focused))"
-        }
-        if back.windows.sorted() != workspace.windows.sorted() { return "switching to \(algorithm) and back left \(back.windows)" }
-        if algorithm != .master, !workspace.isFixedTree, back.windows != workspace.windows {
-            return "switching to \(algorithm) and back reordered \(workspace.windows) to \(back.windows)"
-        }
-        if back.root.children.contains(where: { if case .container = $0 { true } else { false } }) {
-            return "switching to \(algorithm) and back left a shared column"
-        }
-        if back.columnWidths != workspace.columnWidths { return "switching to \(algorithm) and back changed the column widths" }
-        if let violation = viewViolation(back) { return "after switching to \(algorithm) and back, \(violation)" }
+    var back = workspace
+    back.setAlgorithm(algorithm)
+    if back.focused != workspace.focused { return "switching to \(algorithm) moved the focus to \(String(describing: back.focused))" }
+    back.setAlgorithm(.scrolling)
+    if back.focused != workspace.focused {
+        return "switching to \(algorithm) and back moved the focus to \(String(describing: back.focused))"
     }
+    if back.windows.sorted() != workspace.windows.sorted() { return "switching to \(algorithm) and back left \(back.windows)" }
+    if algorithm != .master, !workspace.isFixedTree, back.windows != workspace.windows {
+        return "switching to \(algorithm) and back reordered \(workspace.windows) to \(back.windows)"
+    }
+    if back.root.children.contains(where: { if case .container = $0 { true } else { false } }) {
+        return "switching to \(algorithm) and back left a shared column"
+    }
+    if back.columnWidths != workspace.columnWidths { return "switching to \(algorithm) and back changed the column widths" }
+    if let violation = viewViolation(back) { return "after switching to \(algorithm) and back, \(violation)" }
     var flat = workspace
     flat.flatten()
     if flat.focused != workspace.focused || flat.columnWidths != workspace.columnWidths {
@@ -534,8 +518,7 @@ private func roundTripViolation(_ step: StripStep) -> String? {
 private func recordFirstStripViolation(in script: StripScript, _ violation: (StripStep) -> String?) {
     var session = StripSession(script)
     for (index, command) in script.commands.enumerated() {
-        var step = session.run(command)
-        step.index = index
+        let step = session.run(command, at: index)
         if let violation = violation(step) {
             Issue.record("After step \(index + 1), \(command): \(violation)")
             return

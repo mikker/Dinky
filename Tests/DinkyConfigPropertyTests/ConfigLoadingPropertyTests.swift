@@ -152,12 +152,6 @@ private let values: [Value] = ["true", "false"].map { Value(kind: .boolean, toml
        "+-1", "tru", "1e", "'", "\"\\q\"", "", "1979-13-45", "0_", "[x]", "[+]", "[1,",
        "{ a = x }", "{ a = "].map { Value(kind: .malformed, toml: $0) }
 
-private struct Document: Sendable, CustomStringConvertible {
-    var toml: String
-
-    var description: String { toml }
-}
-
 private struct WrongValue: Sendable, CustomStringConvertible {
     var setting: Setting
     var value: Value
@@ -273,21 +267,18 @@ private func violation(in config: Config) -> String? {
     return nil
 }
 
-private func lineCount(_ toml: String) -> Int {
-    configLines(toml).count
-}
-
 private func recordViolation(parsing toml: String) {
+    let lines = configLines(toml).count
     do throws(ConfigError) {
         let config = try Config.parse(toml)
         if let violation = violation(in: config) { Issue.record("Loaded with \(violation)") }
-        for warning in config.warnings where warning.path.isEmpty || !(1...lineCount(toml)).contains(warning.line ?? 1) {
+        for warning in config.warnings where warning.path.isEmpty || !(1...lines).contains(warning.line ?? 1) {
             Issue.record("Warning without a place in the file: \(warning)")
         }
     } catch {
         if error.message.isEmpty { Issue.record("Error without a message") }
-        if let line = error.line, !(1...lineCount(toml)).contains(line) {
-            Issue.record("Error on line \(line) of \(lineCount(toml)): \(error)")
+        if let line = error.line, !(1...lines).contains(line) {
+            Issue.record("Error on line \(line) of \(lines): \(error)")
         }
     }
 }
@@ -309,8 +300,7 @@ private let keys = Array(Set(settings.map(\.key))).sorted() + [
 
 private func anyValue() -> Generator<String, some SendableSequenceType> {
     Gen.frequency(
-        (4, oneOf(values).map(\.toml)),
-        (3, oneOf(settings).map { $0.valid[0] }),
+        (1, oneOf(values).map(\.toml)),
         (1, zip(oneOf(settings), Gen.int(in: 0...5)).map { $0.valid[$1 % $0.valid.count] })
     )
 }
@@ -324,11 +314,11 @@ private func fragment() -> Generator<String, some SendableSequenceType> {
     )
 }
 
-private func mixedDocuments() -> Generator<Document, some SendableSequenceType> {
+private func mixedDocuments() -> Generator<String, some SendableSequenceType> {
     zip(fragment().array(of: 0...12), Gen.bool, Gen.int(in: 0...400).optional(valueRate: 0.2))
         .map { lines, endsWithNewline, cut in
             let toml = lines.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
-            return Document(toml: cut.map { String(toml.prefix($0)) } ?? toml)
+            return cut.map { String(toml.prefix($0)) } ?? toml
         }
 }
 
@@ -337,14 +327,14 @@ private let assignmentLines = defaultLines.indices.filter {
     !defaultLines[$0].hasPrefix("#") && defaultLines[$0].contains(" = ")
 }
 
-private func mutatedDefaults() -> Generator<Document, some SendableSequenceType> {
+private func mutatedDefaults() -> Generator<String, some SendableSequenceType> {
     zip(zip(oneOf(assignmentLines), anyValue()).array(of: 1...4), Gen.int(in: 0...defaultLines.count).optional(valueRate: 0.2))
         .map { replacements, cut in
             var lines = defaultLines
             for (index, value) in replacements {
                 lines[index] = lines[index].components(separatedBy: " = ")[0] + " = " + value
             }
-            return Document(toml: lines.prefix(cut ?? lines.count).joined(separator: "\n"))
+            return lines.prefix(cut ?? lines.count).joined(separator: "\n")
         }
 }
 
@@ -352,22 +342,22 @@ private let defaultCharacters = Array(Config.defaultTOML)
 private let insertions = ["", "[", "]", "{", "}", "=", "'", "\"", "#", ".", ",", "\n", "\r\n", "\\", "+", "-", "_", "0", "x",
                           "é", "\u{0}", "\t", "'''", "\"\"\"", " = ", "[[", "]]"]
 
-private func editedDefaults() -> Generator<Document, some SendableSequenceType> {
+private func editedDefaults() -> Generator<String, some SendableSequenceType> {
     zip(Gen.int(in: 0..<defaultCharacters.count), Gen.int(in: 0...3), oneOf(insertions)).array(of: 1...4).map { edits in
         var characters = defaultCharacters
         for (position, removed, insertion) in edits {
             let start = min(position, characters.count)
             characters.replaceSubrange(start..<min(start + removed, characters.count), with: insertion)
         }
-        return Document(toml: String(characters))
+        return String(characters)
     }
 }
 
 struct ConfigLoadingPropertyTests {
     @Test func `A document of valid settings loads`() async {
-        await propertyCheck(count: 200, input: zip(included, choices).map { Document(toml: document($0, $1)) }) { valid in
+        await propertyCheck(count: 200, input: zip(included, choices).map { document($0, $1) }) { toml in
             do {
-                let config = try Config.parse(valid.toml)
+                let config = try Config.parse(toml)
                 if let violation = violation(in: config) { Issue.record("Loaded with \(violation)") }
             } catch {
                 Issue.record("\(error)")
@@ -392,14 +382,14 @@ struct ConfigLoadingPropertyTests {
     }
 
     @Test func `Any mix of tables, keys and values loads or fails with an error`() async {
-        await propertyCheck(count: 500, input: mixedDocuments()) { recordViolation(parsing: $0.toml) }
+        await propertyCheck(count: 500, input: mixedDocuments()) { recordViolation(parsing: $0) }
     }
 
     @Test func `The default config with any values replaced loads or fails with an error`() async {
-        await propertyCheck(count: 100, input: mutatedDefaults()) { recordViolation(parsing: $0.toml) }
+        await propertyCheck(count: 100, input: mutatedDefaults()) { recordViolation(parsing: $0) }
     }
 
     @Test func `The default config with any characters edited loads or fails with an error`() async {
-        await propertyCheck(count: 100, input: editedDefaults()) { recordViolation(parsing: $0.toml) }
+        await propertyCheck(count: 100, input: editedDefaults()) { recordViolation(parsing: $0) }
     }
 }

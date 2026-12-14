@@ -147,8 +147,6 @@ private struct Session {
     }
 }
 
-private let directions: [Direction] = [.left, .right, .up, .down]
-
 private let displays = [
     CGRect(x: 0, y: 0, width: 1600, height: 900),
     CGRect(x: 1600, y: -300, width: 1080, height: 1920),
@@ -156,7 +154,7 @@ private let displays = [
 
 private func scripts(_ profile: Profile = .everything) -> Generator<Script, some SendableSequenceType> {
     let window = Gen.int(in: 0...7)
-    let direction = oneOf(directions)
+    let direction = oneOf(allDirections)
     let mode = oneOf(profile.modes)
     let orientation = oneOf(profile.orientations)
     let step = Gen.frequency(
@@ -206,10 +204,6 @@ private func containers(in container: Container, at path: [Int] = []) -> [(path:
     return found
 }
 
-private func hasAccordion(_ workspace: Workspace) -> Bool {
-    containers(in: workspace.root).contains { $0.container.mode == .accordion }
-}
-
 private func hasAuto(_ workspace: Workspace) -> Bool {
     containers(in: workspace.root).contains { $0.container.orientation == .auto }
 }
@@ -239,10 +233,12 @@ private func matches(_ first: Workspace, _ second: Workspace) -> Bool {
     return rest == second && matches(first.root, second.root)
 }
 
-private func mostRecentWindow(in node: Node) -> WindowID? {
-    switch node {
-    case .window(let id): id
-    case .container(let container): container.children.isEmpty ? nil : mostRecentWindow(in: container.children[container.activeIndex])
+private extension Node {
+    var mostRecentWindow: WindowID? {
+        switch self {
+        case .window(let id): id
+        case .container(let container): container.mostRecentWindow
+        }
     }
 }
 
@@ -351,7 +347,7 @@ private func focusInvariantViolation(_ transition: Transition) -> String? {
         return windows.isEmpty ? nil : "no window is focused among \(windows)"
     }
     if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-    if mostRecentWindow(in: .container(workspace.root)) != focused {
+    if workspace.root.mostRecentWindow != focused {
         return "the active children of \(shape(workspace.root)) do not lead to the focused window \(focused)"
     }
     if workspace.layout().order.first != focused { return "focused window \(focused) is not frontmost in \(workspace.layout().order)" }
@@ -377,7 +373,7 @@ private func focusViolation(_ transition: Transition) -> String? {
     let before = transition.before, after = transition.after
     if after.focused != id { return "window \(id) is not focused" }
     if skeleton(after.root) != skeleton(before.root) { return "focusing changed the tree: \(change(transition))" }
-    guard !hasAccordion(before) else { return nil }
+    guard !hasAccordion(before.root) else { return nil }
     return after.tiledLayout().frames == before.tiledLayout().frames ? nil : "focusing moved a tile in \(shape(before.root))"
 }
 
@@ -387,9 +383,9 @@ private func idempotenceViolation(_ transition: Transition) -> String? {
 }
 
 private func neighborViolation(_ transition: Transition) -> String? {
-    let workspace = transition.after, layout = workspace.tiledLayout(), tiled = layout.frames, accordion = hasAccordion(workspace)
+    let workspace = transition.after, layout = workspace.tiledLayout(), tiled = layout.frames, accordion = hasAccordion(workspace.root)
     for id in workspace.windows {
-        for direction in directions {
+        for direction in allDirections {
             let further = hasWindowFurther(direction, from: id, in: workspace, layout)
             guard let neighbor = workspace.neighbor(of: id, direction) else {
                 if further { return "in \(shape(workspace.root)), \(id) has no neighbour \(direction) though a sibling subtree lies that way" }
@@ -450,7 +446,7 @@ private func swapViolation(_ transition: Transition) -> String? {
     guard before.minimumSizes.isEmpty else { return nil }
     let old = before.tiledLayout().frames, new = after.tiledLayout().frames
     if new[first]?.size != old[second]?.size || new[second]?.size != old[first]?.size { return "the two tiles did not keep their sizes" }
-    guard !hasAccordion(before) else { return nil }
+    guard !hasAccordion(before.root) else { return nil }
     for (id, frame) in new where frame != old[id == first ? second : id == second ? first : id] {
         return "window \(id) is at \(frame) after the swap of \(first) and \(second) in \(shape(before.root))"
     }
@@ -553,7 +549,7 @@ private func removeViolation(_ transition: Transition) -> String? {
     guard let path = before.root.path(of: removed) else { return nil }
     let parent = before.root.container(at: Array(path.dropLast())), index = path.last!
     let heir = parent.children.indices.contains(index + 1) ? index + 1 : index - 1
-    let expected = parent.children.indices.contains(heir) ? mostRecentWindow(in: parent.children[heir]) : nil
+    let expected = parent.children.indices.contains(heir) ? parent.children[heir].mostRecentWindow : nil
     if after.focused != expected {
         return "focus went to \(String(describing: after.focused)), the window in its place is \(String(describing: expected)): \(change(transition))"
     }
@@ -673,7 +669,7 @@ private func queryViolation(_ transition: Transition) -> String? {
         guard let index = container.children.firstIndex(of: .window(id)) else { return "in \(tree), the container of \(id) does not hold it" }
         if asked.container != container || asked.axis != axis { return "in \(tree), the layout container of \(id) is not its parent" }
         guard container.mode == .tiles, index + 1 < container.children.count, let frame = layout.frames[id],
-              let next = mostRecentWindow(in: container.children[index + 1]).flatMap({ layout.frames[$0] }) else { continue }
+              let next = container.children[index + 1].mostRecentWindow.flatMap({ layout.frames[$0] }) else { continue }
         if lower(next, axis) < upper(frame, axis) - 1 {
             return "in \(tree), the container of \(id) is said to run \(axis) but its next tile at \(next) is not past \(frame)"
         }
@@ -683,7 +679,7 @@ private func queryViolation(_ transition: Transition) -> String? {
         || workspace.neighbor(of: unknown, .left) != nil || workspace.contains(unknown) {
         return "an unknown window has a container or a neighbour"
     }
-    for side in directions {
+    for side in allDirections {
         guard let edge = workspace.edgeWindow(side) else {
             if workspace.windows.isEmpty { continue }
             return "in \(tree), no window is at the \(side) edge"

@@ -100,7 +100,7 @@ private struct World {
     var spaces: Set<UInt64> { Set(screens.flatMap(\.spaces)) }
 
     func bindingViolation(_ binding: [Int: UInt64]) -> String? {
-        if let number = binding.keys.first(where: { !(1...max(plan.count, 1)).contains($0) || plan.count == 0 }) {
+        if let number = binding.keys.first(where: { $0 < 1 || $0 > plan.count }) {
             return "workspace \(number) of \(plan.count) is bound"
         }
         if let space = binding.values.first(where: { !spaces.contains($0) }) { return "Space \(space) is bound but gone" }
@@ -164,11 +164,25 @@ private func expectedHomes(_ scenario: Scenario) -> [Int: String] {
 private func settledViolation(_ world: World, _ scenario: Scenario) -> String? {
     let homes = expectedHomes(scenario)
     let bound = Set(world.binding.values)
-    if world.manageSpaces, !world.screens.isEmpty {
-        if let number = homes.keys.sorted().first(where: { world.binding[$0] == nil }) { return "workspace \(number) has no Space" }
+    guard world.manageSpaces else {
+        for screen in world.screens {
+            let free = screen.spaces.filter { !bound.contains($0) }
+            guard !free.isEmpty else { continue }
+            for number in homes.keys.sorted() where homes[number] == screen.uuid {
+                let space = world.binding[number]
+                guard space == nil || !screen.spaces.contains(space!) else { continue }
+                let hasWindows = space.map { world.windows[$0] != nil } ?? false
+                if !hasWindows || free.contains(where: { world.windows[$0] == nil }) {
+                    return "workspace \(number) stayed off display \(screen.uuid) despite free Spaces \(free)"
+                }
+            }
+        }
+        return nil
+    }
+    if !world.screens.isEmpty, let number = homes.keys.sorted().first(where: { world.binding[$0] == nil }) {
+        return "workspace \(number) has no Space"
     }
     for screen in world.screens {
-        guard world.manageSpaces else { continue }
         let here = world.binding.filter { screen.spaces.contains($0.value) }
         if let stray = here.keys.sorted().first(where: { homes[$0] != screen.uuid }) {
             return "workspace \(stray) is on display \(screen.uuid), its home is \(homes[stray] ?? "nowhere")"
@@ -221,7 +235,10 @@ struct WorkspacePlanPropertyTests {
             var world = World(scenario)
             world.preserving = []
             world.manageSpaces = true
-            guard world.settle() == nil else { return }
+            if let violation = world.settle() {
+                Issue.record("\(violation)")
+                return
+            }
             for index in world.screens.indices {
                 var spaces = world.screens[index].spaces
                 for (position, offset) in scenario.shuffle.prefix(spaces.count).enumerated() {
