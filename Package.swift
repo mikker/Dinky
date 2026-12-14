@@ -7,6 +7,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/dduan/TOMLDecoder", exact: "0.4.4"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.6"),
+        .package(url: "https://github.com/x-sheep/swift-property-based", exact: "2.1.0"),
     ],
     targets: [
         // Private SkyLight and CGS calls. Objective-C, capability checked, nothing else lives here.
@@ -27,6 +28,10 @@ let package = Package(
             name: "DinkyLayoutTests",
             dependencies: ["DinkyLayout"],
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "DinkyLayoutPropertyTests",
+            dependencies: ["DinkyLayout", .product(name: "PropertyBased", package: "swift-property-based")]
         ),
         // The command vocabulary shared by bindings, CLI and menu: parsing and reference. Unit tested.
         .target(
