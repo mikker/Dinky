@@ -27,6 +27,7 @@
 - Quitting the focused app refocuses the workspace's next tile when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
 - Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while the overview finishes closing (#121, thanks @sndrgrdn).
 - A config value of one unquoted character, such as `default-layout = x`, is reported as an error instead of crashing dinky (#122, thanks @sndrgrdn).
+- Resizing or dragging a scrolling column when outer gaps leave the strip no width no longer stores `NaN` column widths or produces `NaN` frames (#123, thanks @sndrgrdn).
 
 ## 0.32
 

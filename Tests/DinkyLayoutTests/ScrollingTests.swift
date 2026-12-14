@@ -279,6 +279,27 @@ struct ScrollingCommandTests {
         #expect(ws.tiledLayout().frames[2]!.width == 400)
     }
 
+    @Test func `Dragging an edge where the gaps leave the strip no width keeps the frames finite`() {
+        var ws = Workspace(bounds: rect(0, 0, 60, 600), gaps: Gaps(horizontal: 0, vertical: 0, top: 0, bottom: 0, left: 30, right: 30),
+                           algorithm: .scrolling)
+        ws.insert(1)
+        ws.insert(2)
+        ws.minimumSizes[1] = CGSize(width: 150, height: 0)
+        #expect(ws.tiledLayout().frames[1]!.width == 150)
+        #expect(ws.resize(1, to: CGSize(width: 0, height: 600), moving: [.right]) == false)
+        #expect(ws.layout().frames.values.allSatisfy { $0.minX.isFinite && $0.width.isFinite })
+    }
+
+    @Test func `Resizing a column where the gaps leave the strip no width keeps the frames finite`() {
+        var ws = Workspace(bounds: rect(0, 0, 60, 600), gaps: Gaps(horizontal: 0, vertical: 0, top: 0, bottom: 0, left: 30, right: 30),
+                           algorithm: .scrolling)
+        ws.insert(1)
+        ws.insert(2)
+        #expect(ws.resize(by: 0, along: .horizontal) == false)
+        #expect(ws.resize(by: 100, along: .horizontal) == false)
+        #expect(ws.layout().frames.values.allSatisfy { $0.minX.isFinite && $0.width.isFinite })
+    }
+
     @Test func `Balance resets every column to the default width`() {
         var ws = strip(2)
         ws.resize(by: 200)
