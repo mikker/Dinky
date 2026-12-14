@@ -151,7 +151,9 @@ numbering starts at 1.
 the edges of the display, as niri and Hyprland's scrolling layout do. Each new
 window opens as a column right of the focused one, `column-width` wide whatever
 the number of columns. A lone column fills the display; columns that fit are
-centred; focusing a column scrolls just far enough to show it whole.
+centred; focusing a column scrolls just far enough to show it whole, and changes
+to display bounds, neighbouring displays, gaps, accordion padding, minimum
+sizes, or native tab replacements keep the focused column in view.
 
 macOS can't hide part of another app's window, so a column scrolled out of view
 is parked: it hangs off the display edge with a sliver of at least 25 points
@@ -159,9 +161,11 @@ left on, an inner gap from the columns in view. Where another display sits beyon
 at the border instead and waits behind the columns in view.
 
 Commands work on columns. `focus left` and `right` move between columns, `up`
-and `down` within one. `move left` and `right` swap the column with its
-neighbour, or take a window that shares its column out into a new column.
-`join-with left` and `right` put the window into the neighbouring column.
+and `down` within one. `move left` and `right` move the column past its
+neighbour (keeping its width), or take a window that shares its column out into
+a new column. Dragging a window onto another tile swaps the two windows while
+each column keeps its width. `join-with left` and `right` put the window into
+the neighbouring column.
 `resize width` (and `smart`) changes the column's width, `resize height` the
 window's share of its column; `balance-sizes` resets them all. Hover focus
 leaves columns that are not wholly in view alone; a click scrolls to them.
@@ -284,10 +288,14 @@ need desktops on the main display. Full-screen apps do not count as desktops.
 `dinky doctor` reports how many are needed on each connected display.
 
 If there are too few desktops, the remaining workspaces have no Space and cannot
-be switched to. A workspace waiting to move to a display without a free desktop
-stays on its old Space. Adding a desktop in Mission Control lets dinky bind it
-automatically. Lowering `workspaces` leaves extra desktops untouched; remove them
-in Mission Control if you no longer want them.
+be switched to. Existing workspace bindings on their display stay put; when no
+later free desktop exists, a waiting workspace falls back to an earlier free
+desktop (reusing a desktop freed by a workspace moving to another display in the
+same pass) without moving windows onto an occupied desktop. A workspace waiting
+to move to a display without a free desktop stays on its old Space. Adding a
+desktop in Mission Control lets dinky bind it automatically. Lowering
+`workspaces` leaves extra desktops untouched; remove them in Mission Control if
+you no longer want them.
 
 dinky explains this once at startup on macOS 26. You can reopen the explanation
 from **Desktop Setup…** in its menu. Missing workspaces also appear in that menu
@@ -492,6 +500,7 @@ including when you follow a window with `move-window-to-workspace --follow`.
 Drag a tiled window's edge to resize it; the other tiles make room, and in the
 scrolling layout its column takes the new width. Drag the window itself and
 drop it on another tile to swap the two; dropped anywhere else, it goes back.
+In the scrolling layout, swapping keeps each column's width in place.
 With `split-trigger = 'hold'`, hold it still over a tile for `split-delay-ms`
 before dropping, or with a key like `split-trigger = 'ctrl'`, hold that key,
 and it splits that tile instead: the outline shrinks to the half the pointer is

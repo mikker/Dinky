@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Directional focus and swipes no longer skip visible neighbours in `auto` layouts, including nested containers and accordions (#130).
+- On macOS 26, a waiting workspace can use a free desktop to its left or one freed when another workspace changes displays. Existing workspaces stay put (#131).
+- In scrolling layouts, the focused column stays in view when you change displays, gaps, accordion padding or tabs, or when a window’s minimum size changes (#132).
+- Dragging a window onto another tile to swap them keeps each scrolling column’s width in place. Moving a whole column still takes its width along (#133).
+
+Thanks to Sander Tuin (@sndrgrdn) for all four fixes in this release.
+
 ## 0.33
 
 **Upgrading:** Valid configs are unchanged, but invalid TOML anywhere in `dinky.toml` (unquoted words, numbers or dates where a string belongs, or invalid values in previously ignored keys) now reports a config error instead of crashing or being ignored. Quote string values (such as `default-layout = 'tiles'`) or remove obsolete settings.

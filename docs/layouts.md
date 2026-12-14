@@ -58,7 +58,8 @@ expand = 'columns'    # columns | rows | accordion
 
 A row of columns wider than the display, after niri. A new window opens as a
 column right of the focused one, `column-width` wide. Focusing a column scrolls
-just far enough to show it whole.
+just far enough to show it whole, and display, gap, minimum-size or tab changes
+keep it in view.
 
 <figure class="wide">
 {% include figures/scrolling.svg %}
@@ -125,7 +126,9 @@ window minima. Focus a neighbour and it comes to the front.
 </figure>
 
 A container also has an axis: `horizontal`, `vertical`, or `auto`, the longer
-side of its rectangle. `layout vertical` turns it.
+side of its rectangle. `layout vertical` turns it. Directional `focus` follows
+the axis an `auto` container shows on screen, including inside an accordion or
+when a neighbour's minimum size narrows it.
 
 ## Switching
 
