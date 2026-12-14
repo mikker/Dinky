@@ -49,7 +49,7 @@ Track evidence, confirmed vs unknown behavior, and isolated verification for mac
 
 ## Safe Isolated Test Plan (once a 27.3 VM is available)
 1. Provision a dedicated disposable Tart VM (e.g. `dinky-96-27.3`) on macOS 27.3 with SIP fully enabled. Do not touch the host, `dinky`, or `dinky-88-27.2.1` (used by other lanes such as #119).
-2. Build `build/dinky.app` locally and install into the disposable 27.3 VM (following `scripts/vm-install.sh` against the dedicated VM name), granting Accessibility only inside the VM.
+2. Build `build/dinky.app` locally and copy it into the disposable 27.3 guest manually per `scripts/verify-96-runbook.md` (do not use `scripts/vm-install.sh`, which hardcodes `tart ip dinky` and kills/replaces the existing VM app), granting Accessibility only inside the guest.
 3. Record exact guest `sw_vers`, `csrutil status`, and dinky commit SHA.
 4. Exercise each operation in isolation with disposable windows/Spaces inside the VM:
    - **Move**: run `dinky move-window-to-workspace <N>` on a test window; verify `Dispatcher.swift` reports arrival failure, window stays on source Space, and `dinky doctor` within 10m reports `SLSBridgedMoveWindowsToManagedSpaceOperation`.
