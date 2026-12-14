@@ -124,4 +124,95 @@ struct ResizeToTests {
         #expect(ws.resize(2, to: CGSize(width: 300, height: 600), moving: [.left]) == false)
         assertRatios(ws.root.ratios, [0.5, 0.5])
     }
+
+    @Test func `Short drag back moves immediately after neighbour hits usable extent`() {
+        var ws = workspace(2, bounds: rect(0, 0, 720, 400))
+        #expect(ws.resize(1, to: CGSize(width: 700, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 620, 400))
+        #expect(ws.layout().frames[2] == rect(620, 0, 100, 400))
+        #expect(ws.resize(1, to: CGSize(width: 600, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 600, 400))
+        #expect(ws.layout().frames[2] == rect(600, 0, 120, 400))
+    }
+
+    @Test func `Short drag back moves immediately in a narrow nested row with gaps`() {
+        var ws = workspace(4, bounds: rect(0, 0, 1024, 768), gaps: Gaps(all: 8))
+        #expect(ws.layout().frames[3]?.width == 246)
+        #expect(ws.layout().frames[4]?.width == 246)
+        #expect(ws.resize(3, to: CGSize(width: 492, height: 372), moving: [.right]) == true)
+        #expect(ws.layout().frames[3]?.width == 392)
+        #expect(ws.layout().frames[4]?.width == 100)
+        #expect(ws.resize(3, to: CGSize(width: 352, height: 372), moving: [.right]) == true)
+        #expect(ws.layout().frames[3]?.width == 352)
+        #expect(ws.layout().frames[4]?.width == 140)
+    }
+
+    @Test func `Drag back moves immediately when a known minimum pins the neighbour`() {
+        var ws = workspace(2, bounds: rect(0, 0, 500, 400))
+        ws.minimumSizes[2] = CGSize(width: 350, height: 0)
+        #expect(ws.layout().frames[1] == rect(0, 0, 150, 400))
+        #expect(ws.layout().frames[2] == rect(150, 0, 350, 400))
+        #expect(ws.resize(1, to: CGSize(width: 180, height: 400), moving: [.right]) == false)
+        assertRatios(ws.root.ratios, [0.5, 0.5])
+        #expect(ws.resize(1, to: CGSize(width: 120, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 120, 400))
+        #expect(ws.layout().frames[2] == rect(120, 0, 380, 400))
+    }
+
+    @Test func `Drag back moves immediately after a window minimum is learned at the edge`() {
+        var ws = workspace(2, bounds: rect(0, 0, 492, 400))
+        #expect(ws.resize(1, to: CGSize(width: 480, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 392, 400))
+        ws.minimumSizes[2] = CGSize(width: 115, height: 0)
+        #expect(ws.layout().frames[1] == rect(0, 0, 377, 400))
+        #expect(ws.resize(1, to: CGSize(width: 337, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 337, 400))
+        #expect(ws.layout().frames[2] == rect(337, 0, 155, 400))
+    }
+
+    @Test func `Tight space relaxes usable extent and still resizes without a dead zone`() {
+        var ws = workspace(2, bounds: rect(0, 0, 150, 100))
+        #expect(ws.resize(1, to: CGSize(width: 145, height: 100), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 135, 100))
+        #expect(ws.layout().frames[2] == rect(135, 0, 15, 100))
+        #expect(ws.resize(1, to: CGSize(width: 120, height: 100), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 120, 100))
+        #expect(ws.layout().frames[2] == rect(120, 0, 30, 100))
+    }
+
+    @Test func `Tight space with a fitting known minimum enforces only the hard minimum`() {
+        var ws = workspace(2, bounds: rect(0, 0, 180, 100))
+        ws.minimumSizes[2] = CGSize(width: 120, height: 0)
+        #expect(ws.layout().frames[1] == rect(0, 0, 60, 100))
+        #expect(ws.layout().frames[2] == rect(60, 0, 120, 100))
+        #expect(ws.resize(1, to: CGSize(width: 100, height: 100), moving: [.right]) == false)
+        #expect(ws.resize(1, to: CGSize(width: 40, height: 100), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 40, 100))
+        #expect(ws.layout().frames[2] == rect(40, 0, 140, 100))
+        #expect(ws.resize(1, to: CGSize(width: 10, height: 100), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 18, 100))
+        #expect(ws.resize(1, to: CGSize(width: 30, height: 100), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 30, 100))
+    }
+
+    @Test func `Impossible hard minima fall back to minimum ratio without a dead zone`() {
+        var ws = workspace(2, bounds: rect(0, 0, 300, 200))
+        ws.minimumSizes[1] = CGSize(width: 200, height: 0)
+        ws.minimumSizes[2] = CGSize(width: 200, height: 0)
+        #expect(ws.resize(1, to: CGSize(width: 290, height: 200), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 270, 200))
+        #expect(ws.resize(1, to: CGSize(width: 250, height: 200), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 250, 200))
+    }
+
+    @Test func `Shrinking bounds after clamping leaves no reverse drag dead zone`() {
+        var ws = workspace(2, bounds: rect(0, 0, 1000, 400))
+        #expect(ws.resize(1, to: CGSize(width: 950, height: 400), moving: [.right]) == true)
+        assertRatios(ws.root.ratios, [0.9, 0.1])
+        ws.bounds = rect(0, 0, 500, 400)
+        #expect(ws.layout().frames[1] == rect(0, 0, 400, 400))
+        #expect(ws.resize(1, to: CGSize(width: 380, height: 400), moving: [.right]) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 380, 400))
+        #expect(ws.layout().frames[2] == rect(380, 0, 120, 400))
+    }
 }

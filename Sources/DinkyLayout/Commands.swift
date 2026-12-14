@@ -179,16 +179,22 @@ extension Workspace {
             let rect = rect(at: path, in: layout), along = parent.axis(in: rect)
             guard parent.mode == .tiles, parent.children.count > 1, axis ?? along == along else { continue }
             // The children share the container's extent less the gaps between them, as `tileRects` splits it.
-            let extent = (along == .horizontal ? rect.width : rect.height) - gaps.inner(along) * CGFloat(parent.children.count - 1)
-            let smallest = parent.children[index].minimumExtent(along, gap: gaps.inner(along), padding: accordionPadding, minimumSizes)
+            let gap = gaps.inner(along)
+            let extent = (along == .horizontal ? rect.width : rect.height) - gap * CGFloat(parent.children.count - 1)
+            guard extent > 0 else { return false }
+            let minimums = parent.tileMinimums(along: along, available: extent, gap: gap,
+                                               padding: accordionPadding, minimums: minimumSizes)
             let old = parent.ratios[index]
-            let smallestOther = parent.ratios.enumerated().filter { $0.offset != index }.map(\.element).min()!
-            // A share may shrink to the larger of `minimumRatio` and its minimum size, and grow until the smallest
-            // sibling, scaled down with the others, reaches `minimumRatio`. Neither bound crosses the current share:
+            func floor(_ i: Int) -> Double {
+                min(parent.ratios[i], max(Self.minimumRatio, Double(minimums[i] / extent)))
+            }
+            // A share may shrink to the larger of `minimumRatio` and its effective minimum, and grow until a sibling,
+            // scaled down with the others, reaches its own floor. Neither bound crosses the current share:
             // eleven or more siblings, or a container spliced into its parent, sit below the minimum already, and
             // must not be pushed further below it.
-            let lower = min(old, max(Self.minimumRatio, Double(smallest / extent)))
-            let upper = max(old, 1 - Self.minimumRatio * (1 - old) / smallestOther)
+            let lower = floor(index)
+            let upper = max(old, parent.ratios.indices.filter { $0 != index }
+                .map { i in parent.ratios[i] > 0 ? 1 - floor(i) * (1 - old) / parent.ratios[i] : old }.min()!)
             let new = min(max(old + Double(delta / extent), lower), upper)
             guard abs(new - old) > 1e-9 else { return false }
             let (oldRoot, oldFrame) = (root, tiledLayout().frames[focused])

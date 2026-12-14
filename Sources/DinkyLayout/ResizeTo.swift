@@ -41,19 +41,25 @@ extension Workspace {
             guard parent.mode == .tiles, !neighbours.isEmpty, parent.axis(in: rect) == axis else { continue }
             let gap = gaps.inner(axis)
             let available = (axis == .horizontal ? rect.width : rect.height) - gap * CGFloat(parent.children.count - 1)
-            // A share may shrink to the larger of `minimumRatio` and its minimum size, unless it is already below.
+            guard available > 0 else { return false }
+            let minimums = parent.tileMinimums(along: axis, available: available, gap: gap,
+                                               padding: accordionPadding, minimums: minimumSizes)
+            // Start from the shares `tileRects` actually rendered, so a tile pinned by a minimum size
+            // (such as `usableExtent` or a newly recorded window minimum) moves immediately on a drag back.
+            let rendered = fit(parent.ratios.map { available * CGFloat($0) }, minimums: minimums, total: available)
+                .map { Double($0 / available) }
+            // A share may shrink to the larger of `minimumRatio` and its effective minimum, unless it is already below.
             func floor(_ i: Int) -> Double {
-                let smallest = parent.children[i].minimumExtent(axis, gap: gap, padding: accordionPadding, minimumSizes)
-                return min(parent.ratios[i], max(Self.minimumRatio, Double(smallest / available)))
+                min(rendered[i], max(Self.minimumRatio, Double(minimums[i] / available)))
             }
-            var ratios = parent.ratios
+            var ratios = rendered
             let share = Double(delta / available) / Double(neighbours.count)
             for n in neighbours {
                 let step = share > 0 ? min(share, ratios[n] - floor(n)) : max(share, floor(index) - ratios[index])
                 ratios[index] += step
                 ratios[n] -= step
             }
-            guard zip(ratios, parent.ratios).contains(where: { abs($0 - $1) > 1e-9 }) else { return false }
+            guard zip(ratios, rendered).contains(where: { abs($0 - $1) > 1e-9 }) else { return false }
             root.modify(at: path) { $0.setRatios(ratios) }
             return true
         }

@@ -232,6 +232,29 @@ struct ResizeTests {
         #expect(ws.resize(by: 100) == true, "growing takes from a sibling with room")
         assertRatios(ws.root.ratios, [0.15, 0.85])
     }
+
+    @Test func `Resize by clamps to effective rendered minima without a reverse dead zone`() {
+        var ws = workspace(2, bounds: rect(0, 0, 720, 400))
+        ws.focus(1)
+        #expect(ws.resize(by: 500) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 620, 400))
+        #expect(ws.resize(by: -20) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 600, 400))
+        #expect(ws.resize(by: -600) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 100, 400))
+        #expect(ws.resize(by: 20) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 120, 400))
+    }
+
+    @Test func `Resize by clamps at a sibling's known minimum size`() {
+        var ws = workspace(2)
+        ws.minimumSizes[2] = CGSize(width: 300, height: 0)
+        ws.focus(1)
+        #expect(ws.resize(by: 500) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 700, 600))
+        #expect(ws.resize(by: -20) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 680, 600))
+    }
 }
 
 struct SplitTests {

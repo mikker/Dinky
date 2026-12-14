@@ -82,11 +82,10 @@ extension Container {
                 virtual: Bool = false, path: [Int] = [], into result: inout Layout) {
         result.containerRects[path] = rect
         let tiled = mode == .tiles || virtual, axis = axis(in: rect), gap = gaps.inner(axis)
-        let extents = children.map { $0.minimumExtent(axis, gap: gap, padding: 0, minimums) }
-        let preferred = children.map { $0.minimumExtent(axis, gap: gap, padding: padding, floor: Self.usableExtent, minimums) }
         let rects = tiled
-            ? tileRects(in: rect, gap: gap, minimums: extents, preferredMinimums: preferred)
-            : accordionRects(in: rect, padding: padding, minimums: extents)
+            ? tileRects(in: rect, gap: gap, padding: padding, minimums: minimums)
+            : accordionRects(in: rect, padding: padding,
+                             minimums: children.map { $0.minimumExtent(axis, gap: gap, padding: 0, minimums) })
         for i in stackingOrder {
             switch children[i] {
             case .window(let id):
@@ -103,6 +102,19 @@ extension Container {
     /// minimum could take the whole row and leave the window a tile 0 pt wide.
     static let usableExtent: CGFloat = 100
 
+    /// The minimum extents `tileRects` enforces along `axis` in `available` points: preferred minima (with
+    /// accordion peeks and `usableExtent`) when they fit, else hard content minima when those fit, else zero.
+    func tileMinimums(along axis: Orientation, available: CGFloat, gap: CGFloat, padding: CGFloat,
+                      minimums: [WindowID: CGSize]) -> [CGFloat] {
+        let preferred = children.map {
+            $0.minimumExtent(axis, gap: gap, padding: padding, floor: Self.usableExtent, minimums)
+        }
+        if preferred.reduce(0, +) <= available { return preferred }
+        let hard = children.map { $0.minimumExtent(axis, gap: gap, padding: 0, minimums) }
+        if hard.reduce(0, +) <= available { return hard }
+        return Array(repeating: 0, count: children.count)
+    }
+
     /// Child indices front to back: the active child, then by distance from it, lower index first on ties.
     var stackingOrder: [Int] {
         children.indices.sorted { (abs($0 - activeIndex), $0) < (abs($1 - activeIndex), $1) }
@@ -111,14 +123,13 @@ extension Container {
     /// Split `rect` along the orientation by ratios, `gap` between children, edges rounded to whole points.
     /// Prefer full accordion peeks when they fit; otherwise grow children only to their hard content minima.
     /// If even those cannot fit, keep the configured ratios, as for any impossible set of window minima.
-    func tileRects(in rect: CGRect, gap: CGFloat, minimums: [CGFloat] = [], preferredMinimums: [CGFloat] = []) -> [CGRect] {
-        let horizontal = axis(in: rect) == .horizontal
+    func tileRects(in rect: CGRect, gap: CGFloat, padding: CGFloat = 0, minimums: [WindowID: CGSize] = [:]) -> [CGRect] {
+        let axis = axis(in: rect), horizontal = axis == .horizontal
         let origin = horizontal ? rect.minX : rect.minY
         let extent = horizontal ? rect.width : rect.height
         let available = extent - gap * CGFloat(max(children.count - 1, 0))
-        let preferredFits = preferredMinimums.count == children.count && preferredMinimums.reduce(0, +) <= available
-        let sizes = fit(ratios.map { available * CGFloat($0) },
-                        minimums: preferredFits ? preferredMinimums : minimums, total: available)
+        let enforced = tileMinimums(along: axis, available: available, gap: gap, padding: padding, minimums: minimums)
+        let sizes = fit(ratios.map { available * CGFloat($0) }, minimums: enforced, total: available)
         var start = origin
         return sizes.map { size in
             let end = start + size
