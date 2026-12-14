@@ -11,6 +11,7 @@
 - `move` on the only window of a workspace does nothing, instead of reporting a move and turning an accordion workspace into tiles for the next window (thanks @sndrgrdn).
 - An orientation set with `layout` is kept when its container merges into its parent, so a later `layout accordion` no longer runs along the other axis (thanks @sndrgrdn).
 - `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (thanks @sndrgrdn).
+- `flatten-workspace-tree` and layout switches keep the windows in order. A 2x2 dwindle layout, a scrolling strip of stacked columns and a fixed grid that had overflowed into a new column came back reshuffled (thanks @sndrgrdn).
 
 ## 0.32
 

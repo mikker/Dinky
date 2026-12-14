@@ -232,11 +232,11 @@ public struct Workspace: Equatable, Sendable {
         return true
     }
 
-    private var fixedWindows: [WindowID] {
+    private func fixedWindows(reservedColumns: Int) -> [WindowID] {
         let rows = root.container(at: [0]).children.count
         return (0..<rows).flatMap { row in
-            root.children.indices.flatMap { root.node(at: [$0, row]).windows }
-        }
+            root.children.indices.prefix(reservedColumns).flatMap { root.node(at: [$0, row]).windows }
+        } + root.children.dropFirst(reservedColumns).flatMap(\.windows)
     }
 
     /// Switch algorithms. Changing the template deliberately rearranges the existing windows once. Leaving master
@@ -259,10 +259,11 @@ public struct Workspace: Equatable, Sendable {
         if isMaster { rebuild(ids) }
     }
 
-    /// The windows in the order their layout fills it: a fixed template's row by row, the master first, else
-    /// tree order.
+    /// The windows in the order their layout fills it: a fixed template's row by row with any overflow columns
+    /// after it, the master first, else tree order.
     private var orderedWindows: [WindowID] {
-        isFixedTree ? fixedWindows : isMasterTree ? masterOrder : windows
+        if case .fixed(_, let columns, _) = algorithm, isFixedTree { return fixedWindows(reservedColumns: columns) }
+        return isMasterTree ? masterOrder : windows
     }
 
     /// Lay `ids` out afresh in the configured layout, in order, keeping the focus. A dwindle tree takes `mode`
