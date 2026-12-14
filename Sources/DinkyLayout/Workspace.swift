@@ -140,6 +140,8 @@ public struct Workspace: Equatable, Sendable {
             isFullscreen = false
             focused = nil
             if let next = root.mostRecentWindow ?? windows.first { focus(next) }
+        } else if let focused {
+            reveal(focused)
         }
     }
 
@@ -433,6 +435,7 @@ public struct Workspace: Equatable, Sendable {
             }
         }
         normalize()
+        reveal(focused)
     }
 
     /// Toggle fullscreen for the focused window. The tree is not changed.
