@@ -63,6 +63,8 @@ public struct Container: Equatable, Sendable {
     public var mode: LayoutMode
     /// Whether a `layout` command chose the orientation, so switching to accordion keeps it.
     public var orientationChosen = false
+    /// Orientation held before `autoOrientAccordions` switched this container to `.auto`, restored on returning to tiles.
+    var orientationBeforeAccordion: ContainerOrientation?
     public private(set) var children: [Node] = []
     public private(set) var ratios: [Double] = []
     /// Index of the most recently focused child. Drives accordion stacking.

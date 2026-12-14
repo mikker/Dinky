@@ -423,7 +423,8 @@ public struct Workspace: Equatable, Sendable {
 
     /// Set the mode, the orientation or both of the focused window's parent container, then tidy the tree once,
     /// so the container is not merged into its parent halfway. With `autoOrientAccordions`, a container becoming
-    /// an accordion turns `auto` unless a command chose its orientation.
+    /// an accordion turns `auto` unless a command chose its orientation, and remembers its previous orientation
+    /// so switching back to tiles restores it.
     public mutating func setLayout(_ mode: LayoutMode?, _ orientation: ContainerOrientation?) {
         isFullscreen = false
         if isMasterTree { return setStackLayout(mode, orientation) }
@@ -431,12 +432,19 @@ public struct Workspace: Equatable, Sendable {
         guard let focused, let path = root.path(of: focused), !(isScrolling && path.count == 1) else { return }
         root.modify(at: Array(path.dropLast())) { c in
             if let mode {
-                if mode == .accordion, c.mode != .accordion, autoOrientAccordions, !c.orientationChosen { c.orientation = .auto }
+                if mode == .accordion, c.mode != .accordion, orientation == nil, autoOrientAccordions, !c.orientationChosen {
+                    c.orientationBeforeAccordion = c.orientation
+                    c.orientation = .auto
+                } else if mode == .tiles, c.mode == .accordion, let saved = c.orientationBeforeAccordion {
+                    c.orientation = saved
+                    c.orientationBeforeAccordion = nil
+                }
                 c.mode = mode
             }
             if let orientation {
                 c.orientation = orientation
                 c.orientationChosen = true
+                c.orientationBeforeAccordion = nil
             }
         }
         normalize()

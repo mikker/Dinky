@@ -18,6 +18,7 @@
 - `flatten-workspace-tree` and layout switches keep the windows in order. A 2x2 dwindle layout, a scrolling strip of stacked columns and a fixed grid that had overflowed into a new column came back reshuffled (thanks @sndrgrdn).
 - In the scrolling layout, the focused column stays in view when a column to its left closes, and when a `layout` command splits its column into columns (thanks @sndrgrdn).
 - A fixed layout that a tree command has edited is no longer taken for its grid when the edited tree happens to look like a smaller grid. A new window splits the focused tile, and closing a window leaves no empty cell (thanks @sndrgrdn).
+- Switching a container to an auto-oriented accordion and back to tiles restores its original tile orientation, unless an orientation was explicitly set with `layout` (#117, thanks @sndrgrdn).
 
 ## 0.32
 

@@ -94,8 +94,8 @@ another window closes. New windows fill holes first, left to right, top to botto
 When all cells are occupied, `expand` chooses what happens next: `'columns'`
 (default) adds a column, `'rows'` adds a row, or `'accordion'` stacks overflow
 windows in the last cell. Expansion resizes existing cells but does not rearrange
-their positions. An overflow row or column disappears once empty; reserved
-template cells remain. A tree command can still edit the layout; if it changes the
+their positions. Trailing overflow rows or columns disappear once empty;
+interior empty overflow slots and reserved template cells remain. A tree command can still edit the layout; if it changes the
 template structure, new windows split the focused tile instead of resetting
 those edits. Changing template settings in the config rebuilds the tree once.
 
@@ -252,7 +252,7 @@ its own.
 | Key | Default | |
 |---|---|---|
 | `padding` | `30` | Maximum points the neighbours peek out by, 0 or more; a negative value gives a warning but is still used as written. It shrinks to leave window content in narrow containers and respect recorded window minima. |
-| `orientation` | `'auto'` | On switching to accordion, `'auto'` runs along the container's longer side; `'keep'` keeps its orientation. An orientation set with `layout` is always kept. |
+| `orientation` | `'auto'` | On switching to accordion, `'auto'` runs along the container's longer side, and switching back to tiles restores its previous orientation; `'keep'` keeps its orientation. An orientation set with `layout` is always kept. |
 
 </div>
 
