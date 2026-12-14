@@ -24,6 +24,7 @@
 - A fixed layout that a tree command has edited is no longer taken for its grid when the edited tree happens to look like a smaller grid. A new window splits the focused tile, and closing a window leaves no empty cell (thanks @sndrgrdn).
 - Switching a container to an auto-oriented accordion and back to tiles restores its original tile orientation, unless an orientation was explicitly set with `layout` (#117, thanks @sndrgrdn).
 - Dragging or resizing a tile edge back after a neighbour reached its narrowest rendered width moves immediately instead of sitting in a dead zone (#118, thanks @sndrgrdn).
+- Quitting the focused app now refocuses the next tile on the workspace when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
 
 ## 0.32
 

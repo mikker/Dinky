@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import DinkyLayout
 import Foundation
@@ -153,5 +154,49 @@ struct FocusDepartureTests {
         loss.changed(from: 3, to: 0, input: input)
         loss.changed(from: 0, to: 0, input: input)
         #expect(loss.hadFocus(3, focused: 0, input: input))
+    }
+}
+
+struct KeyboardWindowResolutionTests {
+    @Test func finderDesktopScrollAreaCountsAsNoKeyWindow() {
+        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.finder") == 0)
+        #expect(resolveKeyboardWindowID(.noWindow, bundleID: "com.apple.finder") == 0)
+        #expect(resolveKeyboardWindowID(.noWindow, bundleID: "com.apple.TextEdit") == 0)
+    }
+
+    @Test func realWindowsAndUnreadableReadsArePreserved() {
+        #expect(resolveKeyboardWindowID(.window(267), bundleID: "com.apple.finder") == 267)
+        #expect(resolveKeyboardWindowID(.window(42), bundleID: "com.apple.TextEdit") == 42)
+        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXWindowRole), bundleID: "com.apple.finder") == nil)
+        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: nil), bundleID: "com.apple.finder") == nil)
+        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.TextEdit") == nil)
+        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: nil) == nil)
+        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.finder") == nil)
+        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.TextEdit") == nil)
+    }
+
+    @Test func focusRepairRepairsFinderDesktopButNotRealFinderWindowsOrNewClicks() {
+        let input = RefocusInput(counts: [1, 2, 3, 4, 5, 6, 7, 8])
+        let repair = FocusRepair(leaving: RefocusWindow(id: 9, pid: 42, space: 10, display: "main"), removed: true, input: input)
+
+        // Quitting TextEdit leaves Finder's desktop active: no key window -> repair allowed.
+        let desktopID = resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.finder")
+        #expect(desktopID == 0)
+        #expect(repair.allows(keyboard: RefocusWindow(id: desktopID!, pid: 0, space: 0, display: nil), input: input))
+
+        // Real Finder key window -> repair denied.
+        let finderWindowID = resolveKeyboardWindowID(.window(267), bundleID: "com.apple.finder")
+        #expect(finderWindowID == 267)
+        #expect(!repair.allows(keyboard: RefocusWindow(id: finderWindowID!, pid: 100, space: 10, display: "main"), input: input))
+
+        // Intentional click on the desktop after departure -> repair denied.
+        var clicked = input.counts
+        clicked[1] += 1 // leftMouseDown
+        #expect(!repair.allows(keyboard: RefocusWindow(id: desktopID!, pid: 0, space: 0, display: nil), input: RefocusInput(counts: clicked)))
+
+        // Unreadable AX read on another app -> repair denied (nil).
+        let unreadable = resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.Safari")
+        #expect(unreadable == nil)
+        #expect(!repair.allows(keyboard: nil, input: input))
     }
 }
