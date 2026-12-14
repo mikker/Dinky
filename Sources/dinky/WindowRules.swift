@@ -84,7 +84,6 @@ extension Coordinator {
         windowFacts.record(window, facts: WindowFacts(title: title, kind: kind, identifier: identifier))
         // `layout floating` and `layout tiling` decide here, the last one wins. Other rule commands, such as
         // move-window-to-workspace, run for this window once it is placed.
-        let enqueue = enqueue ?? enqueueWindowRule
         let appOnFocusedWorkspace = config.rules.contains(where: \.unlessOnFocusedWorkspace)
             && hasSiblingOnFocusedWorkspace(of: window)
         var floats: Bool?
@@ -96,12 +95,32 @@ extension Coordinator {
             case .layout([.tiling]): floats = false
             default:
                 runsRules = true
-                enqueue(command, window.id)
+                let token = command.movesWindow(window.id) ? beginRuleMove(for: window.id) : nil
+                if let enqueue {
+                    enqueue(command, window.id)
+                } else {
+                    let id = window.id
+                    enqueueWindowRule(command, id) { [weak self] in
+                        if let token { self?.finishRuleMove(token, for: id) }
+                    }
+                }
             }
         }
         let floating = kind != .normal || !resizable
             || (floats ?? (config.floatWindowsWithoutFullscreen && lacksFullscreen()))
         return (floating, runsRules)
+    }
+
+    private func beginRuleMove(for id: UInt32) -> UInt64 {
+        nextRuleMoveToken &+= 1
+        let token = nextRuleMoveToken
+        pendingRuleMoves[id, default: []].insert(token)
+        return token
+    }
+
+    func finishRuleMove(_ token: UInt64, for id: UInt32) {
+        guard var tokens = pendingRuleMoves[id], tokens.remove(token) != nil else { return }
+        pendingRuleMoves[id] = tokens.isEmpty ? nil : tokens
     }
 
     /// Whether the window's app already has another placed, visible normal window on the focused workspace.
@@ -110,7 +129,9 @@ extension Coordinator {
         return model.windows.values.contains { other in
             guard other.id != window.id, isSameApp(other, window),
                   other.isNormal, !other.isMinimized,
-                  let placement = placements[other.id], !adopting.contains(other.id) else { return false }
+                  let placement = placements[other.id],
+                  !adopting.contains(other.id),
+                  pendingRuleMoves[other.id] == nil else { return false }
             return (placement.space ?? other.spaceID) == space
         }
     }
@@ -140,8 +161,20 @@ private func isSameApp(_ a: Window, _ b: Window) -> Bool {
     return a.bundleID == nil && b.bundleID == nil && a.pid == b.pid
 }
 
-func enqueueRule(_ command: Command, _ window: UInt32) {
+private extension Command {
+    /// Whether this command moves `id` off its current workspace or display.
+    func movesWindow(_ id: UInt32) -> Bool {
+        switch self {
+        case .moveWindowToWorkspace, .moveWindowToDisplay: true
+        case .targetWindow(let target, let command): target == id && command.movesWindow(id)
+        default: false
+        }
+    }
+}
+
+func enqueueRule(_ command: Command, _ window: UInt32, onComplete: @escaping () -> Void = {}) {
     DispatchQueue.main.async {
+        defer { onComplete() }
         let reply = Dispatcher.run(command, window: window)
         if !reply.ok { fputs("rule: \(reply.text)\n", stderr) }
     }

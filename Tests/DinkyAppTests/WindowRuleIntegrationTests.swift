@@ -330,4 +330,121 @@ struct WindowRuleIntegrationTests {
         }
         #expect(queued.isEmpty)
     }
+
+    @Test(arguments: ["move-window-to-workspace 3 --follow", "move-window-to-display next"])
+    func batchedWindowsIgnorePendingOutgoingRuleMovesUntilExecuted(ruleCommand: String) throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let first = makeWindow(id: 900_118, spaceID: 60)
+        let second = makeWindow(id: 900_119, spaceID: 60)
+        let third = makeWindow(id: 900_120, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = '\(ruleCommand)'
+            """, displays: [main], windows: [first, second, third])
+
+        var pending: [(command: Command, id: UInt32, done: () -> Void)] = []
+        owner.enqueueWindowRule = { command, id, done in pending.append((command, id, done)) }
+
+        let firstResult = owner.classify(first, kind: .normal, resizable: true, title: "Project A",
+                                         identifier: nil, lacksFullscreen: false)
+        owner.placements[first.id] = Placement(floating: firstResult.floating, space: 60)
+        #expect(owner.pendingRuleMoves[first.id]?.count == 1)
+
+        // Classified in the same batch before `first`'s queued move runs: `first` must not block `second`.
+        let secondResult = owner.classify(second, kind: .normal, resizable: true, title: "Project B",
+                                          identifier: nil, lacksFullscreen: false)
+        owner.placements[second.id] = Placement(floating: secondResult.floating, space: 60)
+
+        let expected = try Command.parse(ruleCommand)
+        #expect(firstResult.runsRules)
+        #expect(secondResult.runsRules)
+        #expect(pending.map(\.command) == [expected, expected])
+        #expect(pending.map(\.id) == [first.id, second.id])
+
+        // Once the queued moves finish, cleanup restores normal sibling detection if a window remains here.
+        for item in pending { item.done() }
+        pending.removeAll()
+        #expect(owner.pendingRuleMoves.isEmpty)
+
+        let thirdResult = owner.classify(third, kind: .normal, resizable: true, title: "Project C",
+                                         identifier: nil, lacksFullscreen: false)
+        #expect(!thirdResult.runsRules)
+        #expect(pending.isEmpty)
+    }
+
+    @Test(arguments: [
+        "exec-and-forget echo opened",
+        "fullscreen",
+        "layout accordion",
+        "workspace 3",
+        "move-window-to-workspace 3 --window-id 999999",
+    ])
+    func unrelatedPendingRuleCommandsDoNotExcludeSibling(ruleCommand: String) throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let first = makeWindow(id: 900_121, spaceID: 60)
+        let second = makeWindow(id: 900_122, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = '\(ruleCommand)'
+            """, displays: [main], windows: [first, second])
+
+        var pending: [(command: Command, id: UInt32, done: () -> Void)] = []
+        owner.enqueueWindowRule = { command, id, done in pending.append((command, id, done)) }
+
+        let firstResult = owner.classify(first, kind: .normal, resizable: true, title: "Project A",
+                                         identifier: nil, lacksFullscreen: false)
+        owner.placements[first.id] = Placement(floating: firstResult.floating, space: 60)
+        #expect(owner.pendingRuleMoves.isEmpty)
+
+        let secondResult = owner.classify(second, kind: .normal, resizable: true, title: "Project B",
+                                          identifier: nil, lacksFullscreen: false)
+        #expect(firstResult.runsRules)
+        #expect(!secondResult.runsRules)
+        #expect(pending.count == 1)
+        #expect(pending[0].id == first.id)
+    }
+
+    @Test func forgettingAndMultipleOutgoingMovesCleanUpPendingRuleMovesSafely() throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let first = makeWindow(id: 900_123, spaceID: 60)
+        let second = makeWindow(id: 900_124, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = ['move-window-to-display next', 'move-window-to-workspace 3 --follow']
+            """, displays: [main], windows: [first, second])
+
+        var pending: [(command: Command, id: UInt32, done: () -> Void)] = []
+        owner.enqueueWindowRule = { command, id, done in pending.append((command, id, done)) }
+
+        _ = owner.classify(first, kind: .normal, resizable: true, title: "Project A",
+                           identifier: nil, lacksFullscreen: false)
+        owner.placements[first.id] = Placement(floating: false, space: 60)
+        #expect(owner.pendingRuleMoves[first.id]?.count == 2)
+
+        // Completing only the first queued move keeps `first` excluded while the second is still pending.
+        pending[0].done()
+        #expect(owner.pendingRuleMoves[first.id]?.count == 1)
+        #expect(!owner.hasSiblingOnFocusedWorkspace(of: second))
+
+        // Forgetting clears pending moves immediately; running the stale completion afterwards is a no-op.
+        let staleDone = pending[1].done
+        owner.forget(first.id)
+        #expect(owner.pendingRuleMoves.isEmpty)
+
+        // Even if the same ID were reclassified before the stale completion runs, stale completion must not clear it.
+        pending.removeAll()
+        _ = owner.classify(first, kind: .normal, resizable: true, title: "Project A",
+                           identifier: nil, lacksFullscreen: false)
+        #expect(owner.pendingRuleMoves[first.id]?.count == 2)
+        staleDone()
+        #expect(owner.pendingRuleMoves[first.id]?.count == 2)
+        for item in pending { item.done() }
+        #expect(owner.pendingRuleMoves.isEmpty)
+    }
 }

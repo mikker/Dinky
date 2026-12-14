@@ -39,7 +39,10 @@ final class Coordinator {
     func isBorderWindow(_ id: WindowID) -> Bool { borders?.isBorder(id) ?? false }
     var workspaces: [UInt64: Workspace] = [:]
     var placements: [WindowID: Placement] = [:]
-    var enqueueWindowRule: (Command, UInt32) -> Void = enqueueRule
+    var enqueueWindowRule: (Command, UInt32, @escaping () -> Void) -> Void = enqueueRule
+    /// Outgoing workspace/display rule moves queued on the main queue and not yet executed. See WindowRules.swift.
+    var pendingRuleMoves: [WindowID: Set<UInt64>] = [:]
+    var nextRuleMoveToken: UInt64 = 0
     let windowFacts: WindowFactsCache
     var layouts = PendingLayouts()
     /// Counts overlapping full writes so an older completion cannot expose a newer pass's events.
@@ -428,6 +431,7 @@ final class Coordinator {
     func forget(_ id: WindowID) {
         windowFacts.forget(id)
         settlements[id] = nil
+        pendingRuleMoves[id] = nil
         adoptTargets[id] = nil
         adopting.remove(id)
         applier.forget(id)

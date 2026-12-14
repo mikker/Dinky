@@ -41,7 +41,7 @@ struct BorderRuleIntegrationTests {
         let owner = coordinator(config: previous, facts: facts, windows: [auxiliary, document])
         owner.placements[auxiliary.id] = Placement(floating: floating, space: nil)
         owner.placements[document.id] = Placement(floating: !floating, space: nil)
-        owner.enqueueWindowRule = { _, _ in Issue.record("Decoration must not enqueue a placement command") }
+        owner.enqueueWindowRule = { _, _, _ in Issue.record("Decoration must not enqueue a placement command") }
         // flush would consume this pending work, even without displays. Border-only reload must not flush it.
         owner.layouts.dirty.insert(78)
         let changed = try Config.parse("[borders]\nenabled = false\n\(borderConfig)\n\(placementRules)")
@@ -93,7 +93,7 @@ struct BorderRuleIntegrationTests {
         let facts = WindowFactsCache(read: { _ in snapshots.removeFirst() }, schedule: { _, work in pending.append(work) })
         let owner = coordinator(config: try Config.parse(borderConfig), facts: facts)
         owner.placements[auxiliary.id] = Placement(floating: true, space: nil)
-        owner.enqueueWindowRule = { _, _ in Issue.record("Fact settling must not replay commands") }
+        owner.enqueueWindowRule = { _, _, _ in Issue.record("Fact settling must not replay commands") }
         facts.refresh(auxiliary)
         #expect(facts.decorates(auxiliary, config: owner.config.borders))
         #expect(pending.count == 1)
