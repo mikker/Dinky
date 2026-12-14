@@ -59,7 +59,7 @@ dinky lives in the menu bar and updates itself.
 
 ### From source
 
-Needs Swift 6.1 or later and [`just`](https://github.com/casey/just).
+Needs Swift 6.1 or later to build from source (Swift 6.2 or later to run tests) and [`just`](https://github.com/casey/just).
 
 ```sh
 git clone https://github.com/mikker/Dinky.git && cd Dinky

@@ -15,8 +15,11 @@ menu.
 
 - Every key is optional; a missing key keeps the default below. Without
   `[mode.main]` there are no bindings, without `[[rules]]` no rules.
-- Unknown keys are errors. A broken config does not load: the previous one
-  stays and the error shows in the menu.
+- Unknown keys and invalid TOML values anywhere in the file are errors,
+  including unquoted words, numbers or dates where a string is expected, and
+  invalid values in ignored keys such as a superseded old key name. A broken
+  config does not load: the previous one stays and the error shows in the menu.
+  Valid configs are unaffected.
 - `dinky doctor [--config <path>]` also checks commands, modes and key names.
 - Renamed keys keep working under their old name, with a warning naming the new
   key in `dinky doctor` and the menu. For example, `[master] orientation` was

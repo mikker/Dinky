@@ -2,32 +2,28 @@
 
 ## Unreleased
 
+**Upgrading:** Valid configs are unchanged, but invalid TOML anywhere in `dinky.toml` (unquoted words, numbers or dates where a string belongs, or invalid values in previously ignored keys) now reports a config error instead of crashing or being ignored. Quote string values (such as `default-layout = 'tiles'`) or remove obsolete settings.
+
 ### Configuration
 
-- `[[rules]]` now supports `unless-on-focused-workspace = true` to skip a rule when the app already has another visible window on the focused workspace, keeping windows like Settings with a window moved to another workspace (#103, requested by @exsesx).
+- `[[rules]]` supports `unless-on-focused-workspace = true` to skip a rule when the app already has another visible window on the focused workspace, keeping windows like Settings with a window moved elsewhere (#103, requested by @exsesx).
 
 ### Diagnostics
 
-- `dinky doctor` checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` bridged operation rejections for `dinky`; failed window moves report where the window remained and point to `dinky doctor` (#96).
+- `dinky doctor` checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` rejections for `dinky`; failed window moves report where the window stayed and point to `dinky doctor` (#96).
 
 ### Performance
 
-- Windows start gliding to their tiles up to a display frame sooner after a command (#109, thanks @sndrgrdn).
+- Windows start gliding to their tiles up to a display frame sooner after a command (#109).
 
 ### Fixes
 
-- `move` on the only window of a workspace does nothing, instead of reporting a move and turning an accordion workspace into tiles for the next window (#110, thanks @sndrgrdn).
-- An orientation set with `layout` is kept when its container merges into its parent, so a later `layout accordion` keeps that axis (#111, thanks @sndrgrdn).
-- Switching a container to an auto-oriented accordion and back to tiles restores its original tile orientation, unless an orientation was explicitly set with `layout` (#117, thanks @sndrgrdn).
-- `flatten-workspace-tree` and layout switches keep windows in order for 2×2 dwindle layouts, scrolling strips of stacked columns, and overflowed fixed grids (#113, thanks @sndrgrdn).
-- A fixed layout edited by a tree command is no longer mistaken for its grid when it happens to look like a smaller grid, so new windows split the focused tile and closing a window leaves no empty cell (#115, thanks @sndrgrdn).
-- In the scrolling layout, the focused column stays in view when a column to its left closes or when `layout` splits its column (#114, thanks @sndrgrdn).
-- Dragging a tile edge or using `resize` back after a neighbour reached its narrowest rendered size moves immediately instead of sitting in a dead zone (#118, thanks @sndrgrdn).
-- `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (#112, thanks @sndrgrdn).
-- Quitting the focused app refocuses the workspace's next tile when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
-- Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while the overview finishes closing (#121, thanks @sndrgrdn).
-- A config value of one unquoted character, such as `default-layout = x`, is reported as an error instead of crashing dinky (#122, thanks @sndrgrdn).
-- Resizing or dragging a scrolling column when outer gaps leave the strip no width no longer stores `NaN` column widths or produces `NaN` frames (#123, thanks @sndrgrdn).
+- **Layouts:** `move` on a lone window does nothing instead of turning an accordion workspace into tiles (#110); explicit `layout` orientations survive container merges, and returning from an auto-oriented accordion to tiles restores the previous orientation (#111, #117); `flatten-workspace-tree` and layout switches preserve window order in 2×2 dwindle layouts, stacked scrolling columns, and overflowed fixed grids, and edited fixed layouts are no longer mistaken for a smaller grid (#113, #115).
+- **Scrolling and resizing:** In scrolling workspaces, the focused column stays in view when a column to its left closes or when `layout` splits it, and resizing or dragging a column when outer gaps leave no room for the strip is ignored instead of breaking column sizes and positions (#114, #123). Dragging a tile edge or using `resize` back after a neighbour hits its narrowest size responds immediately instead of sitting in a dead zone (#118).
+- **Focus and Mission Control:** Quitting the focused app refocuses the workspace's next tile when macOS brings Finder's desktop forward with no Finder window open (#119, reported by @g0ben). Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switches while the overview closes (#121).
+- **Config and CLI:** Invalid TOML values such as unquoted single-character strings (for example `default-layout = x`) report a config error instead of crashing, and `--format` accepts combining characters right after a variable such as `%{workspace}️⃣` (#112, #122).
+
+Thanks to Sander Tuin (@sndrgrdn) for the glide-timing improvement and the layout, scrolling, resize, Mission Control, format, and config fixes in this release.
 
 ## 0.32
 
