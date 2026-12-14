@@ -15,6 +15,7 @@ struct SpaceSwitcherTests {
         var ok = true
         let batches: Bool
         var dock: pid_t? = 42
+        var overview = false
         lazy var switcher = SpaceSwitcher(currentSpace: { [unowned self] in current[$0] ?? 0 },
                                          spaceIDs: { [unowned self] in spaces[$0] ?? [] },
                                          swipe: { [unowned self] from, to, uuid in
@@ -25,7 +26,8 @@ struct SpaceSwitcherTests {
                                              return ok
                                          }, clock: { [unowned self] in now },
                                          pollAutomatically: false, batchMovement: batches,
-                                         dockProcess: { [unowned self] in dock })
+                                         dockProcess: { [unowned self] in dock },
+                                         overviewActive: { [unowned self] in overview })
         init(batches: Bool = false) {
             self.batches = batches
             switcher.onSettled = { [unowned self] in settlements.append($0) }
@@ -398,5 +400,122 @@ struct SpaceSwitcherTests {
         #expect(!w.switcher.switching)
         #expect(!arrived)
         #expect(w.settlements == ["A"])
+    }
+
+    @Test(arguments: [false, true]) func requestDuringMissionControlDefersPostUntilExit(batches: Bool) {
+        let w = World(batches: batches)
+        w.overview = true
+        var oldArrived = false
+        var latestArrived = false
+        #expect(w.switcher.request(15, on: "A", landed: { oldArrived = true }))
+        #expect(w.posts.isEmpty)
+        #expect(w.switcher.switching)
+        #expect(w.switcher.target(on: "A") == 15)
+
+        w.now = 200_000_000
+        #expect(w.switcher.request(17, on: "A", landed: { latestArrived = true }))
+        w.switcher.poll()
+        #expect(w.posts.isEmpty)
+
+        w.overview = false
+        w.now = 500_000_000
+        w.switcher.poll()
+        #expect(w.posts == [batches ? "A:1->6" : "A:1->2"])
+        if batches {
+            w.observe(17)
+        } else {
+            for id: UInt64 in [13, 99, 15, 16, 17] { w.observe(id) }
+        }
+        #expect(!oldArrived)
+        #expect(latestArrived)
+        #expect(!w.switcher.switching)
+        #expect(w.settlements == ["A"])
+    }
+
+    @Test func requestDuringMissionControlGivesUpWithoutStallingAfterTimeout() {
+        let w = World(batches: true)
+        w.overview = true
+        var arrived = false
+        #expect(w.switcher.request(15, on: "A", landed: { arrived = true }))
+        w.now = 2_000_000_001
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(w.switcher.destination(on: "A") == nil)
+        #expect(w.posts.isEmpty)
+        #expect(!arrived)
+        #expect(w.settlements == ["A"])
+
+        w.overview = false
+        w.now = 3_000_000_000
+        w.switcher.poll()
+        #expect(w.posts.isEmpty)
+
+        #expect(w.switcher.request(17, on: "A", landed: { arrived = true }))
+        #expect(w.posts == ["A:1->6"])
+        w.observe(17)
+        #expect(arrived)
+        #expect(!w.switcher.switching)
+    }
+
+    @Test func externalSpaceChangeDuringMissionControlCancelsDeferredRequest() {
+        let w = World(batches: true)
+        w.overview = true
+        var arrived = false
+        #expect(w.switcher.request(15, on: "A", landed: { arrived = true }))
+        w.observe(13)
+        #expect(!w.switcher.switching)
+        #expect(!arrived)
+        #expect(w.posts.isEmpty)
+        #expect(w.settlements == ["A"])
+
+        w.overview = false
+        w.switcher.poll()
+        #expect(w.posts.isEmpty)
+    }
+
+    @Test func nativeArrivalAtRequestedSpaceDuringMissionControlCompletesOnExit() {
+        let w = World(batches: true)
+        w.overview = true
+        var arrived = false
+        #expect(w.switcher.request(15, on: "A", landed: { arrived = true }))
+        w.observe(15)
+        #expect(w.switcher.switching)
+        #expect(!arrived)
+        #expect(w.posts.isEmpty)
+
+        w.overview = false
+        w.switcher.poll()
+        #expect(!w.switcher.switching)
+        #expect(arrived)
+        #expect(w.posts.isEmpty)
+        #expect(w.settlements == ["A"])
+    }
+
+    @Test func multiStepSwitchPausesNextStepIfMissionControlOpensBetweenLandings() {
+        let w = World(batches: false)
+        var arrived = false
+        #expect(w.switcher.request(15, on: "A", landed: { arrived = true }))
+        #expect(w.posts == ["A:1->2"])
+
+        w.overview = true
+        w.now = 1_500_000_000
+        w.observe(13)
+        #expect(w.posts == ["A:1->2"])
+        #expect(w.switcher.switching)
+        #expect(!arrived)
+
+        w.now = 2_500_000_000
+        w.switcher.poll()
+        #expect(w.switcher.switching)
+        #expect(w.posts == ["A:1->2"])
+
+        w.overview = false
+        w.switcher.poll()
+        #expect(w.posts == ["A:1->2", "A:2->3"])
+        w.observe(99)
+        #expect(w.posts == ["A:1->2", "A:2->3", "A:3->4"])
+        w.observe(15)
+        #expect(arrived)
+        #expect(!w.switcher.switching)
     }
 }

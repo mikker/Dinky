@@ -24,6 +24,7 @@
 - A fixed layout that a tree command has edited is no longer taken for its grid when the edited tree happens to look like a smaller grid. A new window splits the focused tile, and closing a window leaves no empty cell (thanks @sndrgrdn).
 - Switching a container to an auto-oriented accordion and back to tiles restores its original tile orientation, unless an orientation was explicitly set with `layout` (#117, thanks @sndrgrdn).
 - Dragging or resizing a tile edge back after a neighbour reached its narrowest rendered width moves immediately instead of sitting in a dead zone (#118, thanks @sndrgrdn).
+- Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while WindowManager finishes tearing down the overview (thanks @sndrgrdn).
 
 ## 0.32
 
