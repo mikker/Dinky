@@ -115,6 +115,15 @@ struct SwapAndMoveTests {
         #expect(shape(ws.root) == "ah[1]")
     }
 
+    @Test func `Move across the axis of a lone window does nothing`() {
+        var accordion = workspace(1, algorithm: .dwindle(.accordion))
+        #expect(accordion.move(.up) == false)
+        #expect(shape(accordion.root) == "ah[1]")
+        var tiles = workspace(1)
+        #expect(tiles.move(.down) == false)
+        #expect(shape(tiles.root) == "h[1]")
+    }
+
     @Test func `Move across root wraps it`() {
         var ws = workspace(2)
         ws.focus(1)

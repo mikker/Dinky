@@ -6,6 +6,10 @@
 
 - Windows start gliding to their tiles up to a display frame sooner after a command (thanks @sndrgrdn).
 
+### Fixes
+
+- `move` on the only window of a workspace does nothing, instead of reporting a move and turning an accordion workspace into tiles for the next window (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration
