@@ -35,6 +35,7 @@ extension Workspace {
     /// Give every window of column `index` the width `share`, kept between the narrowest a column goes and the
     /// whole screen.
     mutating func setWidth(ofColumn index: Int, _ share: Double) {
+        guard !share.isNaN else { return }
         let share = min(max(share, Self.minimumColumnWidth), 1)
         for id in root.children[index].windows { columnWidths[id] = share }
     }
@@ -170,7 +171,7 @@ extension Workspace {
 
     /// Grow (positive) or shrink the focused window's column by `delta` points. False when nothing visibly changed.
     mutating func resizeColumn(by delta: CGFloat) -> Bool {
-        guard let focused, let column = root.path(of: focused)?.first else { return false }
+        guard let focused, let column = root.path(of: focused)?.first, stripArea.width > 0 else { return false }
         let old = width(ofColumn: column)
         let (before, offset) = (tiledLayout(), scrollOffset)
         setWidth(ofColumn: column, old + Double(delta / stripArea.width))
