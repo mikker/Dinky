@@ -432,6 +432,27 @@ never match their positive selectors; an unreadable title is treated as empty,
 as in placement rules. App-only selectors work even
 when AX is unavailable.
 
+## `[menu-bar]`
+
+Controls how workspaces appear in the menu bar item.
+
+<div class="wide-table" markdown="1">
+
+| Key | Default | |
+|---|---|---|
+| `workspaces` | `'current'` | `'current'` shows the focused workspace as text. `'non-empty'` shows every workspace with open windows plus the focused one as badges. `'all'` shows every configured workspace. |
+| `labels` | `{}` | Optional short labels keyed by workspace number (`[menu-bar.labels]`, e.g. `10 = 'T'`). |
+
+</div>
+
+```toml
+[menu-bar]
+workspaces = 'non-empty'
+
+[menu-bar.labels]
+10 = 'T'
+```
+
 ## `[focus-follows-mouse]`
 
 <div class="wide-table" markdown="1">
@@ -766,6 +787,11 @@ exclude-apps = []               # bundle IDs whose windows get no border
 # app-id = 'com.example.editor'
 # window-identifier = '^DocumentSettingsWindow$' # AXIdentifier, not a numeric window ID
 # enabled = false
+
+[menu-bar]
+workspaces = 'current'          # current | non-empty | all
+# [menu-bar.labels]
+# 10 = 'T'                      # optional short menu bar labels by workspace number
 
 [focus-follows-mouse]
 enabled = false

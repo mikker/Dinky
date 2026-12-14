@@ -138,6 +138,12 @@ struct SchemaTests {
         width = 1
         active-width = 3
 
+        [menu-bar]
+        workspaces = 'non-empty'
+
+        [menu-bar.labels]
+        1 = 'W'
+
         [focus-follows-mouse]
         enabled = true
         delay-ms = 50

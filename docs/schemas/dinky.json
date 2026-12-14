@@ -216,6 +216,25 @@
         }
       }
     },
+    "menu-bar": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the menu bar item displays workspaces.",
+      "properties": {
+        "workspaces": {
+          "type": "string",
+          "enum": ["current", "non-empty", "all"],
+          "default": "current",
+          "description": "current shows the focused workspace number as text; non-empty shows every occupied workspace plus the focused one as badges; all shows every configured workspace."
+        },
+        "labels": {
+          "type": "object",
+          "description": "Optional short menu bar labels keyed by workspace number (1-based), e.g. 10 = 'T'.",
+          "propertyNames": { "pattern": "^[1-9][0-9]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "focus-follows-mouse": {
       "type": "object",
       "additionalProperties": false,

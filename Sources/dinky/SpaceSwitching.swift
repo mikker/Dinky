@@ -107,8 +107,13 @@ final class SpaceSwitcher {
 
     /// Starts and retargets logical requests; intermediate native steps do not announce new targets.
     var onTarget: ((String, UInt64) -> Void)?
+    private var targetObservers: [(String, UInt64) -> Void] = []
     /// Logical completion, including give-up and abandonment.
     var onSettled: ((String) -> Void)?
+
+    func observeTarget(_ handler: @escaping (String, UInt64) -> Void) {
+        targetObservers.append(handler)
+    }
 
     init(currentSpace: @escaping (String) -> UInt64 = { dinky_current_space_id($0 as CFString) },
          spaceIDs: @escaping (String) -> [UInt64] = { uuid in
@@ -155,7 +160,10 @@ final class SpaceSwitcher {
             flights[uuid] = Flight()
         }
         flights[uuid]!.request = Request(target: target, origin: observed, landed: landed, startedAt: clock())
-        if previous != target { onTarget?(uuid, target) }
+        if previous != target {
+            onTarget?(uuid, target)
+            targetObservers.forEach { $0(uuid, target) }
+        }
         if !posting, flights[uuid]?.pending == nil { post(on: uuid) }
         startPolling()
         return true
