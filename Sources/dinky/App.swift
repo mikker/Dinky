@@ -42,6 +42,8 @@ enum VirtualStartup {
 
 final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    private var refreshPending = false
+    private var lastMenuBarSnapshot: MenuBarSnapshot?
     /// Other tiling window managers seen running at the last check.
     private var otherTilers: [String] = []
     private let tilerCheckQueue = DispatchQueue(label: "dinky.other-tilers", qos: .utility)
@@ -85,9 +87,16 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Before the coordinator, which the follower observes once it exists.
         installActivationFollower()
         AppState.shared.startCoordinator()
-        AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
-        AppState.shared.onVirtualWorkspaceChange = { [weak self] in self?.refresh() }
-        // Nothing publishes the enabled state, the config error or other tilers starting and quitting. Listing
+        AppState.shared.displays.observeAfterUpdates { [weak self] _ in self?.scheduleRefresh() }
+        AppState.shared.onVirtualWorkspaceChange = { [weak self] in self?.scheduleRefresh() }
+        AppState.shared.onConfigLoad = { [weak self] in self?.scheduleRefresh() }
+        AppState.shared.coordinator?.model.observe { [weak self] event in
+            if event.kind == .frontApp || (AppState.shared.config.menuBar.workspaces != .current &&
+                event.change != .none && (event.kind != .windowMove || event.change == .removed)) {
+                self?.scheduleRefresh()
+            }
+        }
+        // Nothing publishes the enabled state or other tilers starting and quitting. Listing
         // every process costs more than the rest of a refresh together, so tilers are looked for less often.
         let refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
         refreshTimer.tolerance = 0.2
@@ -136,6 +145,17 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // A reconcile publishes once per window. Coalesce bursts so we read the settled virtual
+    // workspace and window state once on the next turn of the main queue.
+    private func scheduleRefresh() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshPending = false
+            self?.refresh()
+        }
+    }
+
     private func refresh() {
         let state = AppState.shared
         let workspace = state.displays.focusedDisplay().flatMap(state.currentWorkspace(on:))
@@ -149,10 +169,49 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let trouble = state.configError != nil || !state.config.warnings.isEmpty || !otherTilers.isEmpty || !hotkeysActive
             || state.accessPaused
         guard let button = statusItem.button else { return }
-        let title = (workspace.map { "\($0)" } ?? "?") + (trouble ? "!" : "")
+        let menuBar = state.config.menuBar
         let disabled = !state.enabled
+        let snapshot: MenuBarSnapshot
+        if menuBar.workspaces == .current {
+            snapshot = MenuBarSnapshot(
+                mode: .current,
+                focusedLabel: workspace.map(menuBar.label(for:)),
+                items: [],
+                trouble: trouble,
+                disabled: disabled
+            )
+        } else {
+            let visible = Set(state.virtualWorkspaces.visibleKeys.map(Int.init))
+            let occupied = state.coordinator.map {
+                menuBarOccupancy(windows: $0.model.windows.values, virtual: state.virtualWorkspaces)
+            } ?? []
+            let items = menuBarItems(
+                mode: menuBar.workspaces,
+                count: state.config.workspaces,
+                focused: workspace,
+                visible: visible,
+                occupied: occupied,
+                menuBar: menuBar
+            )
+            snapshot = MenuBarSnapshot(
+                mode: menuBar.workspaces,
+                focusedLabel: workspace.map(menuBar.label(for:)),
+                items: items,
+                trouble: trouble,
+                disabled: disabled
+            )
+        }
         // Only on change: every set redraws the status item, which kept dinky and WindowServer busy while idle.
-        if button.title != title { button.title = title }
+        guard snapshot != lastMenuBarSnapshot else { return }
+        lastMenuBarSnapshot = snapshot
+        if snapshot.mode == .current || snapshot.items.isEmpty {
+            let title = (snapshot.focusedLabel ?? "?") + (snapshot.trouble ? "!" : "")
+            if button.image != nil { button.image = nil }
+            if button.title != title { button.title = title }
+        } else {
+            if !button.title.isEmpty { button.title = "" }
+            button.image = renderMenuBarBadges(items: snapshot.items, trouble: snapshot.trouble)
+        }
         if button.appearsDisabled != disabled { button.appearsDisabled = disabled }
     }
 

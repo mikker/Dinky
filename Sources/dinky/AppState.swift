@@ -44,6 +44,7 @@ final class AppState {
     private(set) var coordinator: Coordinator?
     private let hooks = Hooks()
     let hoverFocus = HoverFocus()
+    var onConfigLoad: (() -> Void)?
     private var watcher: ConfigWatcher?
 
     init() {
@@ -150,6 +151,7 @@ final class AppState {
         }
         // The new hotkeys and a reload while disabled stay disabled.
         propagateEnabled()
+        onConfigLoad?()
     }
 
     /// Hands `enabled` to the parts that keep their own copy. The activation follower and hover focus read it

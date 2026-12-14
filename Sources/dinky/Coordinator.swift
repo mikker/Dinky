@@ -282,7 +282,9 @@ final class Coordinator {
     /// A decoration-only reload leaves the windows alone.
     func update(config: Config) {
         let updatesWindows = config.requiresWindowUpdate(comparedTo: self.config)
+        let updatesBorders = config.borders != self.config.borders
         self.config = config
+        guard updatesWindows || updatesBorders else { return }
         if !config.borders.rules.isEmpty {
             for window in model.windows.values where window.isDocument { windowFacts.refresh(window) }
         }
