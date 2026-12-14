@@ -62,6 +62,10 @@ let package = Package(
             dependencies: ["DinkyConfig"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "DinkyConfigPropertyTests",
+            dependencies: ["DinkyConfig", .product(name: "PropertyBased", package: "swift-property-based")]
+        ),
         // Reading and writing the CLI socket. Foundation only. Unit tested.
         .target(
             name: "DinkySocket",
@@ -71,6 +75,10 @@ let package = Package(
             name: "DinkySocketTests",
             dependencies: ["DinkySocket"],
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "DinkySocketPropertyTests",
+            dependencies: ["DinkySocket", .product(name: "PropertyBased", package: "swift-property-based")]
         ),
         // The app and CLI.
         .executableTarget(
