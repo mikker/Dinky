@@ -284,8 +284,9 @@ enum Dispatcher {
     /// Moves a new window to the current Space of `display`, without telling the coordinator, which is holding it
     /// out of the trees. Nil once moved, else the error.
     static func adopt(_ wid: WindowID, onto display: Display) -> Reply? {
+        let source = dinky_window_space_id(wid)
         let from = AppState.shared.displays.display(ofWindow: wid)
-        if let error = move(wid, to: display.currentSpaceID, arriving: "display \(display.id)") { return error }
+        if let error = move(wid, from: source, to: display.currentSpaceID, arriving: "display \(display.id)") { return error }
         if let from { keepOffset(of: wid, from: from, to: display) }
         return nil
     }
@@ -303,7 +304,7 @@ enum Dispatcher {
         }
         let refocusFrom: UInt64? = !follow && wid == AppState.shared.coordinator?.effectiveFocusedWindow ? source : nil
         let from = AppState.shared.displays.display(ofWindow: wid)
-        if let error = move(wid, to: space, arriving: destination) { return error }
+        if let error = move(wid, from: source, to: space, arriving: destination) { return error }
         if let from { keepOffset(of: wid, from: from, to: to) }
         AppState.shared.coordinator?.windowMoved(wid, refocusFrom: refocusFrom)
         return nil
@@ -322,12 +323,33 @@ enum Dispatcher {
 
     /// Moves a window to a Space and waits for it to arrive: the bridged move is asynchronous, and callers
     /// act on the window's new place. Nil on success, else the error to answer.
-    private static func move(_ wid: WindowID, to space: UInt64, arriving destination: String) -> Reply? {
+    private static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String) -> Reply? {
         var ids = [wid]
-        guard dinky_move_windows_to_space(&ids, 1, space) else { return .error("move failed") }
+        guard dinky_move_windows_to_space(&ids, 1, space) else {
+            return .error(moveFailureMessage(window: wid, destination: destination, dispatched: false,
+                                             sourceSpace: source, currentSpace: source))
+        }
         guard waitUntil(0.5, interval: 2_000, { dinky_window_space_id(wid) == space }) else {
-            return .error("window \(wid) did not arrive on \(destination)")
+            let current = dinky_window_space_id(wid)
+            return .error(moveFailureMessage(window: wid, destination: destination, dispatched: true,
+                                             sourceSpace: source, currentSpace: current))
         }
         return nil
     }
+}
+
+/// Actionable error for a window move that could not be dispatched or did not arrive on its destination Space.
+/// Never claims WindowManager rejected the move without evidence; points to `dinky doctor` to check system logs.
+func moveFailureMessage(window wid: WindowID, destination: String, dispatched: Bool,
+                        sourceSpace: UInt64, currentSpace: UInt64) -> String {
+    if !dispatched {
+        return "move failed: bridged window move API is unavailable; see `dinky doctor`"
+    }
+    if currentSpace == 0 {
+        return "window \(wid) did not arrive on \(destination) (window is no longer on any Space)"
+    }
+    if sourceSpace != 0, currentSpace == sourceSpace {
+        return "window \(wid) stayed on Space \(sourceSpace) instead of moving to \(destination); run `dinky doctor` to check for WindowManager rejections"
+    }
+    return "window \(wid) did not arrive on \(destination) (now on Space \(currentSpace)); run `dinky doctor` to check for WindowManager rejections"
 }

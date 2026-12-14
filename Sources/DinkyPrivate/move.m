@@ -1,4 +1,5 @@
 #import "move.h"
+#import "query.h"
 #import "skylight.h"
 #import <objc/runtime.h>
 
@@ -10,10 +11,16 @@ static SLSPerformAsynchronousBridgedWindowManagementOperationFn dinky_dispatcher
     static SLSPerformAsynchronousBridgedWindowManagementOperationFn fn = NULL;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        dinky_connection();  // make sure SkyLight is loaded and initialised
         fn = (SLSPerformAsynchronousBridgedWindowManagementOperationFn)dinky_skylight_symbol(
             "__ZL54SLSPerformAsynchronousBridgedWindowManagementOperationP47SLSAsynchronousBridgedWindowManagementOperation");
     });
     return fn;
+}
+
+bool dinky_can_move_windows(void)
+{
+    return dinky_dispatcher() != NULL && objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation") != nil;
 }
 
 // Declared so ARC knows init returns +1.

@@ -49,6 +49,14 @@ func runDoctor(_ args: [String]) -> Int32 {
         warn("automatic desktop creation and removal require macOS 27 or later; manage desktops in Mission Control (Control–↑)")
     }
 
+    let recentRejections = recentBridgedRejections()
+    let bridged = bridgedOperationStatus(
+        moveAPIAvailable: dinky_can_move_windows(),
+        rejectedOperations: recentRejections ?? [],
+        logCheckFailed: recentRejections == nil
+    )
+    bridged.error ? fail(bridged.message) : ok(bridged.message)
+
     // Where the workspaces go with the displays connected now.
     let connected = dinky_displays()
     let displays = connected.map { d in
@@ -104,4 +112,79 @@ func spaceSwitchingStatus(autoSwoosh: Bool, followsActivation: Bool) -> (warning
 /// A boolean Dock setting, nil when unset.
 func dockSetting(_ key: String) -> Bool? {
     CFPreferencesCopyAppValue(key as CFString, "com.apple.dock" as CFString) as? Bool
+}
+
+/// Evaluates SkyLight bridged move availability and any recent WindowManager rejections observed for dinky.
+/// Never claims OS rejection without observed log evidence.
+func bridgedOperationStatus(moveAPIAvailable: Bool, rejectedOperations: [String], logCheckFailed: Bool) -> (error: Bool, message: String) {
+    if !moveAPIAvailable {
+        return (true, "bridged window move API is unavailable in SkyLight on this macOS build; moving windows between Spaces will not work")
+    }
+    if !rejectedOperations.isEmpty {
+        let list = rejectedOperations.joined(separator: ", ")
+        let plural = rejectedOperations.count == 1 ? "operation" : "operations"
+        return (true, "WindowManager recently rejected dinky's bridged \(plural) (\(list)); moving windows between Spaces (or automatic desktop management) is blocked by macOS with SIP enabled")
+    }
+    if logCheckFailed {
+        return (false, "bridged window move API is available (could not inspect recent WindowManager logs)")
+    }
+    return (false, "bridged window move API is available (no recent WindowManager rejections)")
+}
+
+/// Extracts unique bridged operation names that WindowManager logged as rejected for `processName`.
+/// Matches lines such as:
+/// `[com.apple.windowmanagement:xpcconnection] Rejecting bridged window management operation SLSBridgedMoveWindowsToManagedSpaceOperation from (1234) dinky`
+func bridgedRejections(in logOutput: String, processName: String = "dinky") -> [String] {
+    let marker = "Rejecting bridged window management operation "
+    var seen = Set<String>()
+    var operations: [String] = []
+    for line in logOutput.split(whereSeparator: \.isNewline) {
+        guard let markerRange = line.range(of: marker, options: .caseInsensitive) else { continue }
+        let rest = line[markerRange.upperBound...]
+        guard let fromRange = rest.range(of: " from ") else { continue }
+        let operation = rest[..<fromRange.lowerBound].trimmingCharacters(in: .whitespaces)
+        guard !operation.isEmpty else { continue }
+        var caller = rest[fromRange.upperBound...].trimmingCharacters(in: .whitespaces)
+        if caller.hasPrefix("("), let close = caller.firstIndex(of: ")") {
+            caller = caller[caller.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        }
+        let callerName = caller.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        guard callerName == processName else { continue }
+        if seen.insert(operation).inserted {
+            operations.append(operation)
+        }
+    }
+    return operations
+}
+
+/// Reads recent WindowManager unified logs for bridged operation rejections of dinky.
+/// Returns nil if `/usr/bin/log` fails or times out so `dinky doctor` never hangs or guesses.
+private func recentBridgedRejections(window: String = "10m", timeout: TimeInterval = 5) -> [String]? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+    process.arguments = [
+        "show", "--last", window, "--style", "compact",
+        "--predicate", "process == \"WindowManager\" AND eventMessage CONTAINS[c] \"Rejecting bridged window management operation\"",
+    ]
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    do {
+        try process.run()
+    } catch {
+        return nil
+    }
+    let done = DispatchSemaphore(value: 0)
+    var data = Data()
+    DispatchQueue.global(qos: .utility).async {
+        data = output.fileHandleForReading.readDataToEndOfFile()
+        done.signal()
+    }
+    if done.wait(timeout: .now() + timeout) == .timedOut {
+        process.terminate()
+        return nil
+    }
+    process.waitUntilExit()
+    guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
+    return bridgedRejections(in: text)
 }
