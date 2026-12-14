@@ -15,6 +15,7 @@ import DinkyPrivate
 private let ms: UInt64 = 1_000_000
 private let arrivalWindow = 300 * ms
 private let goneWindow = 300 * ms
+private let overviewExitWindow = 300 * ms
 private let windowGrace = 250 * ms
 private let pendingFollowWindow = 1_750 * ms
 private let appSwitcherWindow = 350 * ms
@@ -244,6 +245,7 @@ private func spaceChanged() {
 
 func installActivationFollower() {
     noteCurrentSpace()
+    MissionControl.shared.observe { active in if active { clearPendingFollow() } }
     AppState.shared.hotkeys.onAppSwitcherCommit = { noteAppSwitcherCommit() }
     AppState.shared.hotkeys.onLeftMouseUp = { point in noteLeftMouseUp(at: point) }
     AppState.shared.displays.observe { _ in noteCurrentSpace() }
@@ -266,6 +268,9 @@ func installActivationFollower() {
         let isDirectSwitch = consumeDirectSwitchCommit(at: uptime(), bundleID: app.bundleIdentifier)
         guard follow.follows(bundleID: app.bundleIdentifier) else { return log("activate \(name): not followed, excluded by config") }
         guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
+        guard !MissionControl.shared.isTransitioning(settleWindow: isDirectSwitch ? 0 : overviewExitWindow) else {
+            return log("activate \(name): not followed, Mission Control is active")
+        }
         guard !isArrivalActivation() else { return log("activate \(name): not followed, macOS activated it on arrival") }
         activated(app.processIdentifier, name: name, previous: previous, isDirectSwitch: isDirectSwitch)
     }
@@ -320,9 +325,12 @@ private func activated(_ pid: pid_t, name: String, previous: pid_t, isDirectSwit
         return
     }
     let activation = activations
+    let overviewGeneration = MissionControl.shared.generation
     DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
         if activation != activations {
             log("activate \(name): not followed, another app was activated")
+        } else if MissionControl.shared.active || MissionControl.shared.generation != overviewGeneration {
+            log("activate \(name): not followed, Mission Control is active")
         } else if lastSpaceChangeAt >= activatedAt {
             log("activate \(name): not followed, the Space changed meanwhile")
         } else if hasWindow(of: pid, onSpace: here) {
@@ -433,6 +441,7 @@ private func refreshNonNormalWindows(of pid: pid_t, in model: WindowModel) -> Bo
 
 private func follow(_ pid: pid_t, name: String, pending: (originSpace: UInt64, activation: Int)? = nil) {
     let displays = AppState.shared.displays
+    guard !MissionControl.shared.active else { return log("activate \(name): not followed, Mission Control is active") }
     guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
 
     let windowModel = AppState.shared.coordinator?.model

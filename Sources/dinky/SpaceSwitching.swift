@@ -68,8 +68,9 @@ final class SpaceSwitcher {
 
     private struct Request {
         let target: UInt64
+        var origin: UInt64
         let landed: (() -> Void)?
-        let startedAt: UInt64
+        var startedAt: UInt64
     }
 
     private struct Pending {
@@ -90,6 +91,7 @@ final class SpaceSwitcher {
     private let spaceIDs: (String) -> [UInt64]
     private let swipe: (Int32, Int32, String) -> Bool
     private let clock: () -> UInt64
+    private let overviewActive: () -> Bool
     private let pollAutomatically: Bool
     private let batchMovement: Bool
     private var flights: [String: Flight] = [:]
@@ -118,12 +120,14 @@ final class SpaceSwitcher {
          },
          clock: @escaping () -> UInt64 = uptime, pollAutomatically: Bool = true,
          batchMovement: Bool = dinky_can_batch_space_swipes(),
-         dockProcess: @escaping () -> pid_t? = { DockPIDCache.shared.current() }) {
+         dockProcess: @escaping () -> pid_t? = { DockPIDCache.shared.current() },
+         overviewActive: @escaping () -> Bool = { MissionControl.shared.isTransitioning(settleWindow: 100_000_000) }) {
         self.currentSpace = currentSpace
         self.dockProcess = dockProcess
         self.spaceIDs = spaceIDs
         self.swipe = swipe
         self.clock = clock
+        self.overviewActive = overviewActive
         self.pollAutomatically = pollAutomatically
         self.batchMovement = batchMovement
     }
@@ -145,11 +149,12 @@ final class SpaceSwitcher {
 
     func request(_ target: UInt64, on uuid: String, landed: (() -> Void)? = nil) -> Bool {
         let previous = flights[uuid]?.request?.target
+        let observed = currentSpace(uuid)
         if flights[uuid] == nil {
-            guard currentSpace(uuid) != target else { return false }
+            guard observed != target else { return false }
             flights[uuid] = Flight()
         }
-        flights[uuid]!.request = Request(target: target, landed: landed, startedAt: clock())
+        flights[uuid]!.request = Request(target: target, origin: observed, landed: landed, startedAt: clock())
         if previous != target { onTarget?(uuid, target) }
         if !posting, flights[uuid]?.pending == nil { post(on: uuid) }
         startPolling()
@@ -157,7 +162,7 @@ final class SpaceSwitcher {
     }
 
     private func post(on uuid: String) {
-        guard var flight = flights[uuid], flight.pending == nil, let request = flight.request else { return }
+        guard !overviewActive(), var flight = flights[uuid], flight.pending == nil, let request = flight.request else { return }
         let spaces = spaceIDs(uuid)
         let current = currentSpace(uuid)
         guard let from = spaces.firstIndex(of: current), let target = spaces.firstIndex(of: request.target) else {
@@ -190,8 +195,17 @@ final class SpaceSwitcher {
             guard var flight = flights[uuid] else { continue }
             let now = clock()
             guard var pending = flight.pending else {
-                if flight.request == nil {
+                guard let request = flight.request else {
                     flights.removeValue(forKey: uuid)
+                    continue
+                }
+                if overviewActive() {
+                    let observed = currentSpace(uuid)
+                    if observed != request.origin && observed != request.target {
+                        finish(uuid, "switch: cancelled queued Space \(request.target) after Space changed on display \(uuid)")
+                    } else if now >= request.startedAt && now - request.startedAt > requestTimeout {
+                        finish(uuid, "switch: gave up on Space \(request.target) while Mission Control was active on display \(uuid)", to: stderr)
+                    }
                 } else {
                     post(on: uuid)
                 }
@@ -210,6 +224,8 @@ final class SpaceSwitcher {
                 if flight.request == nil {
                     flights.removeValue(forKey: uuid) // late landing after logical give-up
                 } else {
+                    flight.request?.origin = observed
+                    flight.request?.startedAt = now
                     flights[uuid] = flight
                     post(on: uuid)
                 }

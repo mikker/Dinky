@@ -166,4 +166,57 @@ struct ActivationFollowerTests {
         #expect(expired)
         #expect(pending.entry == nil)
     }
+
+    @Test func missionControlTracksOverviewStateSettleWindowAndGeneration() {
+        var now: UInt64 = 1_000
+        let screen = CGSize(width: 1728, height: 1117)
+        let mc = MissionControl(clock: { now }, screenSizes: { [screen] })
+        var observed: [Bool] = []
+        mc.observe { observed.append($0) }
+
+        let overview = Window(
+            identity: Window.Identity(id: 99, pid: 619, firstSeen: Date()),
+            appName: "WindowManager",
+            bundleID: "com.apple.WindowManager",
+            frame: CGRect(origin: .zero, size: screen),
+            level: 19,
+            spaceID: 1,
+            isOrderedIn: true,
+            isDocument: false,
+            isVisible: true,
+            isMinimized: false,
+            cornerRadius: 0
+        )
+        let idleModel = WindowModel(windows: [])
+        let activeModel = WindowModel(windows: [overview])
+
+        #expect(!mc.isTransitioning(settleWindow: 300))
+        let initialGeneration = mc.generation
+
+        now = 2_000
+        #expect(mc.update(from: activeModel))
+        #expect(!mc.update(from: activeModel))
+        #expect(mc.active)
+        #expect(mc.generation == initialGeneration + 1)
+        #expect(mc.isTransitioning(settleWindow: 0))
+        #expect(mc.isTransitioning(settleWindow: 300))
+
+        now = 3_000
+        #expect(mc.update(from: idleModel))
+        #expect(!mc.active)
+        #expect(mc.generation == initialGeneration + 2)
+        #expect(observed == [true, false])
+
+        now = 3_020
+        #expect(!mc.isTransitioning(settleWindow: 0))
+        #expect(mc.isTransitioning(settleWindow: 100))
+        #expect(mc.isTransitioning(settleWindow: 300))
+
+        now = 3_100
+        #expect(!mc.isTransitioning(settleWindow: 100))
+        #expect(mc.isTransitioning(settleWindow: 300))
+
+        now = 3_300
+        #expect(!mc.isTransitioning(settleWindow: 300))
+    }
 }
