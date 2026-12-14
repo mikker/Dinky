@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33
 
 **Upgrading:** Valid configs are unchanged, but invalid TOML anywhere in `dinky.toml` (unquoted words, numbers or dates where a string belongs, or invalid values in previously ignored keys) now reports a config error instead of crashing or being ignored. Quote string values (such as `default-layout = 'tiles'`) or remove obsolete settings.
 
