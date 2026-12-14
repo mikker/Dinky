@@ -159,20 +159,31 @@ struct FocusDepartureTests {
 
 struct KeyboardWindowResolutionTests {
     @Test func finderDesktopScrollAreaCountsAsNoKeyWindow() {
-        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.finder") == 0)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.finder") { kAXScrollAreaRole } == 0)
         #expect(resolveKeyboardWindowID(.noWindow, bundleID: "com.apple.finder") == 0)
         #expect(resolveKeyboardWindowID(.noWindow, bundleID: "com.apple.TextEdit") == 0)
     }
 
-    @Test func realWindowsAndUnreadableReadsArePreserved() {
+    @Test func realWindowsAndUnreadableReadsArePreservedWithoutExtraRoleLookups() {
         #expect(resolveKeyboardWindowID(.window(267), bundleID: "com.apple.finder") == 267)
         #expect(resolveKeyboardWindowID(.window(42), bundleID: "com.apple.TextEdit") == 42)
-        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXWindowRole), bundleID: "com.apple.finder") == nil)
-        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: nil), bundleID: "com.apple.finder") == nil)
-        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.TextEdit") == nil)
-        #expect(resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: nil) == nil)
-        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.finder") == nil)
-        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.TextEdit") == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.finder") { kAXWindowRole } == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.finder") { nil } == nil)
+
+        var skippedLookups = 0
+        let countLookup: () -> String? = {
+            skippedLookups += 1
+            return kAXScrollAreaRole
+        }
+        // Non-.illegalArgument AX failures on Finder and any failure on other apps stay unknown without probing AXRole.
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.cannotComplete), bundleID: "com.apple.finder", readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.invalidUIElement), bundleID: "com.apple.finder", readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.failure), bundleID: "com.apple.finder", readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.TextEdit", readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: nil, readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.finder", readRole: countLookup) == nil)
+        #expect(resolveKeyboardWindowID(.unavailable, bundleID: "com.apple.TextEdit", readRole: countLookup) == nil)
+        #expect(skippedLookups == 0)
     }
 
     @Test func focusRepairRepairsFinderDesktopButNotRealFinderWindowsOrNewClicks() {
@@ -180,7 +191,7 @@ struct KeyboardWindowResolutionTests {
         let repair = FocusRepair(leaving: RefocusWindow(id: 9, pid: 42, space: 10, display: "main"), removed: true, input: input)
 
         // Quitting TextEdit leaves Finder's desktop active: no key window -> repair allowed.
-        let desktopID = resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.finder")
+        let desktopID = resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.finder") { kAXScrollAreaRole }
         #expect(desktopID == 0)
         #expect(repair.allows(keyboard: RefocusWindow(id: desktopID!, pid: 0, space: 0, display: nil), input: input))
 
@@ -195,7 +206,7 @@ struct KeyboardWindowResolutionTests {
         #expect(!repair.allows(keyboard: RefocusWindow(id: desktopID!, pid: 0, space: 0, display: nil), input: RefocusInput(counts: clicked)))
 
         // Unreadable AX read on another app -> repair denied (nil).
-        let unreadable = resolveKeyboardWindowID(.elementWithoutWindow(role: kAXScrollAreaRole), bundleID: "com.apple.Safari")
+        let unreadable = resolveKeyboardWindowID(.windowIDFailed(.illegalArgument), bundleID: "com.apple.Safari") { kAXScrollAreaRole }
         #expect(unreadable == nil)
         #expect(!repair.allows(keyboard: nil, input: input))
     }

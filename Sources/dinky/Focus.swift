@@ -41,19 +41,20 @@ private func axWindowID(_ element: AXUIElement) -> UInt32 {
 enum FocusedWindowRead: Equatable {
     case noWindow
     case window(UInt32)
-    case elementWithoutWindow(role: String?)
+    case windowIDFailed(AXError)
     case unavailable
 }
 
-func resolveKeyboardWindowID(_ read: FocusedWindowRead, bundleID: String?) -> UInt32? {
+func resolveKeyboardWindowID(_ read: FocusedWindowRead, bundleID: String?, readRole: () -> String? = { nil }) -> UInt32? {
     switch read {
     case .noWindow: 0
     case .window(let id): id
-    // Finder exposes the desktop as an AXScrollArea in AXFocusedWindow when no Finder window is key.
-    // _AXUIElementGetWindow rejects it because the desktop is not a window; treat that as no key window,
-    // while keeping other failed AX reads nil so focus repair never steals from an unreadable app.
-    case .elementWithoutWindow(let role) where bundleID == "com.apple.finder" && role == kAXScrollAreaRole: 0
-    case .elementWithoutWindow, .unavailable: nil
+    // Finder exposes the desktop as an AXScrollArea in AXFocusedWindow when no Finder window is key,
+    // which _AXUIElementGetWindow rejects with .illegalArgument. Only probe AXRole for that case so
+    // unrelated or failing AX reads neither pay another timeout nor get mistaken for no key window.
+    case .windowIDFailed(.illegalArgument) where bundleID == "com.apple.finder":
+        readRole() == kAXScrollAreaRole ? 0 : nil
+    case .windowIDFailed, .unavailable: nil
     }
 }
 
@@ -78,22 +79,18 @@ func keyboardWindowID() -> UInt32? {
     AXUIElementSetMessagingTimeout(element, 0.25)
     var value: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &value)
-    let read: FocusedWindowRead
-    if error == .noValue {
-        read = .noWindow
-    } else if error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
-        let focused = value as! AXUIElement
-        var id: UInt32 = 0
-        if _AXUIElementGetWindow(focused, &id) == .success {
-            read = .window(id)
-        } else {
-            AXUIElementSetMessagingTimeout(focused, 0.25)
-            read = .elementWithoutWindow(role: axString(focused, kAXRoleAttribute))
-        }
-    } else {
-        read = .unavailable
+    if error == .noValue { return resolveKeyboardWindowID(.noWindow, bundleID: app.bundleIdentifier) }
+    guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+        return resolveKeyboardWindowID(.unavailable, bundleID: app.bundleIdentifier)
     }
-    return resolveKeyboardWindowID(read, bundleID: app.bundleIdentifier)
+    let focused = value as! AXUIElement
+    var id: UInt32 = 0
+    let windowError = _AXUIElementGetWindow(focused, &id)
+    let read: FocusedWindowRead = windowError == .success ? .window(id) : .windowIDFailed(windowError)
+    return resolveKeyboardWindowID(read, bundleID: app.bundleIdentifier) {
+        AXUIElementSetMessagingTimeout(focused, 0.25)
+        return axString(focused, kAXRoleAttribute)
+    }
 }
 
 /// Focuses a window on a Space that is on screen: AX raise, then activate its app. Never switches Spaces:
