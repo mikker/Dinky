@@ -1,5 +1,5 @@
 {
-  "originHash" : "cec9fab1e9ac4e5acb54b8ee7f67a205fcdff147b17500aba3055fc1d909025d",
+  "originHash" : "57ff13d24ab286ae42ebc6f9ba1baf1d14716207c2aed00bfcdff63e0aaae0e7",
   "pins" : [
     {
       "identity" : "sparkle",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "ac2def288cbff5cfc7df3ffef6abdf45b72bcb0a",
         "version" : "2.9.6"
+      }
+    },
+    {
+      "identity" : "swift-property-based",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/x-sheep/swift-property-based",
+      "state" : {
+        "revision" : "fbc0b8b83afc91e159ed62ba2024da8029ab7c97",
+        "version" : "2.1.0"
       }
     },
     {
