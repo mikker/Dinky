@@ -27,22 +27,22 @@ Track evidence, confirmed vs unknown behavior, and isolated verification for mac
   - `karinushka/paneru#511` (https://github.com/karinushka/paneru/issues/511): live SIP-enabled WindowManager logs confirm rejections of `SLSBridgedMoveWindowsToManagedSpaceOperation` (22x), `SLSBridgedSpaceCreateOperation` (1x, returning `nil`), plus `SLSBridgedShowSpacesOperation`, `SLSBridgedHideSpacesOperation`, and `SLSBridgedManagedDisplaySetCurrentSpaceOperation`. Notes WindowManager strings referencing private Apple entitlements (`com.apple.private.windowmanager.stubs`, `com.apple.private.windowmanager.desktopwindowowner`, unconfirmed).
 - **macOS 27.3 build `26C5056a` (retested 2026-12-01, SIP enabled)**:
   - `asmvik/yabai#2853` (`dseehof`, https://github.com/asmvik/yabai/issues/2853#issuecomment-7304488988): `SLSBridgedMoveWindowsToManagedSpaceOperation` still rejected with identical WindowManager log; window remains on original Space.
-- **Later macOS 27.3 developer beta (reported 2026-12-04, build unspecified, SIP enabled)**:
-  - `karinushka/paneru#511` (`mmueller41`, https://github.com/karinushka/paneru/issues/511#issuecomment-7425661558): native Desktop bridged commands still fail.
+- **Later macOS 27.3 developer beta (reported 2026-12-04, build/SIP/operation-specific details unspecified)**:
+  - `karinushka/paneru#511` (`mmueller41`, https://github.com/karinushka/paneru/issues/511#issuecomment-7425661558): reports only that "the commands still don't work in the latest beta" (no build number, SIP state, or move-specific confirmation; treated as unspecified, not confirmed).
 - **Upstream status (2026-12-14)**:
   - `asmvik/yabai` `master` through `b96339d` (2026-12-03) has no SIP-enabled fix (`#2853`, `#2832` open). `asmvik/yabai#2826` (`retX0` standalone loader) still requires `csrutil enable --without debug` + root + `debugserver` (not SIP-enabled).
   - No public SIP-enabled per-window move or Space create/destroy workaround found in yabai, paneru, or bobrwm.
 
 ## Confirmed vs Unknown Matrix (SIP Enabled)
-- **Move (`Sources/DinkyPrivate/move.m`, `SLSBridgedMoveWindowsToManagedSpaceOperation`)**: **Confirmed rejected** on `26C5047e`, `26C5056a`, and 2026-12-04 beta. Not yet live-verified with `dinky` itself on 27.3.
+- **Move (`Sources/DinkyPrivate/move.m`, `SLSBridgedMoveWindowsToManagedSpaceOperation`)**: **Confirmed rejected** on `26C5047e` and `26C5056a`; later 2026-12-04 beta status is **unspecified** (no build/SIP/move-specific evidence). Not yet live-verified with `dinky` itself on 27.3.
 - **Create (`Sources/DinkyPrivate/spaces.m`, `SLSBridgedSpaceCreateOperation`)**: **Confirmed rejected** on `26C5047e` (`paneru#511`, returns `nil`; consistent with `yabai#2832` sync dispatcher analysis). **Unknown** on `26C5056a`/later builds and **untested** in `dinky` (`dinky_create_space` returns `0` on `nil`, while `dinky_can_manage_spaces()` still returns `true` for `@available(macOS 27.0, *)`).
 - **Destroy (`Sources/DinkyPrivate/spaces.m`, `SLSBridgedSpaceDestroyOperation` via `-performWithWMBridgeDelegate`)**: **Unknown / untested directly** on any 27.3 build; strongly expected to fail because `-performWithWMBridgeDelegate` routes through the same rejected WindowManager bridge. Note `dinky_destroy_space()` currently returns `true` unconditionally without verifying removal.
 - **Switch (`Sources/DinkyPrivate/switch.m`)**: Does not call `SLSBridged*` operations (source-verified); needs a sanity check on 27.3.
 
 ## Current Blocker (2026-12-14, read-only check)
 - Host is macOS `27.2.1` (`26B131`), SIP enabled.
-- Local Tart VMs (`tart list`): `dinky`, `dinky-86-87-tahoe`, `dinky-88-27.2.1`, `tuna-keeb-shots`, `tuna-tahoe-base`; cached OCI bases are `macos-golden-gate-base` (27.2), `macos-tahoe-base`, `macos-sequoia-base`.
-- `cirruslabs/macos-image-templates` latest release is `27.2` (2026-10-31); no `27.3` Tart base image exists yet.
+- Local Tart inventory (`tart list`) has no macOS 27.3 VM or 27.3 cached base image (only 27.2 / 27.2.1 and earlier templates).
+- `cirruslabs/macos-image-templates` latest published release is `27.2` (2026-10-31); no `27.3` Tart base image was found in checked sources (`tart list`, `cirruslabs/macos-image-templates` releases).
 - No local 27.3 VM is available for live verification.
 
 ## Design
@@ -52,7 +52,7 @@ Track evidence, confirmed vs unknown behavior, and isolated verification for mac
 2. Build `build/dinky.app` locally and install into the disposable 27.3 VM (following `scripts/vm-install.sh` against the dedicated VM name), granting Accessibility only inside the VM.
 3. Record exact guest `sw_vers`, `csrutil status`, and dinky commit SHA.
 4. Exercise each operation in isolation with disposable windows/Spaces inside the VM:
-   - **Move**: run `dinky move-node-to-workspace <N>` on a test window; verify `Dispatcher.swift` reports arrival failure, window stays on source Space, and `dinky doctor` within 10m reports `SLSBridgedMoveWindowsToManagedSpaceOperation`.
+   - **Move**: run `dinky move-window-to-workspace <N>` on a test window; verify `Dispatcher.swift` reports arrival failure, window stays on source Space, and `dinky doctor` within 10m reports `SLSBridgedMoveWindowsToManagedSpaceOperation`.
    - **Create**: trigger `dinky_create_space` (startup/reload with fewer Spaces than configured workspaces); verify whether it returns `0`, whether WindowManager logs `SLSBridgedSpaceCreateOperation` rejection, and whether `dinky doctor` surfaces it.
    - **Destroy**: trigger `dinky_destroy_space` on a disposable Space; verify whether the Space remains and whether WindowManager logs `SLSBridgedSpaceDestroyOperation` rejection despite `dinky_destroy_space()` returning `true`.
    - **Switch**: run `dinky workspace <N>` across existing Mission Control Spaces to confirm `switch.m` still works on 27.3.
@@ -69,4 +69,3 @@ Track evidence, confirmed vs unknown behavior, and isolated verification for mac
 - Confirmed-vs-unknown matrix updated with live `dinky` results for: (1) `SLSBridgedMoveWindowsToManagedSpaceOperation`, (2) `SLSBridgedSpaceCreateOperation`, (3) `SLSBridgedSpaceDestroyOperation`, (4) `switch.m` Space switching, and (5) `dinky doctor` rejection detection.
 - Explicit follow-up decision recorded (and implementation tickets filed if needed) for graceful 27.3+ degradation of Space create/destroy (`dinky_can_manage_spaces`, `dinky_destroy_space`, `Doctor.swift` capacity checks) and per-window move messaging, while keeping SIP enabled and rejecting whole-app fallback.
 - GitHub issue #96 updated with live 27.3 findings in a separate authorized step.
-
