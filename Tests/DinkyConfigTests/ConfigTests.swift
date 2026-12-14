@@ -616,11 +616,34 @@ struct ConfigTests {
         #expect(!both.match.matches(appId: "co.ensili.scrivener", appName: nil, title: "", kind: .normal), "app-id stays exact")
     }
 
+    @Test func `Window rule unless-on-focused-workspace defaults false and parses booleans`() throws {
+        let config = try Config.parse("""
+        [[rules]]
+        app-id = 'com.jetbrains.WebStorm'
+        run = 'move-window-to-workspace 3 --follow'
+
+        [[rules]]
+        app-id = 'com.jetbrains.WebStorm'
+        unless-on-focused-workspace = true
+        run = 'move-window-to-workspace 3 --follow'
+
+        [[rules]]
+        app-id = 'com.jetbrains.WebStorm'
+        unless-on-focused-workspace = false
+        run = 'layout floating'
+        """)
+        #expect(!config.rules[0].unlessOnFocusedWorkspace)
+        #expect(config.rules[1].unlessOnFocusedWorkspace)
+        #expect(!config.rules[2].unlessOnFocusedWorkspace)
+    }
+
     @Test func `Bad window rules fail`() {
         assertError("[[rules]]\napp-id = 'x'\n", path: "rules[0].run", line: 1, contains: "every rule needs 'run'")
         assertError("[[rules]]\ntitle = '('\nrun = 'x'\n", path: "rules[0].title", line: 2, contains: "not a valid regex")
         assertError("[[rules]]\napp-id-regex = '['\nrun = 'x'\n", path: "rules[0].app-id-regex", line: 2, contains: "not a valid regex")
         assertError("[[rules]]\nkind = 'popup'\nrun = 'x'\n", path: "rules[0].kind", line: 2, contains: "'normal', 'dialog', 'sheet', 'panel'")
+        assertError("[[rules]]\nunless-on-focused-workspace = 'yes'\nrun = 'x'\n", path: "rules[0].unless-on-focused-workspace", line: 2, contains: "expected true or false")
+        assertError("[[borders.rules]]\napp-id = 'x'\nunless-on-focused-workspace = true\nenabled = false\n", path: "borders.rules[0].unless-on-focused-workspace", line: 3, contains: "unknown key")
         assertError("[[rules]]\nif.app-id = 'x'\nrun = 'y'\n", path: "rules[0].if", line: 2, contains: "unknown key")
     }
 

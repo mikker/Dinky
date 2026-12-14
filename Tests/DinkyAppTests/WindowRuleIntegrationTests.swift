@@ -154,4 +154,180 @@ struct WindowRuleIntegrationTests {
         #expect(owner.settlements.isEmpty)
         #expect(owner.windowFacts.facts(for: window) == nil)
     }
+
+    // MARK: unless-on-focused-workspace
+
+    private func makeDisplay(uuid: String, isMain: Bool, spaces: [UInt64], current: UInt64, x: CGFloat = 0) -> Display {
+        let frame = CGRect(x: x, y: 0, width: 1200, height: 800)
+        return Display(uuid: uuid, id: 0, frame: frame, visibleArea: frame,
+                       isMain: isMain, spaces: spaces, userSpaces: spaces, currentSpaceID: current)
+    }
+
+    private func makeWindow(id: UInt32, pid: pid_t = -1, appName: String = "WebStorm",
+                            bundleID: String? = "com.jetbrains.WebStorm", spaceID: UInt64,
+                            isOrderedIn: Bool = true, isDocument: Bool = true,
+                            isVisible: Bool = true, isMinimized: Bool = false, level: Int = 0) -> Window {
+        Window(identity: .init(id: id, pid: pid, firstSeen: .distantPast),
+               appName: appName, bundleID: bundleID, level: level, spaceID: spaceID,
+               isOrderedIn: isOrderedIn, isDocument: isDocument, isVisible: isVisible, isMinimized: isMinimized)
+    }
+
+    private func workspaceCoordinator(toml: String, displays list: [Display], windows: [Window]) throws -> Coordinator {
+        let config = try Config.parse(toml)
+        let displays = DisplayModel(readSnapshot: { list })
+        displays.reconcile()
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("dinky-103-\(UUID())")
+        return Coordinator(displays: displays, config: config, applier: FrameApplier(supportURL: support),
+                           model: WindowModel(windows: windows))
+    }
+
+    @Test func defaultRuleStillRunsWhenAppIsOnFocusedWorkspace() throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let existing = makeWindow(id: 900_101, spaceID: 60)
+        let settings = makeWindow(id: 900_102, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            run = 'move-window-to-workspace 3 --follow'
+            """, displays: [main], windows: [existing, settings])
+        owner.placements[existing.id] = Placement(floating: false, space: 60)
+
+        var queued: [Command] = []
+        let result = owner.classify(settings, kind: .normal, resizable: true, title: "Settings",
+                                    identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(result.runsRules)
+        #expect(queued == [try Command.parse("move-window-to-workspace 3 --follow")])
+    }
+
+    @Test(arguments: [false, true])
+    func unlessOnFocusedWorkspaceSkipsEntireRuleWhenSiblingIsOnFocusedWorkspace(siblingFloating: Bool) throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let existing = makeWindow(id: 900_103, spaceID: 60)
+        let settings = makeWindow(id: 900_104, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = ['layout tiling', 'move-window-to-workspace 3 --follow']
+
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            title = '^Settings$'
+            run = 'layout floating'
+            """, displays: [main], windows: [existing, settings])
+        owner.placements[existing.id] = Placement(floating: siblingFloating, space: siblingFloating ? nil : 60)
+
+        var queued: [Command] = []
+        let result = owner.classify(settings, kind: .normal, resizable: true, title: "Settings",
+                                    identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(result.floating)
+        #expect(!result.runsRules)
+        #expect(queued.isEmpty)
+    }
+
+    @Test func unlessOnFocusedWorkspaceRunsWhenNoEligibleSiblingOnFocusedWorkspace() throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [30, 60], current: 60)
+        let onOtherSpace = makeWindow(id: 900_105, spaceID: 30)
+        let otherApp = makeWindow(id: 900_106, appName: "Safari", bundleID: "com.apple.Safari", spaceID: 60)
+        let minimized = makeWindow(id: 900_107, spaceID: 60, isVisible: false, isMinimized: true)
+        let hidden = makeWindow(id: 900_108, spaceID: 60, isOrderedIn: false)
+        let nonDocument = makeWindow(id: 900_109, spaceID: 60, isDocument: false)
+        let unclassified = makeWindow(id: 900_110, spaceID: 60)
+        let adopting = makeWindow(id: 900_111, spaceID: 60)
+        let newcomer = makeWindow(id: 900_112, spaceID: 60)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = 'move-window-to-workspace 3 --follow'
+            """, displays: [main],
+            windows: [onOtherSpace, otherApp, minimized, hidden, nonDocument, unclassified, adopting, newcomer])
+        owner.placements[onOtherSpace.id] = Placement(floating: false, space: 30)
+        owner.placements[otherApp.id] = Placement(floating: false, space: 60)
+        owner.placements[minimized.id] = Placement(floating: false, space: nil)
+        owner.placements[hidden.id] = Placement(floating: false, space: nil)
+        owner.placements[nonDocument.id] = Placement(floating: true, space: nil)
+        owner.placements[adopting.id] = Placement(floating: false, space: nil)
+        owner.adopting.insert(adopting.id)
+
+        var queued: [Command] = []
+        let result = owner.classify(newcomer, kind: .normal, resizable: true, title: "Project",
+                                    identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(result.runsRules)
+        #expect(queued == [try Command.parse("move-window-to-workspace 3 --follow")])
+    }
+
+    @Test func unlessOnFocusedWorkspaceChecksFocusedDisplayNotUnfocusedDisplay() throws {
+        let left = makeDisplay(uuid: "left", isMain: true, spaces: [10, 20], current: 10, x: 0)
+        let right = makeDisplay(uuid: "right", isMain: false, spaces: [30, 40], current: 30, x: 1200)
+        let onRight = makeWindow(id: 900_113, spaceID: 30)
+        let newcomer = makeWindow(id: 900_114, spaceID: 10)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-id = 'com.jetbrains.WebStorm'
+            unless-on-focused-workspace = true
+            run = 'move-window-to-workspace 3 --follow'
+            """, displays: [left, right], windows: [onRight, newcomer])
+        owner.placements[onRight.id] = Placement(floating: false, space: 30)
+        owner.displays.focusOverride = "left"
+
+        var queued: [Command] = []
+        _ = owner.classify(newcomer, kind: .normal, resizable: true, title: "Project",
+                           identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(queued == [try Command.parse("move-window-to-workspace 3 --follow")])
+
+        // When the focused display at first showing is the right one (even if the window opened on the left),
+        // the sibling on the right display's current Space suppresses the rule.
+        owner.adoptTargets[newcomer.id] = "right"
+        queued.removeAll()
+        let skipped = owner.classify(newcomer, kind: .normal, resizable: true, title: "Settings",
+                                     identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(!skipped.runsRules)
+        #expect(queued.isEmpty)
+    }
+
+    @Test func unlessOnFocusedWorkspaceMatchesUnbundledAppByPID() throws {
+        let main = makeDisplay(uuid: "main", isMain: true, spaces: [10], current: 10)
+        let samePID = makeWindow(id: 900_115, pid: 4242, appName: "tool", bundleID: nil, spaceID: 10)
+        let otherPID = makeWindow(id: 900_116, pid: 4243, appName: "tool", bundleID: nil, spaceID: 10)
+        let newcomer = makeWindow(id: 900_117, pid: 4242, appName: "tool", bundleID: nil, spaceID: 10)
+        let owner = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-name = '^tool$'
+            unless-on-focused-workspace = true
+            run = 'move-window-to-workspace 2'
+            """, displays: [main], windows: [otherPID, newcomer])
+        owner.placements[otherPID.id] = Placement(floating: false, space: 10)
+
+        var queued: [Command] = []
+        _ = owner.classify(newcomer, kind: .normal, resizable: true, title: "One",
+                           identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(queued == [try Command.parse("move-window-to-workspace 2")])
+
+        let ownerWithSibling = try workspaceCoordinator(toml: """
+            [[rules]]
+            app-name = '^tool$'
+            unless-on-focused-workspace = true
+            run = 'move-window-to-workspace 2'
+            """, displays: [main], windows: [samePID, newcomer])
+        ownerWithSibling.placements[samePID.id] = Placement(floating: false, space: 10)
+        queued.removeAll()
+        _ = ownerWithSibling.classify(newcomer, kind: .normal, resizable: true, title: "Two",
+                                      identifier: nil, lacksFullscreen: false) { command, _ in
+            queued.append(command)
+        }
+        #expect(queued.isEmpty)
+    }
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Configuration
+
+- `[[rules]]` now supports `unless-on-focused-workspace = true` to skip a rule when the app already has another visible window on the focused workspace, keeping windows like Settings with a window moved to another workspace (#103, requested by @exsesx).
+
 ### Diagnostics
 
 - `dinky doctor` now checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` bridged operation rejections for `dinky`; failed window moves report where the window remained and point to `dinky doctor` (#96).

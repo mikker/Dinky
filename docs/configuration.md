@@ -580,6 +580,7 @@ it goes instead.
 | `window-identifier` | Case-insensitive regex against the window's `AXIdentifier`. |
 | `exclude-window-identifier` | Skip the rule when `AXIdentifier` matches this case-insensitive regex. |
 | `kind` | `'normal'`, `'dialog'`, `'sheet'` or `'panel'`. |
+| `unless-on-focused-workspace` | Default `false`. Set `true` to skip the rule when the app already has another visible window on the focused workspace. |
 | `run` | Required. A command or a list. |
 
 </div>
@@ -589,6 +590,22 @@ it goes instead.
 app-id = 'com.apple.Music'
 run = ['layout floating', 'move-window-to-workspace 5']
 ```
+
+Set `unless-on-focused-workspace = true` on a workspace assignment rule when you
+sometimes move a window to another workspace and want windows opened from it
+(such as Settings) to stay there instead of jumping back:
+
+```toml
+[[rules]]
+app-id = 'com.jetbrains.WebStorm'
+unless-on-focused-workspace = true
+run = 'move-window-to-workspace 3 --follow'
+```
+
+Launching the app from another workspace still routes it to workspace 3; once
+one of its windows is on the focused workspace, new windows of that app skip the
+rule and stay put. Other rules without `unless-on-focused-workspace = true`
+still apply.
 
 ### Distinguishing auxiliary windows
 
