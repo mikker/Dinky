@@ -142,6 +142,90 @@ struct ScrollingGeometryTests {
         #expect(lefts(ws) == [0, 500])
     }
 
+    @Test func `A tab replacing a wide window leaves the focused column in view`() {
+        var ws = strip(4)
+        ws.minimumSizes[1] = CGSize(width: 700, height: 0)
+        ws.focus(2)
+        #expect(lefts(ws) == [-700, 0, 500, 1000])
+        ws.replace(1, with: 9)
+        #expect(lefts(ws) == [-500, 0, 500, 1000])
+        #expect(ws.isInView(2))
+    }
+
+    @Test(arguments: [CGSize?.none, CGSize(width: 600, height: 0)])
+    func `A tab replacing the focused window keeps its column's width and place`(minimum: CGSize?) {
+        var ws = strip(3)
+        #expect(ws.resize(by: 300) == true)
+        if let minimum { ws.minimumSizes[3] = minimum }
+        #expect(lefts(ws) == [-775, -275, 225])
+        ws.replace(3, with: 9)
+        #expect(ws.windows == [1, 2, 9])
+        #expect(lefts(ws) == [-775, -275, 225])
+        #expect(ws.tiledLayout().frames[9]!.width == 800)
+        #expect(ws.isInView(9))
+    }
+
+    @Test func `A focused column growing to its minimum width stays in view`() {
+        var ws = strip(3)
+        ws.minimumSizes[3] = CGSize(width: 700, height: 0)
+        #expect(lefts(ws) == [-675, -175, 325])
+        #expect(ws.isInView(3))
+    }
+
+    @Test func `A narrower display keeps the focused column in view`() {
+        var ws = strip(5)
+        ws.focus(2)
+        #expect(lefts(ws) == [-500, 0, 500, 1000, 1500])
+        ws.bounds = rect(-peek, 0, 600 + 2 * peek, 600)
+        #expect(lefts(ws) == [-300, 0, 300, 600, 900])
+        #expect(ws.isInView(2))
+    }
+
+    @Test func `Narrower gaps keep the focused column in view`() {
+        var ws = strip(4, gaps: Gaps(all: 40))
+        ws.gaps = .zero
+        #expect(lefts(ws) == [-975, -475, 25, 525])
+        #expect(ws.isInView(4))
+    }
+
+    @Test func `Wider accordion peeks keep the focused column in view`() {
+        var ws = strip(3)
+        ws.join(.left)
+        ws.setLayout(.accordion, .horizontal)
+        ws.minimumSizes[2] = CGSize(width: 480, height: 0)
+        #expect(shape(ws.root) == "h[1 ah[2 3]]")
+        ws.accordionPadding = 200
+        #expect(ws.tiledLayout().frames[3] == rect(545, 0, 480, 600))
+        #expect(ws.isInView(3))
+    }
+
+    @Test func `A display appearing beside this one keeps the focused column in view`() {
+        var ws = strip(3)
+        ws.walls = [.right]
+        #expect(ws.isInView(3))
+        #expect(ws.layout().frames[3] == ws.tiledLayout().frames[3], "in view, so not parked at the wall")
+    }
+
+    @Test func `Unchanged geometry properties do not scroll the strip`() {
+        var ws = strip(4)
+        ws.focus(1)
+        ws.scrollOffset = 975
+        #expect(!ws.isInView(1))
+
+        let current = ws
+        ws.bounds = current.bounds
+        #expect(ws.scrollOffset == 975, "bounds")
+        ws.gaps = current.gaps
+        #expect(ws.scrollOffset == 975, "gaps")
+        ws.accordionPadding = current.accordionPadding
+        #expect(ws.scrollOffset == 975, "accordionPadding")
+        ws.minimumSizes = current.minimumSizes
+        ws.minimumSizes[1] = nil
+        #expect(ws.scrollOffset == 975, "minimumSizes")
+        ws.walls = current.walls
+        #expect(ws.scrollOffset == 975, "walls")
+    }
+
     @Test func `The strip stays the root with one column left`() {
         var ws = strip(2)
         ws.join(.left)

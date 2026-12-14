@@ -88,6 +88,10 @@ extension Workspace {
             : min(max(current, column.start + column.width - area.width), column.start)
     }
 
+    mutating func revealFocused() {
+        if let focused { reveal(focused) }
+    }
+
     /// The strip laid out at the current scroll offset, windows anywhere along it, on screen or not. The focused
     /// column comes first in the stacking, then the others by distance from it.
     func stripLayout() -> Layout {
