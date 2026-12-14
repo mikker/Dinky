@@ -44,6 +44,13 @@ let package = Package(
             dependencies: ["DinkyCommands", "DinkyConfig", .product(name: "TOMLDecoder", package: "TOMLDecoder")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "DinkyCommandsPropertyTests",
+            dependencies: [
+                "DinkyCommands", "DinkyConfig", "DinkyLayout",
+                .product(name: "PropertyBased", package: "swift-property-based"),
+            ]
+        ),
         // Config types and TOML loading. No AppKit; Carbon.HIToolbox for the key codes only. Unit tested.
         .target(
             name: "DinkyConfig",
