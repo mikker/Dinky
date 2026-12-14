@@ -13,9 +13,18 @@ enum SocketError: Error, CustomStringConvertible {
     }
 }
 
+private func pollReadable(_ fd: Int32, _ milliseconds: Int32) -> Int32 {
+    var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    return poll(&event, 1, milliseconds)
+}
+
 // EOF, not newline or an idle timeout, completes a message. Decode only after collecting all
 // bytes: a read can split a UTF-8 character, and a command can contain any number of newlines.
-func readAll(_ fd: Int32) throws -> String {
+func readAll(
+    _ fd: Int32,
+    now: () -> Double = { ProcessInfo.processInfo.systemUptime },
+    waitReadable: (Int32, Int32) -> Int32 = pollReadable
+) throws -> String {
     let limit = 1 << 20
     var data = [UInt8]()
     var buffer = [UInt8](repeating: 0, count: 4096)
@@ -25,7 +34,7 @@ func readAll(_ fd: Int32) throws -> String {
         throw SocketError.system(errno)
     }
     let idle = Double(timeout.tv_sec) + Double(timeout.tv_usec) / 1_000_000
-    var deadline = ProcessInfo.processInfo.systemUptime + idle
+    var deadline = now() + idle
     while true {
         // Darwin's timed blocking receives can miss a racing half-close, then time out with EOF
         // already readable. Wait for readiness instead; never mistake an idle timeout for EOF.
@@ -35,10 +44,9 @@ func readAll(_ fd: Int32) throws -> String {
             if errno == EINTR { continue }
             guard errno == EAGAIN || errno == EWOULDBLOCK else { throw SocketError.system(errno) }
             let milliseconds = idle > 0
-                ? Int32(min(Double(Int32.max), max(0, ceil((deadline - ProcessInfo.processInfo.systemUptime) * 1000))))
+                ? Int32(min(Double(Int32.max), max(0, ceil((deadline - now()) * 1000))))
                 : -1 // The CLI's unconfigured socket waits indefinitely for a slow command's reply.
-            var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&event, 1, milliseconds)
+            let ready = waitReadable(fd, milliseconds)
             if ready < 0, errno == EINTR { continue }
             guard ready >= 0 else { throw SocketError.system(errno) }
             guard ready > 0 else { throw SocketError.timedOut }
@@ -46,7 +54,7 @@ func readAll(_ fd: Int32) throws -> String {
         }
         data += buffer[..<n]
         guard data.count <= limit else { throw SocketError.tooLarge }
-        deadline = ProcessInfo.processInfo.systemUptime + idle
+        deadline = now() + idle
     }
     guard let string = String(bytes: data, encoding: .utf8) else { throw SocketError.invalidUTF8 }
     return string
