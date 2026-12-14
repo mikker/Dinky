@@ -70,8 +70,10 @@ public struct WorkspacePlan {
     /// changes Space; windows only ever go to an empty Space, so two sets never mix. Then empty Spaces no
     /// workspace is on are removed; one is kept on a display with no workspace, which macOS requires anyway.
     /// A leftover Space with windows is left alone.
-    /// Without `manageSpaces`, uses available Spaces only: missing capacity stays unbound (or on its old
-    /// Space), and extra Spaces stay untouched. Window moves between existing Spaces still run.
+    /// Without `manageSpaces`, uses available Spaces only: existing bindings on their display stay put, a
+    /// waiting workspace falls back to an earlier free Space when no later one exists, missing capacity stays
+    /// unbound (or on its old Space), and extra Spaces stay untouched. Window moves between existing Spaces
+    /// still run.
     /// `preserving` exempts surviving-display bindings from numeric order after a topology change.
     /// They reserve their Spaces but do not constrain where arriving workspaces may be placed.
     public func step(_ displays: [PlanDisplay], binding: [Int: UInt64], occupied: Set<UInt64>, preserving: Set<UInt64> = [], manageSpaces: Bool = true) -> PlanStep {
@@ -83,24 +85,43 @@ public struct WorkspacePlan {
         }
         let homes = homes(displays)
 
-        for display in displays {
-            var last = -1  // position of the previous workspace's Space on this display
-            for n in numbers.filter({ homes[$0] == display.uuid }) {
-                if let space = binding[n], let at = display.spaces.firstIndex(of: space), preserving.contains(space) || at > last {
-                    if !preserving.contains(space) { last = at }
-                    continue
+        var allowEarlier = false
+        while true {
+            let previous = binding
+            var createDisplay: String?
+            for display in displays {
+                var last = -1
+                for n in numbers where homes[n] == display.uuid {
+                    if let space = binding[n], let at = display.spaces.firstIndex(of: space),
+                       !manageSpaces || preserving.contains(space) || at > last {
+                        if !preserving.contains(space) { last = max(last, at) }
+                        continue
+                    }
+                    let bound = Set(binding.values)
+                    let old = binding[n].flatMap { occupied.contains($0) ? $0 : nil }
+                    let isFree: (UInt64) -> Bool = { !bound.contains($0) && (old == nil || !occupied.contains($0)) }
+                    let at = display.spaces[(last + 1)...].firstIndex(where: isFree)
+                        ?? (allowEarlier ? display.spaces.firstIndex(where: isFree) : nil)
+                    guard let at else {
+                        if manageSpaces {
+                            createDisplay = createDisplay ?? display.uuid
+                            break
+                        }
+                        continue
+                    }
+                    binding[n] = display.spaces[at]
+                    last = max(last, at)
+                    if let old { return PlanStep(binding: binding, action: .move(from: old, to: display.spaces[at])) }
                 }
-                let bound = Set(binding.values)
-                let old = binding[n].flatMap { occupied.contains($0) ? $0 : nil }
-                guard let at = display.spaces.indices.first(where: { i in
-                    i > last && !bound.contains(display.spaces[i]) && (old == nil || !occupied.contains(display.spaces[i]))
-                }) else {
-                    if manageSpaces { return PlanStep(binding: binding, action: .create(display: display.uuid)) }
-                    continue
-                }
-                binding[n] = display.spaces[at]
-                last = at
-                if let old { return PlanStep(binding: binding, action: .move(from: old, to: display.spaces[at])) }
+            }
+            if binding != previous {
+                allowEarlier = false
+            } else if let createDisplay {
+                return PlanStep(binding: binding, action: .create(display: createDisplay))
+            } else if !manageSpaces && !allowEarlier {
+                allowEarlier = true
+            } else {
+                break
             }
         }
 

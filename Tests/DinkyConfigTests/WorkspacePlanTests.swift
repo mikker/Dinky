@@ -97,6 +97,124 @@ struct WorkspacePlanTests {
         #expect(world.spaces("R") == [4, 5])
     }
 
+    @Test func `Manual management binds a waiting workspace to an earlier free desktop when no later one exists`() {
+        var world = World(displays: [Self.display("D", "Dell", main: true, count: 1, [3, 1, 2])],
+                          windows: [3: 2], binding: [1: 1, 2: 2])
+        let plan = WorkspacePlan(count: 3, assignments: [:])
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 2, 3: 3])
+        #expect(world.actions.isEmpty)
+
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 2, 3: 3])
+        #expect(world.actions.isEmpty)
+
+        world.displays[0].spaces.append(4)
+        world.settle(WorkspacePlan(count: 4, assignments: [:]), manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 2, 3: 3, 4: 4])
+        #expect(world.actions.isEmpty)
+        #expect(world.windows[3] == 2)
+    }
+
+    @Test func `Space management keeps numeric order instead of taking an earlier free desktop`() {
+        let plan = WorkspacePlan(count: 3, assignments: [:])
+
+        var empty = World(displays: [Self.display("D", "Dell", main: true, count: 1, [3, 1, 2])],
+                          binding: [1: 1, 2: 2])
+        empty.settle(plan, manageSpaces: true)
+        #expect(empty.actions == [.create(display: "D"), .remove(space: 3)])
+        #expect(empty.binding == [1: 1, 2: 2, 3: 1000])
+        #expect(empty.numbers(on: "D") == [1, 2, 3])
+
+        empty.actions = []
+        empty.settle(plan, manageSpaces: true)
+        #expect(empty.binding == [1: 1, 2: 2, 3: 1000])
+        #expect(empty.actions.isEmpty)
+
+        var occupied = World(displays: [Self.display("D", "Dell", main: true, count: 1, [3, 1, 2])],
+                             windows: [3: 1], binding: [1: 1, 2: 2])
+        occupied.settle(plan, manageSpaces: true)
+        #expect(occupied.actions == [.create(display: "D")])
+        #expect(occupied.binding == [1: 1, 2: 2, 3: 1000])
+        #expect(occupied.spaces("D") == [3, 1, 2, 1000])
+        #expect(occupied.numbers(on: "D") == [1, 2, 3])
+        #expect(occupied.windows[3] == 1)
+    }
+
+    @Test func `Manual management moves a workspace to an earlier empty desktop without touching occupied ones`() {
+        var world = World(displays: [Self.display("L", "Built-in", main: true, count: 2, [7, 1]),
+                                     Self.display("R", "External", main: false, count: 2, [4])],
+                          windows: [4: 3, 7: 1], binding: [1: 1, 2: 4])
+        let plan = WorkspacePlan(count: 2, assignments: [:])
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 4])
+        #expect(world.actions.isEmpty)
+        #expect(world.windows == [4: 3, 7: 1])
+
+        world.displays[0].spaces = [7, 8, 1]
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 8])
+        #expect(world.actions == [.move(from: 4, to: 8)])
+        #expect(world.windows[7] == 1)
+        #expect(world.windows[8] == 3)
+
+        world.actions = []
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 8])
+        #expect(world.actions.isEmpty)
+    }
+
+    @Test func `Manual management keeps existing bindings on their display stable`() {
+        var world = World(displays: [Self.display("L", "Built-in", main: true, count: 1, [9, 2, 1, 10])],
+                          windows: [1: 1, 2: 1], binding: [1: 1, 2: 2])
+        let plan = WorkspacePlan(count: 2, assignments: [:])
+        world.settle(plan, manageSpaces: false)
+        #expect(world.binding == [1: 1, 2: 2])
+        #expect(world.actions.isEmpty)
+        #expect(world.windows == [1: 1, 2: 1])
+    }
+
+    @Test func `Manual management reuses a desktop freed on another display in the same pass`() {
+        let plan = WorkspacePlan(count: 3, assignments: [2: [.name("Extra")]])
+
+        let ordered = [Self.display("L", "Built-in", main: true, count: 2, [1, 2]),
+                       Self.display("X", "Extra", main: false, count: 2, [3])]
+        let orderedStep = plan.step(ordered, binding: [1: 1, 2: 2], occupied: [], manageSpaces: false)
+        #expect(orderedStep == PlanStep(binding: [1: 1, 2: 3, 3: 2], action: nil))
+        #expect(plan.step(ordered, binding: orderedStep.binding, occupied: [], manageSpaces: false) == orderedStep)
+
+        let earlier = [Self.display("L", "Built-in", main: true, count: 2, [2, 1]),
+                       Self.display("X", "Extra", main: false, count: 2, [3])]
+        let earlierStep = plan.step(earlier, binding: [1: 1, 2: 2], occupied: [], manageSpaces: false)
+        #expect(earlierStep == PlanStep(binding: [1: 1, 2: 3, 3: 2], action: nil))
+        #expect(plan.step(earlier, binding: earlierStep.binding, occupied: [], manageSpaces: false) == earlierStep)
+
+        let preferOrdered = [Self.display("D", "Dell", main: true, count: 2, [3, 1, 2]),
+                             Self.display("X", "Extra", main: false, count: 2, [5])]
+        let preferStep = plan.step(preferOrdered, binding: [1: 1, 2: 2], occupied: [3], manageSpaces: false)
+        #expect(preferStep == PlanStep(binding: [1: 1, 2: 5, 3: 2], action: nil))
+        #expect(plan.step(preferOrdered, binding: preferStep.binding, occupied: [3], manageSpaces: false) == preferStep)
+    }
+
+    @Test func `Space management reuses an in-order freed desktop in the same pass and ignores earlier ones`() {
+        let plan = WorkspacePlan(count: 3, assignments: [2: [.name("Extra")]])
+
+        let ordered = [Self.display("L", "Built-in", main: true, count: 2, [1, 2]),
+                       Self.display("X", "Extra", main: false, count: 2, [3])]
+        let step = plan.step(ordered, binding: [1: 1, 2: 2], occupied: [], manageSpaces: true)
+        #expect(step == PlanStep(binding: [1: 1, 2: 3, 3: 2], action: nil))
+        #expect(plan.step(ordered, binding: step.binding, occupied: [], manageSpaces: true) == step)
+
+        var earlier = World(displays: [Self.display("L", "Built-in", main: true, count: 2, [2, 1]),
+                                       Self.display("X", "Extra", main: false, count: 2, [3])],
+                            binding: [1: 1, 2: 2])
+        earlier.settle(plan, manageSpaces: true)
+        #expect(earlier.actions == [.create(display: "L"), .remove(space: 2)])
+        #expect(earlier.binding == [1: 1, 2: 3, 3: 1000])
+        #expect(earlier.numbers(on: "L") == [1, 3])
+        #expect(earlier.numbers(on: "X") == [2])
+    }
+
     @Test func `Startup binds workspaces to Spaces in order`() {
         var world = World(displays: [Self.display("L", "Built-in", main: true, count: 1, [1, 2, 3])])
         world.windows = [1: 2, 3: 1]
