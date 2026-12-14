@@ -224,13 +224,25 @@ struct ResizeTests {
     }
 
     @Test func `Shrinking a share already below the minimum does not grow it`() {
-        var ws = workspace(2)
+        var ws = workspace(2, bounds: rect(0, 0, 2000, 600))
         ws.root.setRatios([0.05, 0.95])
         ws.focus(1)
         #expect(ws.resize(by: -10) == false)
         assertRatios(ws.root.ratios, [0.05, 0.95])
-        #expect(ws.resize(by: 100) == true, "growing takes from a sibling with room")
+        #expect(ws.resize(by: 200) == true, "growing takes from a sibling with room")
         assertRatios(ws.root.ratios, [0.15, 0.85])
+    }
+
+    @Test func `Sub-minimum stored ratio pinned by usable extent resizes from its visible width`() {
+        var ws = workspace(2)
+        ws.root.setRatios([0.05, 0.95])
+        ws.focus(1)
+        #expect(ws.layout().frames[1] == rect(0, 0, 100, 600))
+        #expect(ws.resize(by: -10) == false)
+        assertRatios(ws.root.ratios, [0.05, 0.95])
+        #expect(ws.resize(by: 100) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 200, 600))
+        assertRatios(ws.root.ratios, [0.2, 0.8])
     }
 
     @Test func `Resize by clamps to effective rendered minima without a reverse dead zone`() {
@@ -254,6 +266,96 @@ struct ResizeTests {
         #expect(ws.layout().frames[1] == rect(0, 0, 700, 600))
         #expect(ws.resize(by: -20) == true)
         #expect(ws.layout().frames[1] == rect(0, 0, 680, 600))
+    }
+
+    @Test func `Resize by moves immediately from rendered widths after a minimum is learned`() {
+        var shrinkFirst = workspace(2, bounds: rect(0, 0, 500, 400))
+        shrinkFirst.minimumSizes[2] = CGSize(width: 350, height: 0)
+        #expect(shrinkFirst.layout().frames[1] == rect(0, 0, 150, 400))
+        #expect(shrinkFirst.layout().frames[2] == rect(150, 0, 350, 400))
+        var growSecond = shrinkFirst
+
+        shrinkFirst.focus(1)
+        #expect(shrinkFirst.resize(by: 20) == false)
+        assertRatios(shrinkFirst.root.ratios, [0.5, 0.5])
+        #expect(shrinkFirst.resize(by: -20) == true)
+        #expect(shrinkFirst.layout().frames[1] == rect(0, 0, 130, 400))
+        #expect(shrinkFirst.layout().frames[2] == rect(130, 0, 370, 400))
+
+        growSecond.focus(2)
+        #expect(growSecond.resize(by: -20) == false)
+        assertRatios(growSecond.root.ratios, [0.5, 0.5])
+        #expect(growSecond.resize(by: 30) == true)
+        #expect(growSecond.layout().frames[1] == rect(0, 0, 120, 400))
+        #expect(growSecond.layout().frames[2] == rect(120, 0, 380, 400))
+    }
+
+    @Test func `Resize by moves immediately after bounds shrink pins a sibling`() {
+        var ws = workspace(2, bounds: rect(0, 0, 1000, 400))
+        ws.focus(1)
+        #expect(ws.resize(by: 500) == true)
+        assertRatios(ws.root.ratios, [0.9, 0.1])
+        ws.bounds = rect(0, 0, 500, 400)
+        #expect(ws.layout().frames[1] == rect(0, 0, 400, 400))
+        #expect(ws.layout().frames[2] == rect(400, 0, 100, 400))
+
+        #expect(ws.resize(by: 20) == false)
+        assertRatios(ws.root.ratios, [0.9, 0.1])
+        #expect(ws.resize(by: -20) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 380, 400))
+        #expect(ws.layout().frames[2] == rect(380, 0, 120, 400))
+    }
+
+    @Test func `Resize by scales sibling shares from rendered proportions when a sibling is pinned`() {
+        var ws = workspace(3, bounds: rect(0, 0, 900, 300))
+        ws.minimumSizes[3] = CGSize(width: 500, height: 0)
+        #expect(ws.layout().frames[1] == rect(0, 0, 200, 300))
+        #expect(ws.layout().frames[2] == rect(200, 0, 200, 300))
+        #expect(ws.layout().frames[3] == rect(400, 0, 500, 300))
+        var shrinkFirst = ws
+
+        ws.focus(3)
+        #expect(ws.resize(by: 50) == true)
+        #expect(ws.layout().frames[1] == rect(0, 0, 175, 300))
+        #expect(ws.layout().frames[2] == rect(175, 0, 175, 300))
+        #expect(ws.layout().frames[3] == rect(350, 0, 550, 300))
+        #expect(abs(ws.root.ratios.reduce(0, +) - 1) < 1e-9)
+
+        shrinkFirst.focus(1)
+        #expect(shrinkFirst.resize(by: -30) == true)
+        #expect(shrinkFirst.layout().frames[1] == rect(0, 0, 170, 300))
+        #expect(shrinkFirst.layout().frames[2] == rect(170, 0, 209, 300))
+        #expect(shrinkFirst.layout().frames[3] == rect(379, 0, 521, 300))
+        #expect(abs(shrinkFirst.root.ratios.reduce(0, +) - 1) < 1e-9)
+    }
+
+    @Test func `Resize by handles full and zero rendered shares without invalid ratios`() {
+        var full = workspace(2, bounds: rect(0, 0, 150, 100))
+        full.root.setRatios([1.0, 0.0])
+        full.focus(1)
+        #expect(full.resize(by: 20) == false)
+        assertRatios(full.root.ratios, [1.0, 0.0])
+        #expect(full.resize(by: -30) == true)
+        assertRatios(full.root.ratios, [0.8, 0.2])
+        #expect(full.layout().frames[1] == rect(0, 0, 120, 100))
+        #expect(full.layout().frames[2] == rect(120, 0, 30, 100))
+
+        var zeroSibling = workspace(3, bounds: rect(0, 0, 200, 100))
+        zeroSibling.root.setRatios([0.5, 0.5, 0.0])
+        zeroSibling.focus(1)
+        #expect(zeroSibling.resize(by: 20) == true)
+        assertRatios(zeroSibling.root.ratios, [0.6, 0.4, 0.0])
+        #expect(zeroSibling.layout().frames[1] == rect(0, 0, 120, 100))
+        #expect(zeroSibling.layout().frames[2] == rect(120, 0, 80, 100))
+
+        var pinnedFull = workspace(2, bounds: rect(0, 0, 180, 100))
+        pinnedFull.minimumSizes[1] = CGSize(width: 180, height: 0)
+        pinnedFull.focus(1)
+        #expect(pinnedFull.resize(by: -20) == false)
+        assertRatios(pinnedFull.root.ratios, [0.5, 0.5])
+        pinnedFull.focus(2)
+        #expect(pinnedFull.resize(by: 20) == false)
+        assertRatios(pinnedFull.root.ratios, [0.5, 0.5])
     }
 }
 

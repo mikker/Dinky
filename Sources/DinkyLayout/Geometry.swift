@@ -115,6 +115,12 @@ extension Container {
         return Array(repeating: 0, count: children.count)
     }
 
+    /// The shares `tileRects` actually renders for `available` points and `minimums`.
+    func renderedRatios(available: CGFloat, minimums: [CGFloat]) -> [Double] {
+        fit(ratios.map { available * CGFloat($0) }, minimums: minimums, total: available)
+            .map { Double($0 / available) }
+    }
+
     /// Child indices front to back: the active child, then by distance from it, lower index first on ties.
     var stackingOrder: [Int] {
         children.indices.sorted { (abs($0 - activeIndex), $0) < (abs($1 - activeIndex), $1) }

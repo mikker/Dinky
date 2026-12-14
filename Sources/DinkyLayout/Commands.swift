@@ -184,22 +184,29 @@ extension Workspace {
             guard extent > 0 else { return false }
             let minimums = parent.tileMinimums(along: along, available: extent, gap: gap,
                                                padding: accordionPadding, minimums: minimumSizes)
-            let old = parent.ratios[index]
+            // Start from the shares `tileRects` actually rendered, so a tile pinned by a minimum size
+            // (such as `usableExtent`, a newly recorded window minimum, or shrunk bounds) moves immediately.
+            let rendered = parent.renderedRatios(available: extent, minimums: minimums)
+            let old = rendered[index]
+            let others = rendered.indices.filter { $0 != index }.reduce(0.0) { $0 + rendered[$1] }
             func floor(_ i: Int) -> Double {
-                min(parent.ratios[i], max(Self.minimumRatio, Double(minimums[i] / extent)))
+                min(rendered[i], max(Self.minimumRatio, Double(minimums[i] / extent)))
             }
             // A share may shrink to the larger of `minimumRatio` and its effective minimum, and grow until a sibling,
             // scaled down with the others, reaches its own floor. Neither bound crosses the current share:
             // eleven or more siblings, or a container spliced into its parent, sit below the minimum already, and
             // must not be pushed further below it.
             let lower = floor(index)
-            let upper = max(old, parent.ratios.indices.filter { $0 != index }
-                .map { i in parent.ratios[i] > 0 ? 1 - floor(i) * (1 - old) / parent.ratios[i] : old }.min()!)
+            let upper = max(old, rendered.indices.filter { $0 != index }
+                .map { i in rendered[i] > 0 ? 1 - (floor(i) / rendered[i]) * others : 1 }.min()!)
             let new = min(max(old + Double(delta / extent), lower), upper)
             guard abs(new - old) > 1e-9 else { return false }
-            let (oldRoot, oldFrame) = (root, tiledLayout().frames[focused])
-            let scale = (1 - new) / (1 - old)
-            root.modify(at: path) { c in c.setRatios(c.ratios.enumerated().map { $0.offset == index ? new : $0.element * scale }) }
+            let (oldRoot, oldFrame) = (root, layout.frames[focused])
+            let ratios = rendered.enumerated().map { offset, share in
+                if offset == index { return new }
+                return others > 1e-9 ? share * (1 - new) / others : (1 - new) / Double(rendered.count - 1)
+            }
+            root.modify(at: path) { $0.setRatios(ratios) }
             // A step the minimum sizes swallow whole is undone, so the ratios do not drift out of sight.
             if tiledLayout().frames[focused] == oldFrame { root = oldRoot; return false }
             return true

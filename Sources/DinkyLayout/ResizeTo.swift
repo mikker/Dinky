@@ -46,8 +46,7 @@ extension Workspace {
                                                padding: accordionPadding, minimums: minimumSizes)
             // Start from the shares `tileRects` actually rendered, so a tile pinned by a minimum size
             // (such as `usableExtent` or a newly recorded window minimum) moves immediately on a drag back.
-            let rendered = fit(parent.ratios.map { available * CGFloat($0) }, minimums: minimums, total: available)
-                .map { Double($0 / available) }
+            let rendered = parent.renderedRatios(available: available, minimums: minimums)
             // A share may shrink to the larger of `minimumRatio` and its effective minimum, unless it is already below.
             func floor(_ i: Int) -> Double {
                 min(rendered[i], max(Self.minimumRatio, Double(minimums[i] / available)))
