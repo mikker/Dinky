@@ -10,6 +10,13 @@ struct BridgedDiagnosticsTests {
         }
     }
 
+    @Test func `Log scan is gated to macOS 27.3 and later`() {
+        #expect(!shouldCheckBridgedRejections(.init(majorVersion: 26, minorVersion: 4, patchVersion: 0)))
+        #expect(!shouldCheckBridgedRejections(.init(majorVersion: 27, minorVersion: 2, patchVersion: 1)))
+        #expect(shouldCheckBridgedRejections(.init(majorVersion: 27, minorVersion: 3, patchVersion: 0)))
+        #expect(shouldCheckBridgedRejections(.init(majorVersion: 28, minorVersion: 0, patchVersion: 0)))
+    }
+
     @Test func `Parses WindowManager bridged rejections only for dinky and deduplicates`() {
         let log = """
         Timestamp               Ty Process[PID:TID]
@@ -31,59 +38,55 @@ struct BridgedDiagnosticsTests {
         #expect(bridgedRejections(in: "Timestamp               Ty Process[PID:TID]\n").isEmpty)
     }
 
-    @Test func `Doctor reports error only when bridged API is missing or rejection is observed`() {
-        let missingAPI = bridgedOperationStatus(moveAPIAvailable: false, rejectedOperations: [], logCheckFailed: false)
+    @Test func `Doctor reports only observed rejections and does not imply scan when skipped`() {
+        let missingAPI = bridgedOperationStatus(moveAPIAvailable: false, logCheck: .skipped)
         #expect(missingAPI.error)
         #expect(missingAPI.message.contains("unavailable in SkyLight"))
 
         let rejectedOne = bridgedOperationStatus(
             moveAPIAvailable: true,
-            rejectedOperations: ["SLSBridgedMoveWindowsToManagedSpaceOperation"],
-            logCheckFailed: false
+            logCheck: .checked(["SLSBridgedMoveWindowsToManagedSpaceOperation"])
         )
         #expect(rejectedOne.error)
-        #expect(rejectedOne.message.contains("SLSBridgedMoveWindowsToManagedSpaceOperation"))
-        #expect(rejectedOne.message.contains("operation ("))
-        #expect(rejectedOne.message.contains("SIP enabled"))
+        #expect(rejectedOne.message == "WindowManager recently rejected dinky's bridged operation (SLSBridgedMoveWindowsToManagedSpaceOperation)")
+        #expect(!rejectedOne.message.contains("SIP"))
 
         let rejectedMany = bridgedOperationStatus(
             moveAPIAvailable: true,
-            rejectedOperations: ["SLSBridgedMoveWindowsToManagedSpaceOperation", "SLSBridgedSpaceCreateOperation"],
-            logCheckFailed: false
+            logCheck: .checked(["SLSBridgedMoveWindowsToManagedSpaceOperation", "SLSBridgedSpaceCreateOperation"])
         )
         #expect(rejectedMany.error)
-        #expect(rejectedMany.message.contains("operations (SLSBridgedMoveWindowsToManagedSpaceOperation, SLSBridgedSpaceCreateOperation)"))
+        #expect(rejectedMany.message == "WindowManager recently rejected dinky's bridged operations (SLSBridgedMoveWindowsToManagedSpaceOperation, SLSBridgedSpaceCreateOperation)")
 
-        let clean = bridgedOperationStatus(moveAPIAvailable: true, rejectedOperations: [], logCheckFailed: false)
+        let clean = bridgedOperationStatus(moveAPIAvailable: true, logCheck: .checked([]))
         #expect(!clean.error)
         #expect(clean.message.contains("no recent WindowManager rejections"))
 
-        let logUnavailable = bridgedOperationStatus(moveAPIAvailable: true, rejectedOperations: [], logCheckFailed: true)
+        let skipped = bridgedOperationStatus(moveAPIAvailable: true, logCheck: .skipped)
+        #expect(!skipped.error)
+        #expect(skipped.message == "bridged window move API is available")
+        #expect(!skipped.message.contains("rejections"))
+
+        let logUnavailable = bridgedOperationStatus(moveAPIAvailable: true, logCheck: .failed)
         #expect(!logUnavailable.error)
         #expect(logUnavailable.message.contains("could not inspect recent WindowManager logs"))
     }
 
-    @Test func `Failed move messages are actionable without claiming OS rejection`() {
+    @Test func `Failed move messages are concise without overclaiming cause`() {
         let undispatched = moveFailureMessage(window: 42, destination: "workspace 2", dispatched: false,
                                               sourceSpace: 7, currentSpace: 7)
-        #expect(undispatched.contains("unavailable"))
-        #expect(undispatched.contains("dinky doctor"))
+        #expect(undispatched == "move failed: could not dispatch bridged window move; see `dinky doctor`")
 
-        let vanished = moveFailureMessage(window: 42, destination: "workspace 2", dispatched: true,
-                                          sourceSpace: 7, currentSpace: 0)
-        #expect(vanished.contains("no longer on any Space"))
-        #expect(!vanished.contains("WindowManager"))
+        let unknown = moveFailureMessage(window: 42, destination: "workspace 2", dispatched: true,
+                                         sourceSpace: 7, currentSpace: 0)
+        #expect(unknown == "window 42 did not arrive on workspace 2 (current Space unknown)")
 
         let stayed = moveFailureMessage(window: 42, destination: "workspace 2", dispatched: true,
                                         sourceSpace: 7, currentSpace: 7)
-        #expect(stayed.contains("stayed on Space 7"))
-        #expect(stayed.contains("workspace 2"))
-        #expect(stayed.contains("dinky doctor"))
-        #expect(stayed.contains("check for WindowManager rejections"))
+        #expect(stayed == "window 42 stayed on Space 7 instead of moving to workspace 2; see `dinky doctor`")
 
         let elsewhere = moveFailureMessage(window: 42, destination: "workspace 2", dispatched: true,
                                            sourceSpace: 7, currentSpace: 9)
-        #expect(elsewhere.contains("now on Space 9"))
-        #expect(elsewhere.contains("dinky doctor"))
+        #expect(elsewhere == "window 42 did not arrive on workspace 2 (now on Space 9); see `dinky doctor`")
     }
 }

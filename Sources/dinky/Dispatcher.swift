@@ -339,17 +339,17 @@ enum Dispatcher {
 }
 
 /// Actionable error for a window move that could not be dispatched or did not arrive on its destination Space.
-/// Never claims WindowManager rejected the move without evidence; points to `dinky doctor` to check system logs.
+/// Avoids overclaiming OS rejection or cause; points to `dinky doctor` for diagnostics.
 func moveFailureMessage(window wid: WindowID, destination: String, dispatched: Bool,
                         sourceSpace: UInt64, currentSpace: UInt64) -> String {
     if !dispatched {
-        return "move failed: bridged window move API is unavailable; see `dinky doctor`"
+        return "move failed: could not dispatch bridged window move; see `dinky doctor`"
     }
     if currentSpace == 0 {
-        return "window \(wid) did not arrive on \(destination) (window is no longer on any Space)"
+        return "window \(wid) did not arrive on \(destination) (current Space unknown)"
     }
     if sourceSpace != 0, currentSpace == sourceSpace {
-        return "window \(wid) stayed on Space \(sourceSpace) instead of moving to \(destination); run `dinky doctor` to check for WindowManager rejections"
+        return "window \(wid) stayed on Space \(sourceSpace) instead of moving to \(destination); see `dinky doctor`"
     }
-    return "window \(wid) did not arrive on \(destination) (now on Space \(currentSpace)); run `dinky doctor` to check for WindowManager rejections"
+    return "window \(wid) did not arrive on \(destination) (now on Space \(currentSpace)); see `dinky doctor`"
 }

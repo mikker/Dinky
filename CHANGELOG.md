@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Diagnostics
+
+- `dinky doctor` now checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` bridged operation rejections for `dinky`; failed window moves report where the window remained and point to `dinky doctor` (#96).
+
 ### Performance
 
 - Windows start gliding to their tiles up to a display frame sooner after a command (thanks @sndrgrdn).
