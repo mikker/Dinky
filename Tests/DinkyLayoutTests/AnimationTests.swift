@@ -51,3 +51,35 @@ struct AnimationTests {
         #expect(a.frame == rect(1000, 0, 100, 100))
     }
 }
+
+struct AnimationClockTests {
+    let frame = 1.0 / 60
+
+    @Test func `The first step advances by a frame`() {
+        var clock = AnimationClock()
+        #expect(clock.advance(to: 1000, firstStep: frame) == frame)
+    }
+
+    @Test func `A step taken at once is followed by the time since, not another frame`() {
+        var clock = AnimationClock()
+        _ = clock.advance(to: 1000, firstStep: frame)
+        #expect(clock.advance(to: 1000.0078125, firstStep: frame) == 0.0078125)
+        #expect(clock.advance(to: 1000.0234375, firstStep: frame) == 0.015625)
+    }
+
+    @Test func `A tick stamped before the latest step advances nothing and steps no instant twice`() {
+        var clock = AnimationClock()
+        _ = clock.advance(to: 1000, firstStep: frame)
+        #expect(clock.advance(to: 999.9921875, firstStep: frame) == 0)
+        #expect(clock.advance(to: 1000.015625, firstStep: frame) == 0.015625)
+    }
+
+    @Test func `A stalled clock resumes where it was`() {
+        var clock = AnimationClock()
+        _ = clock.advance(to: 1000, firstStep: frame)
+        #expect(clock.advance(to: 1005, firstStep: frame) == 1.0 / 30)
+        #expect(clock.advance(to: 1005.015625, firstStep: frame) == 0.015625)
+        var fresh = AnimationClock()
+        #expect(fresh.advance(to: 1000, firstStep: 1) == 1.0 / 30)
+    }
+}

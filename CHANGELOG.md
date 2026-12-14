@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+- Windows start gliding to their tiles up to a display frame sooner after a command (thanks @sndrgrdn).
+
 ## 0.32
 
 ### Configuration
