@@ -148,6 +148,49 @@ struct OrientationTests {
         #expect(ws.neighbor(of: 2, .down) == nil)
     }
 
+    @Test func `Neighbours follow the axis an auto container shows inside an accordion`() {
+        var ws = workspace(3, algorithm: .dwindle(.accordion))
+        ws.join(.left)
+        ws.setOrientation(.auto)
+        #expect(shape(ws.root) == "ah[1 *[2 3]]")
+        #expect(ws.layout().frames[2] == rect(30, 0, 485, 600))
+        #expect(ws.layout().frames[3] == rect(515, 0, 485, 600))
+        #expect(ws.neighbor(of: 3, .left) == 2)
+        #expect(ws.neighbor(of: 3, .up) == nil)
+        #expect(ws.neighbor(of: 2, .right) == 3)
+        #expect(ws.neighbor(of: 2, .left) == 1)
+    }
+
+    @Test func `Neighbours follow the axis a held back auto column shows`() {
+        var ws = column()
+        #expect(ws.resize(by: 200, along: .horizontal) == true)
+        ws.setOrientation(.auto)
+        ws.minimumSizes = [1: CGSize(width: 450, height: 0)]
+        #expect(ws.containerAxis(of: 3) == .vertical)
+        #expect(ws.neighbor(of: 3, .up) == 2)
+        #expect(ws.neighbor(of: 3, .left) == 1)
+        #expect(ws.neighbor(of: 2, .down) == 3)
+        #expect(ws.neighbor(of: 2, .right) == nil)
+    }
+
+    @Test func `Neighbours follow the axis of a nested auto container`() {
+        var ws = workspace(3, algorithm: .dwindle(.accordion))
+        ws.join(.left)
+        ws.setLayout(.accordion, .auto)
+        ws.insert(4)
+        ws.join(.left)
+        ws.setOrientation(.auto)
+        #expect(shape(ws.root) == "ah[1 a*[2 *[3 4]]]")
+        #expect(ws.layout().frames[3] == rect(60, 0, 470, 600))
+        #expect(ws.layout().frames[4] == rect(530, 0, 470, 600))
+        #expect(ws.neighbor(of: 4, .left) == 3)
+        #expect(ws.neighbor(of: 4, .up) == nil)
+        #expect(ws.neighbor(of: 3, .right) == 4)
+        #expect(ws.neighbor(of: 3, .left) == 2)
+        #expect(ws.neighbor(of: 3, .up) == nil)
+        #expect(ws.neighbor(of: 2, .left) == 1)
+    }
+
     @Test func `Returning from an auto accordion restores the original tile axis`() {
         var ws = workspace(2)
         ws.autoOrientAccordions = true
