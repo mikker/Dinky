@@ -8,24 +8,24 @@
 
 ### Diagnostics
 
-- `dinky doctor` now checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` bridged operation rejections for `dinky`; failed window moves report where the window remained and point to `dinky doctor` (#96).
+- `dinky doctor` checks SkyLight bridged move availability and, on macOS 27.3+, reports recent `WindowManager` bridged operation rejections for `dinky`; failed window moves report where the window remained and point to `dinky doctor` (#96).
 
 ### Performance
 
-- Windows start gliding to their tiles up to a display frame sooner after a command (thanks @sndrgrdn).
+- Windows start gliding to their tiles up to a display frame sooner after a command (#109, thanks @sndrgrdn).
 
 ### Fixes
 
-- `move` on the only window of a workspace does nothing, instead of reporting a move and turning an accordion workspace into tiles for the next window (thanks @sndrgrdn).
-- An orientation set with `layout` is kept when its container merges into its parent, so a later `layout accordion` no longer runs along the other axis (thanks @sndrgrdn).
-- `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (thanks @sndrgrdn).
-- `flatten-workspace-tree` and layout switches keep the windows in order. A 2x2 dwindle layout, a scrolling strip of stacked columns and a fixed grid that had overflowed into a new column came back reshuffled (thanks @sndrgrdn).
-- In the scrolling layout, the focused column stays in view when a column to its left closes, and when a `layout` command splits its column into columns (thanks @sndrgrdn).
-- A fixed layout that a tree command has edited is no longer taken for its grid when the edited tree happens to look like a smaller grid. A new window splits the focused tile, and closing a window leaves no empty cell (thanks @sndrgrdn).
+- `move` on the only window of a workspace does nothing, instead of reporting a move and turning an accordion workspace into tiles for the next window (#110, thanks @sndrgrdn).
+- An orientation set with `layout` is kept when its container merges into its parent, so a later `layout accordion` keeps that axis (#111, thanks @sndrgrdn).
 - Switching a container to an auto-oriented accordion and back to tiles restores its original tile orientation, unless an orientation was explicitly set with `layout` (#117, thanks @sndrgrdn).
-- Dragging or resizing a tile edge back after a neighbour reached its narrowest rendered width moves immediately instead of sitting in a dead zone (#118, thanks @sndrgrdn).
-- Quitting the focused app now refocuses the next tile on the workspace when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
-- Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while WindowManager finishes tearing down the overview (thanks @sndrgrdn).
+- `flatten-workspace-tree` and layout switches keep windows in order for 2×2 dwindle layouts, scrolling strips of stacked columns, and overflowed fixed grids (#113, thanks @sndrgrdn).
+- A fixed layout edited by a tree command is no longer mistaken for its grid when it happens to look like a smaller grid, so new windows split the focused tile and closing a window leaves no empty cell (#115, thanks @sndrgrdn).
+- In the scrolling layout, the focused column stays in view when a column to its left closes or when `layout` splits its column (#114, thanks @sndrgrdn).
+- Dragging a tile edge or using `resize` back after a neighbour reached its narrowest rendered size moves immediately instead of sitting in a dead zone (#118, thanks @sndrgrdn).
+- `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (#112, thanks @sndrgrdn).
+- Quitting the focused app refocuses the workspace's next tile when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
+- Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while the overview finishes closing (#121, thanks @sndrgrdn).
 
 ## 0.32
 

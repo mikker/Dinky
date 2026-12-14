@@ -89,7 +89,8 @@ and macOS leaves no key window, focus goes to its workspace's next tile. A close
 also repairs a redirect of the same app's key window to another display. The next
 tile is the same one shown by an accordion or focused after moving a window away.
 This also applies when quitting the
-focused app removes its window and leaves no key window. A later key, click,
+focused app removes its window and leaves no key window, including when macOS
+brings Finder's desktop to the front with no Finder window open. A later key, click,
 focus command or Space switch takes precedence; dragging and merging tabs does not
 pull focus back. Another app's key window, or a key window on the original display,
 is left alone. Empty workspaces and native full-screen Spaces have no tile to focus.

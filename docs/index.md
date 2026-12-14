@@ -59,7 +59,7 @@ dinky lives in the menu bar and updates itself.
 
 ### From source
 
-Needs Swift 6 and [`just`](https://github.com/casey/just).
+Needs Swift 6.1 or later and [`just`](https://github.com/casey/just).
 
 ```sh
 git clone https://github.com/mikker/Dinky.git && cd Dinky
@@ -127,6 +127,11 @@ defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock
   dinky numbers, switches and tiles existing desktops, but does not create or
   remove them. Automatic desktop management requires macOS 27 or later; there,
   dinky keeps one Space per workspace and leaves leftovers with windows alone.
+- On macOS 27.3+ builds where `WindowManager` rejects private SkyLight bridged
+  Space operations with SIP enabled, moving windows between Spaces (and
+  automatic Space creation or removal) can fail. Failed moves report where the
+  window stayed and point to `dinky doctor`, which checks SkyLight availability
+  and recent `WindowManager` rejections for `dinky`.
 - Apps refuse some sizes (Safari's minimum width, Terminal's grid). dinky lays
   out around them, but tiles can overlap or leave gaps. A window has a minimum
   size once it comes back at the same size for two different sizes asked, so

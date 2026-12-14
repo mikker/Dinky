@@ -81,6 +81,10 @@ focus it, including when it is already there:
 dinky move-window-to-workspace 3 --window-id 12345 --follow
 ```
 
+If a window move cannot be dispatched or the window does not arrive on its
+destination Space, the command returns an error reporting where the window
+remained and points to `dinky doctor`.
+
 ## Command line
 
 The app binary is the CLI. `dinky <command>` sends a command to the running app
@@ -92,7 +96,7 @@ CLI-only commands:
 | Command | |
 |---|---|
 | `app` | Run the app in the foreground, logging to the terminal. |
-| `doctor [--config <path>]` | Check the config and macOS settings, and that no other tiling window manager is running. |
+| `doctor [--config <path>]` | Check the config, macOS settings, SkyLight bridged move availability (and recent `WindowManager` rejections on macOS 27.3+), and that no other tiling window manager is running. |
 | `recover` | Ask the running app to restore windows a crashed session left tiled. |
 | `debug events\|windows` | Print window events or windows, without the app. |
 | `skill` | Print the guide for coding agents. See [Agents](#agents). |
@@ -145,7 +149,10 @@ until `dinky enable on`.
 While Mission Control or App Exposé is detected, automatic layout writes,
 animations and restacking pause. Visible workspaces apply their pending layout
 when the overview closes; hidden workspaces wait until shown. Disabling or
-quitting still restores the original windows during overview.
+quitting still restores the original windows during overview. While the overview
+is active and briefly as it closes, `follow-app-activation` ignores spurious app
+activations and workspace switches wait to post (cancelling if you switch Space
+in the overview, or giving up after 2 s if it stays open).
 
 ## Scripting
 

@@ -148,7 +148,7 @@
           "type": "string",
           "enum": ["auto", "keep"],
           "default": "auto",
-          "description": "What a container's orientation becomes when it switches to accordion: auto runs along its longer side, keep keeps the orientation it had."
+          "description": "What a container's orientation becomes when it switches to accordion: auto runs along its longer side and restores its previous orientation on returning to tiles, keep keeps the orientation it had."
         }
       }
     },
