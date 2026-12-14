@@ -17,9 +17,9 @@ public enum FixedExpansion: Equatable, Sendable {
 /// One Space's tiling state: the tree, focus, fullscreen and the geometry settings used to lay it out.
 public struct Workspace: Equatable, Sendable {
     /// The Space's visible rect, top-left origin.
-    public var bounds: CGRect
-    public var gaps: Gaps
-    public var accordionPadding: CGFloat
+    public var bounds: CGRect { didSet { if bounds != oldValue { revealFocused() } } }
+    public var gaps: Gaps { didSet { if gaps != oldValue { revealFocused() } } }
+    public var accordionPadding: CGFloat { didSet { if accordionPadding != oldValue { revealFocused() } } }
     /// Whether a container switching to accordion follows its longer side (`auto`), unless a `layout` command
     /// chose its orientation.
     public var autoOrientAccordions: Bool
@@ -38,7 +38,7 @@ public struct Workspace: Equatable, Sendable {
     /// A lone window's share, or nil to keep using the fullscreen width.
     public var loneWindowWidth: Double?
     /// Sizes windows refused to go below. Tiles grow to them when their siblings can give the space.
-    public var minimumSizes: [WindowID: CGSize] = [:]
+    public var minimumSizes: [WindowID: CGSize] = [:] { didSet { if minimumSizes != oldValue { revealFocused() } } }
     /// Scrolling: the width of a new column, as a share of the width inside the outer gaps.
     public var columnWidth = 0.5
     /// Scrolling: each window's column width, as a share. Every window of a column has its column's width.
@@ -46,7 +46,7 @@ public struct Workspace: Equatable, Sendable {
     /// Scrolling: how far the strip is scrolled, in points from its start. The layout clamps it.
     var scrollOffset: CGFloat = 0
     /// Scrolling: the edges of `bounds` with another display beyond them, where a window cannot hang over.
-    public var walls: Set<Direction> = []
+    public var walls: Set<Direction> = [] { didSet { if walls != oldValue { revealFocused() } } }
     /// Master: the master window's share of the width inside the outer gaps while the stack is open.
     public var masterSize = 0.6
     /// Master: the side the master window takes. See `setMasterSide(_:)`.
@@ -140,8 +140,8 @@ public struct Workspace: Equatable, Sendable {
             isFullscreen = false
             focused = nil
             if let next = root.mostRecentWindow ?? windows.first { focus(next) }
-        } else if let focused {
-            reveal(focused)
+        } else {
+            revealFocused()
         }
     }
 
@@ -299,8 +299,8 @@ public struct Workspace: Equatable, Sendable {
         guard let path = root.path(of: old), !contains(new) else { return }
         root.modify(at: Array(path.dropLast())) { $0.replace(at: path.last!, with: .window(new)) }
         if focused == old { focused = new }
-        minimumSizes[old] = nil
         columnWidths[new] = columnWidths.removeValue(forKey: old)
+        minimumSizes[old] = nil
     }
 
     /// Undo every tree edit: the windows go back into the configured layout, in order, with equal ratios.
@@ -374,7 +374,7 @@ public struct Workspace: Equatable, Sendable {
         isFullscreen = false
         if isMasterTree { balanceMaster() } else { root.balance() }
         for id in columnWidths.keys { columnWidths[id] = columnWidth }
-        if let focused { reveal(focused) }
+        revealFocused()
     }
 
     /// The window's parent container, nil if the window is not here.
