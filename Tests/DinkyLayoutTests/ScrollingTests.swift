@@ -207,7 +207,14 @@ struct ScrollingCommandTests {
         #expect(ws.resize(by: 100) == true)
         #expect(ws.move(.right) == true)
         #expect(ws.windows == [2, 1, 3])
-        #expect(ws.tiledLayout().frames[1]!.width == 600)
+        var frames = ws.tiledLayout().frames
+        #expect(frames[1]!.width == 600)
+        #expect(frames[2]!.width == 500)
+        #expect(ws.move(.left) == true)
+        #expect(ws.windows == [1, 2, 3])
+        frames = ws.tiledLayout().frames
+        #expect(frames[1]!.width == 600)
+        #expect(frames[2]!.width == 500)
         var single = strip(1)
         #expect(single.move(.right) == false)
     }
@@ -254,6 +261,37 @@ struct ScrollingCommandTests {
         #expect(ws.join(.left) == true)
         #expect(shape(ws.root) == "h[v[1 4] v[2 3] 5]")
         #expect(ws.tiledLayout().frames[4]!.width == 300, "the width of the column it joined")
+    }
+
+    @Test func `Swap trades two columns, each place keeping its width`() {
+        var ws = strip(3)
+        ws.focus(1)
+        #expect(ws.resize(by: 100) == true)
+        #expect(ws.swap(1, 3) == true)
+        #expect(ws.windows == [3, 2, 1])
+        #expect(ws.focused == 1)
+        let frames = ws.tiledLayout().frames
+        #expect(frames[3]!.width == 600)
+        #expect(frames[1]!.width == 500)
+    }
+
+    @Test func `Swap with a stacked column keeps both columns' widths`() {
+        var ws = strip(3)
+        ws.join(.left)
+        #expect(ws.resize(by: 100) == true)
+        #expect(ws.swap(1, 2) == true)
+        #expect(shape(ws.root) == "h[2 v[1 3]]")
+        var frames = ws.tiledLayout().frames
+        #expect(frames[2]!.width == 500)
+        #expect(frames[1]!.width == 600)
+        #expect(frames[3]!.width == 600)
+        #expect(ws.swap(1, 3) == true)
+        #expect(shape(ws.root) == "h[2 v[3 1]]")
+        #expect(ws.tiledLayout().frames[3]!.width == 600)
+        ws.remove(3)
+        frames = ws.tiledLayout().frames
+        #expect(frames[2]!.width == 500)
+        #expect(frames[1]!.width == 600)
     }
 
     @Test func `Resizing width changes the column, height the stack`() {

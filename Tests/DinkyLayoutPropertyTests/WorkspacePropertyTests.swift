@@ -134,6 +134,14 @@ private func consistencyViolation(_ session: Session) -> String? {
     if let fullscreen = workspace.fullscreen, layout.order.first != fullscreen {
         return "fullscreen window \(fullscreen) is not frontmost in \(layout.order)"
     }
+    if workspace.isScrolling {
+        for (index, column) in workspace.root.children.enumerated() {
+            let expected = workspace.width(ofColumn: index)
+            if let mismatch = column.windows.first(where: { workspace.columnWidths[$0] != expected }) {
+                return "window \(mismatch) in column \(index) has width \(String(describing: workspace.columnWidths[mismatch])), expected \(expected)"
+            }
+        }
+    }
     return nil
 }
 

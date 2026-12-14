@@ -37,6 +37,9 @@ extension Workspace {
     @discardableResult
     public mutating func swap(_ first: WindowID, _ second: WindowID) -> Bool {
         guard first != second, let a = root.path(of: first), let b = root.path(of: second) else { return false }
+        if isScrolling {
+            (columnWidths[first], columnWidths[second]) = (width(ofColumn: b[0]), width(ofColumn: a[0]))
+        }
         root.modify(at: Array(a.dropLast())) { $0.replace(at: a.last!, with: .window(second)) }
         root.modify(at: Array(b.dropLast())) { $0.replace(at: b.last!, with: .window(first)) }
         if let focused { focus(focused) }
