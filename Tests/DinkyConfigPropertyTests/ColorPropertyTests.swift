@@ -44,7 +44,7 @@ struct ColorPropertyTests {
             let parsed = try? Color(hex: written.colour)
             #expect((parsed != nil) == matchesWhole(pattern, written.colour))
             if let parsed {
-                #expect([parsed.red, parsed.green, parsed.blue, parsed.alpha].allSatisfy((0...1).contains))
+                #expect([parsed.red, parsed.green, parsed.blue, parsed.alpha].allSatisfy { (0...1).contains($0) })
             }
         }
     }
