@@ -95,27 +95,14 @@ private struct Session {
     }
 }
 
-private let directions: [Direction] = [.left, .right, .up, .down]
-
 private let displays = [
     CGRect(x: 0, y: 0, width: 1600, height: 900),
     CGRect(x: 1600, y: -300, width: 1080, height: 1920),
 ]
 
-private let onScreenAlgorithms: [TilingAlgorithm] = [
-    .dwindle(.tiles), .dwindle(.accordion), .master,
-    .fixed(rows: 2, columns: 2, expand: .rows),
-    .fixed(rows: 1, columns: 3, expand: .columns),
-    .fixed(rows: 2, columns: 1, expand: .accordion),
-]
-
-private func oneOf<Value: Sendable>(_ values: [Value]) -> Generator<Value, some SendableSequenceType> {
-    Gen.int(in: values.indices).map { values[$0] }
-}
-
 private func scripts(algorithms: [TilingAlgorithm]) -> Generator<Script, some SendableSequenceType> {
     let window = Gen.int(in: 0...7)
-    let direction = oneOf(directions)
+    let direction = oneOf(allDirections)
     let command = Gen.frequency(
         (3, Gen.always(Command.insert)),
         (1, window.map { Command.remove(windowAt: $0) }),
@@ -139,68 +126,19 @@ private func scripts(algorithms: [TilingAlgorithm]) -> Generator<Script, some Se
         .map { Script(bounds: $0.0, gap: $0.1, algorithm: $0.2, commands: $0.3) }
 }
 
-private func ratioViolation(_ container: Container) -> String? {
-    if container.ratios.count != container.children.count {
-        return "\(container.ratios.count) ratios for \(container.children.count) children"
-    }
-    if container.ratios.contains(where: { !($0 > 0) }) { return "ratios \(container.ratios) are not all positive" }
-    if !container.children.isEmpty, abs(container.ratios.reduce(0, +) - 1) > 1e-6 {
-        return "ratios \(container.ratios) do not sum to 1"
-    }
-    for case .container(let child) in container.children {
-        if let violation = ratioViolation(child) { return violation }
-    }
-    return nil
-}
-
 private func consistencyViolation(_ session: Session) -> String? {
-    let workspace = session.workspace, windows = workspace.windows
-    if windows.sorted() != session.tiled.sorted() {
-        return "the tree holds \(windows), the tiled windows are \(session.tiled.sorted())"
+    let workspace = session.workspace, layout = workspace.layout()
+    if let violation = workspaceConsistencyViolation(workspace, tiled: session.tiled, layout: layout, requirePositiveFrames: true) {
+        return violation
     }
-    if let focused = workspace.focused {
-        if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-    } else if !windows.isEmpty {
-        return "no window is focused among \(windows)"
-    }
-    if let violation = ratioViolation(workspace.root) { return violation }
-    let layout = workspace.layout()
-    if Set(layout.frames.keys) != session.tiled {
-        return "frames for \(layout.frames.keys.sorted()), the tiled windows are \(session.tiled.sorted())"
-    }
-    if layout.order.sorted() != windows.sorted() { return "stacking order \(layout.order) is not the windows \(windows)" }
     if let fullscreen = workspace.fullscreen, layout.order.first != fullscreen {
         return "fullscreen window \(fullscreen) is not frontmost in \(layout.order)"
     }
-    for (id, frame) in layout.frames where frame.isNull || frame.isInfinite || !(frame.width >= 1 && frame.height >= 1) {
-        return "window \(id) has frame \(frame)"
-    }
     return nil
-}
-
-private func hasAccordion(_ container: Container) -> Bool {
-    container.mode == .accordion || container.children.contains {
-        if case .container(let child) = $0 { hasAccordion(child) } else { false }
-    }
 }
 
 private func geometryViolation(_ session: Session) -> String? {
-    let workspace = session.workspace, frames = workspace.layout().frames
-    let area = workspace.gaps.inset(workspace.bounds).insetBy(dx: -1, dy: -1)
-    for (id, frame) in frames where !area.contains(frame) {
-        return "window \(id) at \(frame) leaves the workspace area \(area)"
-    }
-    guard workspace.fullscreen == nil, !hasAccordion(workspace.root) else { return nil }
-    let ids = frames.keys.sorted()
-    for (index, first) in ids.enumerated() {
-        for second in ids[(index + 1)...] {
-            let shared = frames[first]!.intersection(frames[second]!)
-            if !shared.isNull, shared.width > 1, shared.height > 1 {
-                return "tiles \(first) and \(second) overlap by \(shared)"
-            }
-        }
-    }
-    return nil
+    areaViolation(session.workspace, session.workspace.layout())
 }
 
 private func recordFirstViolation(in script: Script, _ violation: (Session) -> String?) {

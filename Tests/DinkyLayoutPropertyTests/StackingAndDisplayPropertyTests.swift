@@ -3,10 +3,6 @@ import PropertyBased
 import Testing
 @testable import DinkyLayout
 
-private func oneOf<Value: Sendable>(_ values: [Value]) -> Generator<Value, some SendableSequenceType> {
-    Gen.int(in: values.indices).map { values[$0] }
-}
-
 private func sharesArea(_ first: CGRect, _ second: CGRect) -> Bool {
     max(first.minX, second.minX) < min(first.maxX, second.maxX)
         && max(first.minY, second.minY) < min(first.maxY, second.maxY)
@@ -14,10 +10,6 @@ private func sharesArea(_ first: CGRect, _ second: CGRect) -> Bool {
 
 private func extent(_ rect: CGRect, along axis: Orientation) -> CGFloat {
     axis == .horizontal ? rect.width : rect.height
-}
-
-private func isFinite(_ rect: CGRect) -> Bool {
-    [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height].allSatisfy(\.isFinite)
 }
 
 private struct StackModel {
@@ -350,8 +342,6 @@ private struct Session {
     }
 }
 
-private let directions: [Direction] = [.left, .right, .up, .down]
-
 private let movedEdges: [[Direction]] = [
     [], [.right], [.left], [.down], [.up], [.right, .down], [.right, .up], [.left, .down], [.left, .up],
 ]
@@ -371,13 +361,6 @@ private let rearranged = desks + [
     Display(bounds: CGRect(x: 0, y: 0, width: 5120, height: 1440), inner: 8, outer: 8, walls: [.left, .right]),
 ]
 
-private let onScreenAlgorithms: [TilingAlgorithm] = [
-    .dwindle(.tiles), .dwindle(.accordion), .master,
-    .fixed(rows: 2, columns: 2, expand: .rows),
-    .fixed(rows: 1, columns: 3, expand: .columns),
-    .fixed(rows: 2, columns: 1, expand: .accordion),
-]
-
 private struct Mix: Sendable {
     var algorithms = onScreenAlgorithms + [.scrolling]
     var displays = desks
@@ -390,7 +373,7 @@ private struct Mix: Sendable {
 
 private func scripts(_ mix: Mix) -> Generator<Script, some SendableSequenceType> {
     let window = Gen.int(in: 0...7), anyWindow = Gen.int(in: 0...8)
-    let direction = oneOf(directions), moving = oneOf(movedEdges)
+    let direction = oneOf(allDirections), moving = oneOf(movedEdges)
     let change = Gen.int(in: -500...500), minimum = oneOf([CGFloat(0), 150, 400, 5000])
     let share = oneOf(mix.shares)
     let step = Gen.frequency(
@@ -423,38 +406,8 @@ private func scripts(_ mix: Mix) -> Generator<Script, some SendableSequenceType>
         .map { Script(display: $0, algorithm: $1, autoOrientAccordions: $2, steps: $3, onScreen: $4) }
 }
 
-private func ratioViolation(_ container: Container) -> String? {
-    if container.ratios.count != container.children.count {
-        return "\(container.ratios.count) ratios for \(container.children.count) children"
-    }
-    if container.ratios.contains(where: { !($0 > 0) }) { return "ratios \(container.ratios) are not all positive" }
-    if !container.children.isEmpty, abs(container.ratios.reduce(0, +) - 1) > 1e-6 {
-        return "ratios \(container.ratios) do not sum to 1"
-    }
-    for case .container(let child) in container.children {
-        if let violation = ratioViolation(child) { return violation }
-    }
-    return nil
-}
-
 private func consistencyViolation(_ session: Session) -> String? {
-    let workspace = session.workspace, windows = workspace.windows
-    if windows.sorted() != session.tiled.sorted() {
-        return "the tree holds \(windows), the tiled windows are \(session.tiled.sorted())"
-    }
-    if let focused = workspace.focused {
-        if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-    } else if !windows.isEmpty {
-        return "no window is focused among \(windows)"
-    }
-    if let violation = ratioViolation(workspace.root) { return violation }
-    let layout = workspace.layout()
-    if Set(layout.frames.keys) != session.tiled {
-        return "frames for \(layout.frames.keys.sorted()), the tiled windows are \(session.tiled.sorted())"
-    }
-    if layout.order.sorted() != windows.sorted() { return "stacking order \(layout.order) is not the windows \(windows)" }
-    for (id, frame) in layout.frames where !isFinite(frame) { return "window \(id) has frame \(frame)" }
-    return nil
+    workspaceConsistencyViolation(session.workspace, tiled: session.tiled, layout: session.workspace.layout())
 }
 
 private func stackingViolation(_ session: Session) -> String? {
@@ -478,12 +431,6 @@ private func stackingViolation(_ session: Session) -> String? {
 private func onScreenOrder(of layout: Layout, keys: [Int]) -> [WindowID] {
     let key = { (id: WindowID) in keys[Int(id) % keys.count] }
     return (layout.order + [unknownWindow]).filter { key($0) > 0 }.sorted { (key($0), $0) < (key($1), $1) }
-}
-
-private func hasAccordion(_ container: Container) -> Bool {
-    container.mode == .accordion || container.children.contains {
-        if case .container(let child) = $0 { hasAccordion(child) } else { false }
-    }
 }
 
 private func centringViolation(_ frame: CGRect, in whole: CGRect, share: Double) -> String? {
@@ -525,19 +472,8 @@ private func widthViolation(_ session: Session) -> String? {
 }
 
 private func areaViolation(_ session: Session) -> String? {
-    let workspace = session.workspace, frames = workspace.layout().frames
-    guard !workspace.isScrolling else { return nil }
-    let area = workspace.gaps.inset(workspace.bounds).insetBy(dx: -1, dy: -1)
-    for (id, frame) in frames where !area.contains(frame) { return "window \(id) at \(frame) leaves the workspace area \(area)" }
-    guard workspace.fullscreen == nil, !hasAccordion(workspace.root) else { return nil }
-    let ids = frames.keys.sorted()
-    for (index, first) in ids.enumerated() {
-        for second in ids[(index + 1)...] {
-            let shared = frames[first]!.intersection(frames[second]!)
-            if !shared.isNull, shared.width > 1, shared.height > 1 { return "tiles \(first) and \(second) overlap by \(shared)" }
-        }
-    }
-    return nil
+    guard !session.workspace.isScrolling else { return nil }
+    return areaViolation(session.workspace, session.workspace.layout())
 }
 
 private func recordFirstViolation(in script: Script, _ violation: (Session) -> String?) {

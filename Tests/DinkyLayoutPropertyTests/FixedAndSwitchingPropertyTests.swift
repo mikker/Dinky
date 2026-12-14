@@ -229,7 +229,6 @@ private struct Run {
     }
 }
 
-private let directions: [Direction] = [.left, .right, .up, .down]
 private let expansions: [FixedExpansion] = [.columns, .rows, .accordion]
 private let treeAlgorithms: [TilingAlgorithm] = [.dwindle(.tiles), .dwindle(.accordion), .master]
 
@@ -239,17 +238,13 @@ private let displays = [
     CGRect(x: -1280, y: 120, width: 1280, height: 720),
 ]
 
-private func pick<Value: Sendable>(_ values: [Value]) -> Generator<Value, some SendableSequenceType> {
-    Gen.int(in: values.indices).map { values[$0] }
-}
-
 private var templates: Generator<TilingAlgorithm, some SendableSequenceType> {
-    zip(Gen.int(in: 1...4), Gen.int(in: 1...4), pick(expansions))
+    zip(Gen.int(in: 1...4), Gen.int(in: 1...4), oneOf(expansions))
         .map { TilingAlgorithm.fixed(rows: $0, columns: $1, expand: $2) }
 }
 
 private var gapSets: Generator<Gaps, some SendableSequenceType> {
-    let points = pick([CGFloat(0), 4, 10, 16])
+    let points = oneOf([CGFloat(0), 4, 10, 16])
     return zip(points, points, points, points, points, points)
         .map { Gaps(horizontal: $0, vertical: $1, top: $2, bottom: $3, left: $4, right: $5) }
 }
@@ -258,7 +253,7 @@ private func plans(
     algorithm: Generator<TilingAlgorithm, some SendableSequenceType>, edit: Generator<Edit, some SendableSequenceType>,
     length: ClosedRange<Int> = 0...40
 ) -> Generator<Plan, some SendableSequenceType> {
-    zip(pick(displays), gapSets, Gen.bool, algorithm, edit.array(of: length))
+    zip(oneOf(displays), gapSets, Gen.bool, algorithm, edit.array(of: length))
         .map { Plan(bounds: $0, gaps: $1, autoOrientAccordions: $2, algorithm: $3, edits: $4) }
 }
 
@@ -268,11 +263,11 @@ private var templateKeepingEdits: Generator<Edit, some SendableSequenceType> {
         (8, Gen.always(Edit.insert)),
         (5, window.map { Edit.remove(windowAt: $0) }),
         (2, window.map { Edit.focus(windowAt: $0) }),
-        (1, zip(pick(directions), Gen.bool).map { Edit.focusToward($0, wrapping: $1) }),
-        (3, pick(directions).map { Edit.move($0) }),
+        (1, zip(oneOf(allDirections), Gen.bool).map { Edit.focusToward($0, wrapping: $1) }),
+        (3, oneOf(allDirections).map { Edit.move($0) }),
         (2, zip(window, window).map { Edit.swap(windowAt: $0, withWindowAt: $1) }),
         (1, window.map { Edit.replace(windowAt: $0) }),
-        (1, zip(Gen.int(in: -600...600), pick([Orientation?.none, .horizontal, .vertical]))
+        (1, zip(Gen.int(in: -600...600), oneOf([Orientation?.none, .horizontal, .vertical]))
             .map { Edit.resize(by: $0, along: $1) }),
         (1, Gen.always(Edit.balanceSizes)),
         (1, Gen.always(Edit.toggleFullscreen)),
@@ -287,16 +282,16 @@ private var treeEdits: Generator<Edit, some SendableSequenceType> {
         (6, Gen.always(Edit.insert)),
         (3, window.map { Edit.remove(windowAt: $0) }),
         (2, window.map { Edit.focus(windowAt: $0) }),
-        (1, zip(pick(directions), Gen.bool).map { Edit.focusToward($0, wrapping: $1) }),
-        (2, pick(directions).map { Edit.move($0) }),
-        (2, pick(directions).map { Edit.join($0) }),
+        (1, zip(oneOf(allDirections), Gen.bool).map { Edit.focusToward($0, wrapping: $1) }),
+        (2, oneOf(allDirections).map { Edit.move($0) }),
+        (2, oneOf(allDirections).map { Edit.join($0) }),
         (1, zip(window, window).map { Edit.swap(windowAt: $0, withWindowAt: $1) }),
-        (2, zip(window, window, pick(directions)).map { Edit.split(windowAt: $0, withWindowAt: $1, on: $2) }),
+        (2, zip(window, window, oneOf(allDirections)).map { Edit.split(windowAt: $0, withWindowAt: $1, on: $2) }),
         (1, window.map { Edit.replace(windowAt: $0) }),
-        (1, zip(Gen.int(in: -600...600), pick([Orientation?.none, .horizontal, .vertical]))
+        (1, zip(Gen.int(in: -600...600), oneOf([Orientation?.none, .horizontal, .vertical]))
             .map { Edit.resize(by: $0, along: $1) }),
-        (1, pick([LayoutMode.tiles, .accordion]).map { Edit.setMode($0) }),
-        (1, pick([ContainerOrientation.horizontal, .vertical, .auto]).map { Edit.setOrientation($0) }),
+        (1, oneOf([LayoutMode.tiles, .accordion]).map { Edit.setMode($0) }),
+        (1, oneOf([ContainerOrientation.horizontal, .vertical, .auto]).map { Edit.setOrientation($0) }),
         (1, Gen.always(Edit.balanceSizes)),
         (1, Gen.always(Edit.toggleFullscreen))
     )
@@ -306,14 +301,14 @@ private var columnBuildingEdits: Generator<Edit, some SendableSequenceType> {
     Gen.frequency(
         (5, Gen.always(Edit.insert)),
         (3, Gen.int(in: 0...5).map { Edit.focus(windowAt: $0) }),
-        (3, pick(directions).map { Edit.join($0) }),
-        (1, pick(directions).map { Edit.move($0) }),
+        (3, oneOf(allDirections).map { Edit.join($0) }),
+        (1, oneOf(allDirections).map { Edit.move($0) }),
         (1, Gen.int(in: 0...5).map { Edit.remove(windowAt: $0) })
     )
 }
 
 private var anyAlgorithm: Generator<TilingAlgorithm, some SendableSequenceType> {
-    Gen.frequency((1, templates), (1, pick(treeAlgorithms + [.scrolling])))
+    Gen.frequency((1, templates), (1, oneOf(treeAlgorithms + [.scrolling])))
 }
 
 private var switchingEdits: Generator<Edit, some SendableSequenceType> {
@@ -324,39 +319,10 @@ private var switchingEdits: Generator<Edit, some SendableSequenceType> {
     )
 }
 
-private func shape(_ container: Container) -> String {
-    let axis = switch container.orientation {
-    case .horizontal: "h"
-    case .vertical: "v"
-    case .auto: "*"
-    }
-    let children = container.children.map { node in
-        switch node {
-        case .window(let id): "\(id)"
-        case .container(let child): shape(child)
-        }
-    }
-    return (container.mode == .accordion ? "a" : "") + axis + "[" + children.joined(separator: " ") + "]"
-}
-
 private func allRatios(_ container: Container) -> [Double] {
     container.ratios + container.children.flatMap { node in
         if case .container(let child) = node { allRatios(child) } else { [Double]() }
     }
-}
-
-private func ratioViolation(_ container: Container) -> String? {
-    if container.ratios.count != container.children.count {
-        return "\(container.ratios.count) ratios for \(container.children.count) children"
-    }
-    if container.ratios.contains(where: { !($0 > 0) }) { return "ratios \(container.ratios) are not all positive" }
-    if !container.children.isEmpty, abs(container.ratios.reduce(0, +) - 1) > 1e-6 {
-        return "ratios \(container.ratios) do not sum to 1"
-    }
-    for case .container(let child) in container.children {
-        if let violation = ratioViolation(child) { return violation }
-    }
-    return nil
 }
 
 private func sameTree(_ first: Container, _ second: Container) -> Bool {
@@ -366,49 +332,7 @@ private func sameTree(_ first: Container, _ second: Container) -> Bool {
 }
 
 private func consistencyViolation(_ run: Run, _ layout: Layout) -> String? {
-    let workspace = run.workspace, windows = workspace.windows
-    if windows.sorted() != run.tiled.sorted() {
-        return "the tree holds \(windows), the tiled windows are \(run.tiled.sorted())"
-    }
-    if let focused = workspace.focused {
-        if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-    } else if !windows.isEmpty {
-        return "no window is focused among \(windows)"
-    }
-    if let violation = ratioViolation(workspace.root) { return violation }
-    if Set(layout.frames.keys) != run.tiled {
-        return "frames for \(layout.frames.keys.sorted()), the tiled windows are \(run.tiled.sorted())"
-    }
-    if layout.order.sorted() != windows.sorted() { return "stacking order \(layout.order) is not the windows \(windows)" }
-    for (id, frame) in layout.frames where frame.isNull || frame.isInfinite || frame.width.isNaN || frame.height.isNaN {
-        return "window \(id) has frame \(frame)"
-    }
-    return nil
-}
-
-private func hasAccordion(_ container: Container) -> Bool {
-    container.mode == .accordion || container.children.contains {
-        if case .container(let child) = $0 { hasAccordion(child) } else { false }
-    }
-}
-
-private func areaViolation(_ workspace: Workspace, _ layout: Layout) -> String? {
-    let frames = layout.frames
-    let area = workspace.gaps.inset(workspace.bounds).insetBy(dx: -1, dy: -1)
-    for (id, frame) in frames where !area.contains(frame) {
-        return "window \(id) at \(frame) leaves the workspace area \(area)"
-    }
-    guard workspace.fullscreen == nil, !hasAccordion(workspace.root) else { return nil }
-    let ids = frames.keys.sorted()
-    for (index, first) in ids.enumerated() {
-        for second in ids[(index + 1)...] {
-            let shared = frames[first]!.intersection(frames[second]!)
-            if !shared.isNull, shared.width > 1, shared.height > 1 {
-                return "tiles \(first) and \(second) overlap by \(shared)"
-            }
-        }
-    }
-    return nil
+    workspaceConsistencyViolation(run.workspace, tiled: run.tiled, layout: layout)
 }
 
 private func cellGeometryViolation(_ workspace: Workspace, _ grid: Grid, _ layout: Layout) -> String? {
@@ -634,8 +558,8 @@ struct FixedAndSwitchingPropertyTests {
 
     @Test func `Flattening or switching a tree that is not a fixed grid keeps its windows in tree order`() async {
         let algorithms: [TilingAlgorithm] = [.dwindle(.tiles), .dwindle(.accordion), .scrolling]
-        let input = plans(algorithm: pick(algorithms), edit: columnBuildingEdits, length: 0...12)
-        await propertyCheck(count: 1000, input: input, pick(algorithms)) { plan, other in
+        let input = plans(algorithm: oneOf(algorithms), edit: columnBuildingEdits, length: 0...12)
+        await propertyCheck(count: 1000, input: input, oneOf(algorithms)) { plan, other in
             recordFirstViolation(in: plan, maximumWindows: 6, emptiedIsRestored: hasItsEmptyTree) { _, run, _, _ in
                 var flattened = run.workspace, switched = run.workspace
                 flattened.flatten()

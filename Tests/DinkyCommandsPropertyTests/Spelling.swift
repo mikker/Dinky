@@ -281,7 +281,7 @@ private func querySpellings(text pieces: [String]) -> Generator<Spelling, some S
     return Gen.frequency((1, workspaces), (1, windows), (1, monitors))
 }
 
-func shellTexts() -> Generator<String, some SendableSequenceType> {
+private func shellTexts() -> Generator<String, some SendableSequenceType> {
     zip(oneOf(inkPieces + ["{"]), text(freePieces, of: 0...5)).map { $0.0 + $0.1 }
 }
 

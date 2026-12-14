@@ -44,21 +44,6 @@ private struct MasterScript: Sendable, CustomStringConvertible {
     }
 }
 
-private func outline(_ container: Container) -> String {
-    let axis = switch container.orientation {
-    case .horizontal: "h"
-    case .vertical: "v"
-    case .auto: "*"
-    }
-    let inner = container.children.map { node in
-        switch node {
-        case .window(let id): "\(id)"
-        case .container(let child): outline(child)
-        }
-    }
-    return (container.mode == .accordion ? "a" : "") + axis + "[" + inner.joined(separator: " ") + "]"
-}
-
 private func proportions(_ container: Container) -> String {
     let inner = zip(container.children, container.ratios).map { node, ratio in
         let share = "\((ratio * 1e6).rounded())"
@@ -162,7 +147,7 @@ private struct MasterSession {
             return workspace.focused == id && workspace.windows == before.windows ? nil : "focus(\(id)) left \(describe)"
         case .focusToward(let direction, let wrapping):
             workspace.focus(direction, wrapping: wrapping)
-            return outline(workspace.root) == outline(before.root) ? nil : "focusing changed the tree"
+            return shape(workspace.root) == shape(before.root) ? nil : "focusing changed the tree"
         case .move(let direction):
             let changed = workspace.move(direction)
             return moveViolation(changed, before)
@@ -176,7 +161,7 @@ private struct MasterSession {
             guard let id = window(at: index) else { return nil }
             let changed = workspace.resize(id, to: CGSize(width: width, height: height), moving: edge.map { [$0] } ?? [])
             if !changed, workspace.root != before.root { return "resize to a size returned false and changed the tree" }
-            return outline(workspace.root) == outline(before.root) ? nil : "resize to a size changed the tree's structure"
+            return shape(workspace.root) == shape(before.root) ? nil : "resize to a size changed the tree's structure"
         case .setLayout(let mode, let orientation):
             switch (mode, orientation) {
             case (let mode?, nil): workspace.setMode(mode)
@@ -238,7 +223,7 @@ private struct MasterSession {
     }
 
     private var describe: String {
-        "\(outline(workspace.root)), master \(workspace.masterWindow.map { "\($0)" } ?? "none"), focus \(workspace.focused.map { "\($0)" } ?? "none")"
+        "\(shape(workspace.root)), master \(workspace.masterWindow.map { "\($0)" } ?? "none"), focus \(workspace.focused.map { "\($0)" } ?? "none")"
     }
 
     private func settingsViolation(_ command: MasterCommand, _ before: Workspace) -> String? {
@@ -290,7 +275,7 @@ private struct MasterSession {
         guard before.isCanonicalMaster else { return nil }
         let expected = before.stacksAfterRemoving(id)
         if workspace.masterWindow != expected.master || workspace.stacks != expected.stacks {
-            return "removing \(id) from \(outline(before.root)) gave \(describe), expected master "
+            return "removing \(id) from \(shape(before.root)) gave \(describe), expected master "
                 + "\(String(describing: expected.master)) and stacks \(expected.stacks)"
         }
         if before.masterWindow == id, before.focused == id, workspace.focused != workspace.masterWindow {
@@ -313,7 +298,7 @@ private struct MasterSession {
 
     private func resizeViolation(_ changed: Bool, _ axis: Orientation?, _ before: Workspace) -> String? {
         if !changed, workspace.root != before.root { return "resize returned false and changed the tree" }
-        if outline(workspace.root) != outline(before.root) { return "resize changed the tree's structure" }
+        if shape(workspace.root) != shape(before.root) { return "resize changed the tree's structure" }
         guard before.isMasterTree else { return nil }
         let old = before.root.ratios, new = workspace.root.ratios
         if axis == .vertical, new != old { return "resize height changed the master's share: \(old) to \(new)" }
@@ -355,7 +340,7 @@ private struct MasterSession {
 
     private func balanceViolation(_ before: Workspace) -> String? {
         guard before.isMasterTree else { return nil }
-        if outline(workspace.root) != outline(before.root) { return "balancing changed the tree's structure" }
+        if shape(workspace.root) != shape(before.root) { return "balancing changed the tree's structure" }
         if let share = workspace.masterShare, abs(share - workspace.masterSize) > 1e-9 {
             return "balancing left the master a share of \(share), configured \(workspace.masterSize)"
         }
@@ -374,10 +359,10 @@ private struct MasterSession {
         if !workspace.isCanonicalMaster { return "flatten did not rebuild the master shape: \(describe)" }
         let expected = before.isMasterTree ? before.masterOrder : before.windows
         if workspace.masterOrder != expected {
-            return "flattening \(outline(before.root)) gave the master order \(workspace.masterOrder), expected \(expected)"
+            return "flattening \(shape(before.root)) gave the master order \(workspace.masterOrder), expected \(expected)"
         }
-        if before.isCanonicalMaster, outline(workspace.root) != outline(before.root) {
-            return "flattening \(outline(before.root)) rearranged it into \(outline(workspace.root))"
+        if before.isCanonicalMaster, shape(workspace.root) != shape(before.root) {
+            return "flattening \(shape(before.root)) rearranged it into \(shape(workspace.root))"
         }
         if let share = workspace.masterShare, abs(share - workspace.masterSize) > 1e-9 {
             return "flatten left the master a share of \(share), configured \(workspace.masterSize)"
@@ -407,16 +392,16 @@ private struct MasterSession {
             if workspace.masterWindow != focused { return "the focused window \(focused) did not become the master: \(describe)" }
             let others = order.filter { $0 != focused }
             if !templateOrder, workspace.masterOrder != [focused] + others {
-                return "switching \(outline(before.root)) to master stacked \(workspace.masterOrder), expected \([focused] + others)"
+                return "switching \(shape(before.root)) to master stacked \(workspace.masterOrder), expected \([focused] + others)"
             }
             let inAccordions = others.filter { before.container(of: $0)?.mode == .accordion }.count
             let mode: LayoutMode = inAccordions * 2 > others.count ? .accordion : .tiles
             return workspace.stackMode == mode ? nil : "the stack became \(workspace.stackMode) with \(inAccordions) of \(others.count) windows in accordions"
         case .dwindle where before.isMaster:
             if workspace.root.mode != before.stackMode { return "leaving master for dwindle gave \(workspace.root.mode), the stack was \(before.stackMode)" }
-            return workspace.windows == order ? nil : "leaving \(outline(before.root)) for dwindle gave \(workspace.windows), expected \(order)"
+            return workspace.windows == order ? nil : "leaving \(shape(before.root)) for dwindle gave \(workspace.windows), expected \(order)"
         case .scrolling where before.isMaster:
-            return workspace.windows == order ? nil : "leaving \(outline(before.root)) for scrolling gave \(workspace.windows), expected \(order)"
+            return workspace.windows == order ? nil : "leaving \(shape(before.root)) for scrolling gave \(workspace.windows), expected \(order)"
         default:
             return nil
         }
@@ -437,8 +422,8 @@ private struct MasterSession {
         }
         var cycled = workspace
         for next in [MasterSide.left, .right, .center, before.masterSide] { cycled.setMasterSide(next) }
-        return outline(cycled.root) == outline(before.root) ? nil
-            : "cycling the sides turned \(outline(before.root)) into \(outline(cycled.root))"
+        return shape(cycled.root) == shape(before.root) ? nil
+            : "cycling the sides turned \(shape(before.root)) into \(shape(cycled.root))"
     }
 
     private func swapWithMasterViolation(_ changed: Bool, _ before: Workspace) -> String? {
@@ -449,7 +434,7 @@ private struct MasterSession {
               let top = before.stacks.last?.first else {
             return changed || workspace.root != before.root ? "swap-with-master changed a tree with nothing to swap" : nil
         }
-        if !changed { return "swap-with-master did nothing in \(outline(before.root))" }
+        if !changed { return "swap-with-master did nothing in \(shape(before.root))" }
         let promoted = focused == master ? top : focused
         if workspace.masterWindow != promoted { return "swap-with-master made \(String(describing: workspace.masterWindow)) the master, expected \(promoted)" }
         if !isSwap(of: focused, from: before.windows, to: workspace.windows) {
@@ -463,44 +448,14 @@ private struct MasterSession {
     }
 }
 
-private func ratioFault(_ container: Container) -> String? {
-    if container.ratios.count != container.children.count {
-        return "\(container.ratios.count) ratios for \(container.children.count) children"
-    }
-    if container.ratios.contains(where: { !($0 > 0) }) { return "ratios \(container.ratios) are not all positive" }
-    if !container.children.isEmpty, abs(container.ratios.reduce(0, +) - 1) > 1e-6 {
-        return "ratios \(container.ratios) do not sum to 1"
-    }
-    for case .container(let child) in container.children {
-        if let fault = ratioFault(child) { return fault }
-    }
-    return nil
-}
-
 private func windowFault(_ session: MasterSession) -> String? {
-    let workspace = session.workspace, windows = workspace.windows
-    if windows.sorted() != session.tiled.sorted() {
-        return "the tree holds \(windows), the tiled windows are \(session.tiled.sorted())"
+    let workspace = session.workspace, layout = workspace.layout()
+    if let fault = workspaceConsistencyViolation(workspace, tiled: session.tiled, layout: layout) { return fault }
+    if let focused = workspace.focused, workspace.root.mostRecentWindow != focused {
+        return "the tree's most recent window is \(String(describing: workspace.root.mostRecentWindow)), the focus is on \(focused)"
     }
-    if let focused = workspace.focused {
-        if !windows.contains(focused) { return "focused window \(focused) is not in the tree" }
-        if workspace.root.mostRecentWindow != focused {
-            return "the tree's most recent window is \(String(describing: workspace.root.mostRecentWindow)), the focus is on \(focused)"
-        }
-    } else if !windows.isEmpty {
-        return "no window is focused among \(windows)"
-    }
-    if let fault = ratioFault(workspace.root) { return fault }
-    let layout = workspace.layout()
-    if Set(layout.frames.keys) != session.tiled {
-        return "frames for \(layout.frames.keys.sorted()), the tiled windows are \(session.tiled.sorted())"
-    }
-    if layout.order.sorted() != windows.sorted() { return "stacking order \(layout.order) is not the windows \(windows)" }
     if layout.order.first != workspace.focused {
         return "the focused window \(String(describing: workspace.focused)) is not frontmost in \(layout.order)"
-    }
-    for (id, frame) in layout.frames where frame.isNull || frame.isInfinite || frame.width.isNaN || frame.height.isNaN {
-        return "window \(id) has frame \(frame)"
     }
     return nil
 }
@@ -509,14 +464,14 @@ private func shapeFault(_ session: MasterSession) -> String? {
     let workspace = session.workspace
     guard workspace.isMaster else { return nil }
     if workspace.windows.isEmpty {
-        return workspace.root == Container(.horizontal) ? nil : "an empty master workspace kept the root \(outline(workspace.root))"
+        return workspace.root == Container(.horizontal) ? nil : "an empty master workspace kept the root \(shape(workspace.root))"
     }
     guard workspace.isMasterTree else {
         var tidied = workspace
         tidied.normalize()
-        return outline(tidied.root) == outline(workspace.root) ? nil : "the plain tree \(outline(workspace.root)) is not tidy: \(outline(tidied.root))"
+        return shape(tidied.root) == shape(workspace.root) ? nil : "the plain tree \(shape(workspace.root)) is not tidy: \(shape(tidied.root))"
     }
-    guard let master = workspace.masterWindow else { return "a master-shaped tree has no master: \(outline(workspace.root))" }
+    guard let master = workspace.masterWindow else { return "a master-shaped tree has no master: \(shape(workspace.root))" }
     let order = workspace.masterOrder
     if order.first != master || order.sorted() != workspace.windows.sorted() {
         return "the master order \(order) does not list \(workspace.windows) once with the master \(master) first"
@@ -530,12 +485,6 @@ private func shapeFault(_ session: MasterSession) -> String? {
     return allowed.contains(open) ? nil : "\(open) stacks are open for \(workspace.windows.count) windows on the \(workspace.masterSide)"
 }
 
-private func hasAccordion(_ container: Container) -> Bool {
-    container.mode == .accordion || container.children.contains {
-        if case .container(let child) = $0 { hasAccordion(child) } else { false }
-    }
-}
-
 private func isCrowded(_ workspace: Workspace) -> Bool {
     workspace.tiledLayout().containerRects.contains { path, rect in
         let container = workspace.root.container(at: path), axis = container.axis(in: rect), count = container.children.count
@@ -545,30 +494,17 @@ private func isCrowded(_ workspace: Workspace) -> Bool {
 }
 
 private func frameFault(_ session: MasterSession) -> String? {
-    let workspace = session.workspace, frames = workspace.layout().frames
+    let workspace = session.workspace, layout = workspace.layout(), frames = layout.frames
     guard !workspace.isScrolling, !isCrowded(workspace) else { return nil }
     let pressed = workspace.minimumSizes.keys.contains(where: session.tiled.contains)
     for (id, frame) in frames where !pressed && !(frame.width >= 1 && frame.height >= 1) {
         return "window \(id) has frame \(frame)"
     }
-    let whole = workspace.gaps.inset(workspace.bounds), area = whole.insetBy(dx: -1, dy: -1)
-    for (id, frame) in frames where !area.contains(frame) {
-        return "window \(id) at \(frame) leaves the workspace area \(area)"
-    }
+    let whole = workspace.gaps.inset(workspace.bounds)
     if workspace.isMaster, frames.count == 1, let (id, frame) = frames.first, frame != whole {
         return "the lone window \(id) has \(frame), not the whole area \(whole)"
     }
-    guard workspace.fullscreen == nil, !hasAccordion(workspace.root) else { return nil }
-    let ids = frames.keys.sorted()
-    for (index, first) in ids.enumerated() {
-        for second in ids[(index + 1)...] {
-            let shared = frames[first]!.intersection(frames[second]!)
-            if !shared.isNull, shared.width > 1, shared.height > 1 {
-                return "tiles \(first) and \(second) overlap by \(shared)"
-            }
-        }
-    }
-    return nil
+    return areaViolation(workspace, layout)
 }
 
 private func sideFault(_ session: MasterSession) -> String? {
@@ -617,8 +553,6 @@ private func recordFirstFault(in script: MasterScript, _ faults: [(MasterSession
     }
 }
 
-private let masterDirections: [Direction] = [.left, .right, .up, .down]
-
 private let masterDisplays = [
     CGRect(x: 0, y: 0, width: 1600, height: 900),
     CGRect(x: 1600, y: -300, width: 1080, height: 1920),
@@ -639,16 +573,12 @@ private let otherAlgorithms: [TilingAlgorithm] = [
     .fixed(rows: 2, columns: 1, expand: .accordion),
 ]
 
-private func pick<Value: Sendable>(_ values: [Value]) -> Generator<Value, some SendableSequenceType> {
-    Gen.int(in: values.indices).map { values[$0] }
-}
-
 private func masterScripts(sizes: [Double], algorithms: [TilingAlgorithm]) -> Generator<MasterScript, some SendableSequenceType> {
     let window = Gen.int(in: 0...8)
-    let direction = pick(masterDirections)
-    let mode = pick([LayoutMode?.none, .tiles, .accordion])
-    let orientation = pick([ContainerOrientation?.none, .vertical, .horizontal, .auto])
-    let extent = pick([0, 150, 400, 700, 1200, 2000])
+    let direction = oneOf(allDirections)
+    let mode = oneOf([LayoutMode?.none, .tiles, .accordion])
+    let orientation = oneOf([ContainerOrientation?.none, .vertical, .horizontal, .auto])
+    let extent = oneOf([0, 150, 400, 700, 1200, 2000])
     let edit = Gen.frequency(
         (4, Gen.always(MasterCommand.insert)),
         (2, window.map { MasterCommand.remove(windowAt: $0) }),
@@ -662,34 +592,34 @@ private func masterScripts(sizes: [Double], algorithms: [TilingAlgorithm]) -> Ge
         (2, Gen.always(MasterCommand.swapWithMaster))
     )
     let sizing = Gen.frequency(
-        (2, zip(Gen.int(in: -2000...2000), pick([Orientation?.none, .horizontal, .vertical]))
+        (2, zip(Gen.int(in: -2000...2000), oneOf([Orientation?.none, .horizontal, .vertical]))
             .map { MasterCommand.resize(by: $0, along: $1) }),
-        (1, zip(window, extent, extent, pick([Direction?.none] + masterDirections))
+        (1, zip(window, extent, extent, oneOf([Direction?.none] + allDirections))
             .map { MasterCommand.resizeTo(windowAt: $0, width: $1, height: $2, moving: $3) }),
         (1, Gen.always(MasterCommand.balanceSizes)),
-        (1, pick(sizes).map { MasterCommand.setMasterSize($0) }),
+        (1, oneOf(sizes).map { MasterCommand.setMasterSize($0) }),
         (1, zip(window, extent, extent).map { MasterCommand.setMinimumSize(windowAt: $0, width: $1, height: $2) }),
         (1, Gen.always(MasterCommand.clearMinimumSizes)),
-        (1, pick(masterDisplays).map { MasterCommand.setBounds($0) })
+        (1, oneOf(masterDisplays).map { MasterCommand.setBounds($0) })
     )
     let arrangement = Gen.frequency(
         (2, zip(mode, orientation).map { MasterCommand.setLayout($0, $1) }),
         (1, Gen.always(MasterCommand.toggleFullscreen)),
         (1, Gen.always(MasterCommand.flatten)),
-        (1, pick(algorithms).map { MasterCommand.setAlgorithm($0) }),
-        (2, pick(masterSides).map { MasterCommand.setMasterSide($0) })
+        (1, oneOf(algorithms).map { MasterCommand.setAlgorithm($0) }),
+        (2, oneOf(masterSides).map { MasterCommand.setMasterSide($0) })
     )
     let command = Gen.frequency((14, edit), (7, sizing), (7, arrangement))
-    return zip(pick(masterDisplays), pick(masterGaps), Gen.bool, pick(algorithms), pick(masterSides), pick(sizes),
+    return zip(oneOf(masterDisplays), oneOf(masterGaps), Gen.bool, oneOf(algorithms), oneOf(masterSides), oneOf(sizes),
                command.array(of: 0...40))
         .map { MasterScript(bounds: $0.0, gaps: $0.1, autoOrientAccordions: $0.2, algorithm: $0.3, side: $0.4, size: $0.5, commands: $0.6) }
 }
 
 private func brokenShapeScripts() -> Generator<MasterScript, some SendableSequenceType> {
-    let join = zip(Gen.int(in: 0...8), pick(masterDirections)).map { [MasterCommand.focus(windowAt: $0), .join($1)] }
-    let rebuild = pick([MasterCommand.flatten, .setMasterSide(.left), .setMasterSide(.right), .setMasterSide(.center),
+    let join = zip(Gen.int(in: 0...8), oneOf(allDirections)).map { [MasterCommand.focus(windowAt: $0), .join($1)] }
+    let rebuild = oneOf([MasterCommand.flatten, .setMasterSide(.left), .setMasterSide(.right), .setMasterSide(.center),
                         .setAlgorithm(.dwindle(.tiles)), .setAlgorithm(.scrolling), .setAlgorithm(.master)])
-    return zip(pick(masterDisplays), pick([TilingAlgorithm.master, .scrolling, .dwindle(.tiles)]), pick(masterSides),
+    return zip(oneOf(masterDisplays), oneOf([TilingAlgorithm.master, .scrolling, .dwindle(.tiles)]), oneOf(masterSides),
                Gen.int(in: 2...7), join.array(of: 1...4), rebuild)
         .map { bounds, algorithm, side, windows, joins, rebuild in
             MasterScript(bounds: bounds, gaps: .zero, autoOrientAccordions: false, algorithm: algorithm, side: side, size: 0.6,
