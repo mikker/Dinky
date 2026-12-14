@@ -26,6 +26,7 @@
 - `--format` accepts a combining character right after a variable, such as the keycap in `%{workspace}️⃣`, instead of failing with "unclosed '%{'" (#112, thanks @sndrgrdn).
 - Quitting the focused app refocuses the workspace's next tile when macOS brings Finder's desktop to the front with no Finder window open (#119, reported by @g0ben).
 - Leaving Mission Control no longer follows spurious app activations to another workspace or stalls workspace switching while the overview finishes closing (#121, thanks @sndrgrdn).
+- A config value of one unquoted character, such as `default-layout = x`, is reported as an error instead of crashing dinky (#122, thanks @sndrgrdn).
 
 ## 0.32
 

@@ -354,6 +354,37 @@ struct ConfigTests {
         assertError("[accordion]\norientation = 'sideways'\n", path: "accordion.orientation", line: 2, contains: "'auto', 'keep'")
     }
 
+    @Test func `A bare word is not a value`() {
+        for toml in ["default-layout = x\n", "default-layout = tiles\n", "[mode.main]\nalt-h = x\n",
+                     "[borders]\nexclude-apps = [x]\n", "[[rules]]\ntitle = test\nrun = 'layout floating'\n"] {
+            let error = #expect(throws: ConfigError.self, "\(toml)") { try Config.parse(toml) }
+            if let error { #expect("\(error)".contains("Invalid value"), "\(error)") }
+        }
+    }
+
+    @Test func `A number or date is not a string`() {
+        assertError("[[rules]]\napp-id = 1.1\nrun = 'layout floating'\n", path: "rules[0].app-id", line: 2, contains: "expected a string")
+        assertError("[[rules]]\ntitle = 1979-05-21\nrun = 'layout floating'\n", path: "rules[0].title", line: 2, contains: "expected a string")
+        assertError("default-layout = nan\n", path: "default-layout", line: 1, contains: "expected a string")
+        assertError("[borders]\nexclude-apps = [1.1]\n", path: "borders.exclude-apps", line: 2, contains: "expected a list of strings")
+        assertError("[hooks]\nstartup = [1979-05-21]\n", path: "hooks.startup", line: 2, contains: "command string")
+    }
+
+    @Test func `A last line without a line break reads like any other`() throws {
+        #expect(try Config.parse("[borders]\nwidth = 0").borders.width == 0)
+        #expect(try Config.parse("[borders]\nactive-width = 0").borders.activeWidth == 0)
+        assertError("fullscreen-width = 0", path: "fullscreen-width", line: 1, contains: "0.1 to 1")
+        for toml in ["workspaces = +", "workspaces = -", "fullscreen-width = n", "fullscreen-width = +in"] {
+            let error = #expect(throws: ConfigError.self, "\(toml)") { try Config.parse(toml) }
+            if let error { #expect("\(error)".contains("(Line 1) Invalid value"), "\(error)") }
+        }
+    }
+
+    @Test func `A config held in an NSString loads`() throws {
+        let toml = NSString(string: "# café\nworkspaces = 3\n") as String
+        #expect(try Config.parse(toml).workspaces == 3)
+    }
+
     @Test func `Negative sizes load as written, with warnings`() throws {
         // Older dinky loaded these values as written, so they still do; the warning suggests 0.
         let inner = try Config.parse("[gaps]\ninner = -4\n")
