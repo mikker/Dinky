@@ -6,8 +6,11 @@ for dinky's animations to finish (at least 0.8 s) and reads `dinky debug-state`,
 An animation still running after 3 s is a violation. Invariants are checked on the second
 state (what was only late is noted as "settled late"), and anything that moved between the two, with nothing
 happening, is a "spontaneous shift". Native runs continue after violations. Virtual runs stop on the first
-failed settled transition; the first five steps exercise switch, activation, move, disable and re-enable.
-Virtual runs of 50+ steps exit 2 if directional focus or layout went untested.
+failed settled transition; their first steps exercise switch, `open -a` activation, real Cmd-Tab and Dock clicks
+to TextEdit with its windows all parked and then shown, move, disable and re-enable (VirtualFuzzer.PREFIX).
+A direct switch (Cmd-Tab, Dock click) must stay on a workspace showing a TextEdit window, else land on its most
+recent window's, focus that window, and pass through no other workspace. Virtual runs of 50+ steps exit 2 if
+directional focus or layout went untested. Cmd-Tab and Dock clicks need the guest's Accessibility grant for ssh.
 
     python3 fuzz.py --seed 1 --steps 150 --dinky ~/dinky-fuzz
     python3 fuzz.py --seed 1 --steps 150 --virtual     # single display, default rules and follow-app-activation
@@ -17,7 +20,7 @@ Two changes from the first post-command poll through idle count as a loop. With 
 first switch to an empty workspace and launch TextEdit within 300 ms, before the normal seeded steps.
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import argparse, json, os, random, subprocess, sys, time
 
 APPS = {"com.apple.TextEdit", "com.apple.finder", "com.apple.Safari"}
@@ -78,6 +81,102 @@ for _ in 0..<(Int(CommandLine.arguments[2]) ?? 1) {
     }
 }
 """
+# Direct app switches, as a hand makes them (virtual runs). `front` prints the frontmost app's bundle id.
+# `cmdtab <bundle-id>`: Cmd down (a flagsChanged event, which dinky's tap watches for the commit), Tab until the
+# app is selected in the switcher (its place read from the Dock's AXProcessSwitcherList; one Tab, the last app
+# used, when that list is not exposed), Cmd up. `dock <bundle-id>`: a left click at the centre of the app's Dock
+# tile (Dock AXList > AXDockItem by title). Both wait up to 2 s for macOS to make the app frontmost, exit 1 if not.
+SWITCH = os.path.expanduser("~/dinky-fuzz-switch")
+SWITCH_SOURCE = """
+import AppKit
+import ApplicationServices
+import Foundation
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    exit(1)
+}
+func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
+func app(_ id: String) -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: id).first }
+func attribute(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success ? value : nil
+}
+func children(_ e: AXUIElement) -> [AXUIElement] { attribute(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+func dockLists() -> [AXUIElement] {
+    guard AXIsProcessTrusted() else { fail("not trusted for Accessibility") }
+    guard let dock = app("com.apple.dock") else { fail("the Dock is not running") }
+    return children(AXUIElementCreateApplication(dock.processIdentifier)).filter {
+        attribute($0, kAXRoleAttribute) as? String == "AXList"
+    }
+}
+func tab() {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: down)!
+        e.flags = .maskCommand
+        e.post(tap: .cghidEventTap)
+        usleep(40_000)
+    }
+}
+func command(_ down: Bool) {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: down)!
+    e.type = .flagsChanged
+    e.flags = down ? .maskCommand : []
+    e.post(tap: .cghidEventTap)
+    usleep(60_000)
+}
+func landed(_ id: String) {
+    // frontmostApplication only updates as the run loop delivers NSWorkspace's notifications.
+    for _ in 0..<40 where front() != id { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    if front() != id { fail("\\(id) did not become frontmost (frontmost: \\(front()))") }
+}
+
+let args = CommandLine.arguments
+if args.count < 2 || args[1] == "front" { print(front()); exit(0) }
+let target = args[2]
+guard let name = app(target)?.localizedName else { fail("\\(target) is not running") }
+if args[1] == "cmdtab" {
+    if front() == target { fail("\\(target) is already frontmost") }
+    command(true)
+    tab()
+    usleep(300_000)
+    var tabs = 1
+    if let list = dockLists().first(where: { attribute($0, kAXSubroleAttribute) as? String == "AXProcessSwitcherList" }) {
+        let titles = children(list).map { attribute($0, kAXTitleAttribute) as? String ?? "" }
+        guard let i = titles.firstIndex(of: name), i > 0 else { command(false); fail("\\(name) not in switcher \\(titles)") }
+        for _ in 1..<i { tab() }
+        tabs = i
+        print("switcher \\(titles)")
+    } else {
+        print("no switcher list exposed: one Tab")
+    }
+    usleep(150_000)
+    command(false)
+    landed(target)
+    print("Cmd-Tab x\\(tabs) to \\(name)")
+} else if args[1] == "dock" {
+    let items = dockLists().filter { attribute($0, kAXSubroleAttribute) as? String != "AXProcessSwitcherList" }
+        .flatMap(children)
+    guard let item = items.first(where: {
+        attribute($0, kAXSubroleAttribute) as? String == "AXApplicationDockItem" && attribute($0, kAXTitleAttribute) as? String == name
+    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }),
+          let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { fail("no Dock tile for \\(name)") }
+    var origin = CGPoint.zero, size = CGSize.zero
+    AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+    AXValueGetValue(s as! AXValue, .cgSize, &size)
+    let centre = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    let click: [(CGEventType, useconds_t)] = [(.mouseMoved, 150_000), (.leftMouseDown, 80_000), (.leftMouseUp, 0)]
+    for (type, pause) in click {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: centre, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(pause)
+    }
+    landed(target)
+    print("Dock click on \\(name) at \\(Int(centre.x)),\\(Int(centre.y))")
+} else {
+    fail("usage: switch front | cmdtab <bundle-id> | dock <bundle-id>")
+}
+"""
+TEXTEDIT = "com.apple.TextEdit"
 
 
 class Fuzzer:
@@ -536,6 +635,23 @@ def available(w):
     return w["normal"] and not w["minimized"] and not w["hidden"]
 
 
+def activation_expectation(s, pid, recent):
+    """Where a direct switch to app `pid` (Cmd-Tab, Dock click) should land, as (workspaces, window): with a window
+    of the app shown on the current workspace, stay there, on its most recent window if that is one of them, else
+    on any of them; with all its windows parked, go to the workspace of its most recent window and focus that, or,
+    with no most recent window known, to any workspace it has a window on. `recent` maps a pid to the window last
+    seen focused, macOS's main window for the app. None when the app has no window to activate."""
+    here = active(s)
+    mine = {w["id"]: w["virtual-workspace"] for w in s["windows"]
+            if w["pid"] == pid and available(w) and w["virtual-workspace"]}
+    if not mine: return None
+    last = recent.get(pid) if recent.get(pid) in mine else None
+    if here in mine.values():
+        return frozenset({here}), last if last and mine[last] == here else None
+    if last: return frozenset({mine[last]}), last
+    return frozenset(mine.values()), None
+
+
 def check_virtual(s, coverage=None):
     v = {}
     d, spaces = s["displays"][0], s["virtual-workspaces"]
@@ -610,6 +726,15 @@ class Intent:
     enabled: bool = True
     activate: int = None
     layout: tuple = None
+    among: frozenset = None  # a direct switch: the workspaces it may land on
+    target: int = None  # and the window it should focus, when known
+    direct: str = None  # "cmdtab" or "dock"
+    start: dict = field(default=None, repr=False)  # the state just before the switch, when the action read one
+
+    def check_trace(self, origin, spaces):
+        """A direct switch lands once: it stays, or leaves `origin` for its final workspace and stays there."""
+        if not self.direct or not spaces or spaces in ([spaces[-1]], [origin, spaces[-1]]): return {}
+        return {("bounce", self.direct): f"{self.direct} from workspace {origin} went {' -> '.join(map(str, spaces))}"}
 
     def check(self, before, after, coverage=None):
         v = check_virtual(after, coverage)
@@ -651,6 +776,12 @@ class Intent:
                     v["successor", self.move[0]] = f"expected focus in {remaining}, got {focused}"
         if self.activate and (focused not in visible or windows[focused]["pid"] != self.activate):
             v["activation", self.activate] = f"activation did not focus app pid {self.activate}"
+        if self.direct and coverage is not None:
+            coverage[f"{self.direct}-{'shown' if self.among and active(before) in self.among else 'parked'}"] += 1
+        if self.among and active(after) not in self.among:
+            v["switch", 0] = f"expected workspace in {sorted(self.among)}, got {active(after)}"
+        if self.target and focused != self.target:
+            v["activation-target", self.target] = f"expected focus on most recent window {self.target}, got {focused}"
         old_classes = {p["id"]: p["floating"] for p in before["placements"]}
         classes = {p["id"]: p["floating"] for p in after["placements"]}
         for w in before["windows"]:
@@ -688,9 +819,53 @@ def active_tree(s):
 class VirtualFuzzer(Fuzzer):
     """Fail fast: once a transition fails we no longer know which windows to act on."""
     virtual = True
+    # Steps 1-11; 12 and 13 then focus and lay out when they can. Every switch here goes from workspace 1, with
+    # all documents on it, to an empty one, so the first Cmd-Tab and Dock click find TextEdit's windows all parked,
+    # and the second of each finds them shown.
+    PREFIX = ["switch", "activate", "switch", "cmdtab", "switch", "dock", "cmdtab", "dock", "move", "recover", "resume"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.recent = {}  # pid -> the window last seen focused
 
     def visible(self, s):
         return self.windows(s, lambda w: available(w) and w["virtual-workspace"] == active(s))
+
+    def note_focus(self, s):
+        w = next((w for w in s["windows"] if w["id"] == s["focused"]), None)
+        if w: self.recent[w["pid"]] = w["id"]
+
+    def front(self):
+        """The frontmost app's bundle id, unrecorded."""
+        try:
+            return subprocess.run([self.tool(SWITCH, SWITCH_SOURCE), "front"], capture_output=True, text=True,
+                                  timeout=10).stdout.strip()
+        except subprocess.TimeoutExpired:
+            return ""
+
+    def direct(self, s, how, pid, at_front):
+        """Activates TextEdit as a hand does, by Cmd-Tab or a Dock click. macOS only activates an app that is not
+        frontmost, so when TextEdit is, Cmd-Tab to Finder first (it has no windows in virtual runs, so nothing
+        follows) and read the state again; with `at_front`, a Dock click goes to the frontmost TextEdit as is."""
+        self.tool(SWITCH, SWITCH_SOURCE)
+        intent = Intent(here=None, activate=pid, direct=how, start=s)
+        if self.front() == TEXTEDIT and not (how == "dock" and at_front):
+            if not self.run(SWITCH, "cmdtab", "com.apple.finder"): return intent, False
+            time.sleep(0.8)
+            away = self.state()
+            if away is None: return intent, False
+            if active(away) != active(s):
+                self.history.append(f"Cmd-Tab to windowless Finder moved workspace {active(s)} -> {active(away)}")
+                return intent, False
+            intent.start = s = away
+        expected = activation_expectation(s, pid, self.recent)
+        if not expected:
+            self.history.append(f"{how}: no TextEdit window to activate")
+            return intent, False
+        intent.among, intent.target = expected
+        self.history.append(f"{how} from workspace {active(s)}: expect workspace {'/'.join(map(str, sorted(intent.among)))}, "
+                            f"focus {intent.target or 'any shown TextEdit window'}")
+        return intent, self.run(SWITCH, how, TEXTEDIT)
 
     def action(self, s, step, last=False):
         # Always exercise parking, activation from an empty workspace, move and disable/rescue.
@@ -710,13 +885,14 @@ class VirtualFuzzer(Fuzzer):
         if layouts: choices.append("layout")
         if targets: choices.append("focus")
         if minimized: choices += ["restore"] * 3
-        if docs: choices += ["activate"] * 3
+        if docs: choices += ["activate"] * 3 + ["cmdtab"] * 3 + ["dock"] * 2
         if self.count(s) < MAX_WINDOWS: choices += ["open"] * 3
         if visible and self.count(s) > MIN_WINDOWS: choices += ["close"] * 2
-        prefix = ["switch", "activate", "move", "recover", "resume"]
+        prefix = self.PREFIX
         name = prefix[step - 1] if step <= len(prefix) else self.rng.choice(choices)
-        if step == 6 and targets: name = "focus"
-        if step == 7 and layouts: name = "layout"
+        if last and name == "recover": name = "switch"  # never end disabled
+        if step == len(prefix) + 1 and targets: name = "focus"
+        if step == len(prefix) + 2 and layouts: name = "layout"
         if not s["enabled"]: name = "resume"
         intent = Intent(here=here)
         if name in ("switch", "rapid"):
@@ -730,8 +906,11 @@ class VirtualFuzzer(Fuzzer):
             intent.here = next(iter(keys)) if len(keys) == 1 else None
             intent.activate = docs[0]["pid"]
             return intent, self.run("open", "-a", "TextEdit")
+        if name in ("cmdtab", "dock"):
+            at_front = self.rng.random() < 0.25 and step > len(prefix)
+            return self.direct(s, name, docs[0]["pid"], at_front)
         if name == "move":
-            handoff = step == 3 and s["focused"] in ids
+            handoff = step == prefix.index("move") + 1 and s["focused"] in ids
             i = s["focused"] if handoff else self.rng.choice(visible)["id"]
             target = self.rng.choice(others)
             intent.move = i, target
@@ -802,6 +981,7 @@ class VirtualFuzzer(Fuzzer):
             initial["setup", 0] = f"need {MIN_WINDOWS} visible TextEdit documents on workspace 1"
         self.report(0, initial, s, s)
         if initial: return 1
+        self.note_focus(s)
         for step in range(0 if quick_launch else 1, steps + 1):
             start = len(self.history)
             intent, ok = self.quick_launch(s) if step == 0 else self.action(s, step, last=step == steps)
@@ -810,14 +990,17 @@ class VirtualFuzzer(Fuzzer):
             if not early or not idle:
                 self.died(step)
                 return 1
-            checked = intent.check(s, idle, coverage)
+            before = intent.start or s
+            checked = intent.check(before, idle, coverage)
+            checked.update(intent.check_trace(active(before), spaces))
             if not ok: checked["command", 0] = "quick launch probe failed" if step == 0 else "command failed"
             if stuck or idle["animating"]: checked["animation", 0] = "animation stuck"
             if len(spaces) >= 3: checked["loop", 0] = f"workspace loop {spaces}"
             if idle["enabled"]: checked.update(self.shifts(early, idle))
-            self.report(step, checked, s, idle)
+            self.report(step, checked, before, idle)
             if checked: return 1
             s = idle
+            self.note_focus(s)
         return self.finish(steps, coverage)
 
     def finish(self, steps, coverage):

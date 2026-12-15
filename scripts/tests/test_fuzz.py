@@ -39,7 +39,31 @@ def pair():
     return s
 
 
+def on(s, key, focused=None):
+    """`s` with workspace `key` shown: its windows restored, every other one parked, `focused` focused."""
+    s = copy.deepcopy(s)
+    area = s["displays"][0]["visible-area"]
+    s["virtual-workspaces"].update(active={"vm": key}, visible=[key])
+    s["virtual-workspaces"]["homes"].setdefault(str(key), "vm")
+    for w in s["windows"]:
+        shown = w["virtual-workspace"] == key
+        w["live-frame"] = area if shown else [998, 690, 1000, 700]
+        w["parking-plan"] = None if shown else [998, 723, 1000, 700]
+    s["focused"] = s["raw-focused"] = focused or 0
+    return s
+
+
 class VirtualProperties(unittest.TestCase):
+    def setUp(self):
+        # Never compile or run the event helper here: it reads and drives the real desktop.
+        for name, value in [("tool", Mock(side_effect=lambda path, source: path)), ("front", Mock(return_value=fuzz.TEXTEDIT))]:
+            patcher = patch.object(fuzz.VirtualFuzzer, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        sleep = patch.object(fuzz.time, "sleep")  # the direct switches' pauses
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
     def test_mode_guard_precedes_setup_side_effects(self):
         for cls, mode in [(fuzz.VirtualFuzzer, False), (fuzz.Fuzzer, True)]:
             runner = cls(1, "unused")
@@ -167,14 +191,14 @@ class VirtualProperties(unittest.TestCase):
         runner = fuzz.VirtualFuzzer(1, "unused")
         runner.cli = Mock(return_value=True)
         s = pair()
-        focus, ok = runner.action(s, 6)
+        focus, ok = runner.action(s, 12)
         self.assertTrue(ok)
         runner.cli.assert_called_with("focus", "right", "--wrap-around")
         self.assertIn(("follow", 12), focus.check(s, s))
         after = copy.deepcopy(s)
         after["focused"] = after["raw-focused"] = after["trees"][0]["focused"] = 12
         self.assertEqual({}, focus.check(s, after))
-        layout, ok = runner.action(s, 7)
+        layout, ok = runner.action(s, 13)
         self.assertTrue(ok)
         i, mode = layout.layout
         runner.cli.assert_called_with("layout", "accordion", "--window-id", i)
@@ -187,7 +211,7 @@ class VirtualProperties(unittest.TestCase):
         runner.cli = Mock(return_value=True)
         before = pair()
         before["focused"] = before["raw-focused"] = before["trees"][0]["focused"] = 12
-        move, _ = runner.action(before, 3)
+        move, _ = runner.action(before, 9)
         runner.cli.assert_called_with("move-window-to-workspace", 2, "--window-id", 12)
         after = snapshot()
         self.assertEqual({}, move.check(before, after))
@@ -237,6 +261,7 @@ class VirtualProperties(unittest.TestCase):
     def test_focus_boundaries_are_not_test_targets(self):
         runner = fuzz.VirtualFuzzer(1, "unused")
         runner.cli = runner.run = runner.mouse = runner.open_doc = Mock(return_value=True)
+        runner.state = Mock(return_value=snapshot())
         for step in range(6, 100):
             intent, _ = runner.action(snapshot(), step)
             self.assertFalse(intent.focus and not intent.move)
@@ -246,15 +271,116 @@ class VirtualProperties(unittest.TestCase):
             runner = fuzz.VirtualFuzzer(123, "dinky")
             runner.run = Mock(return_value=True)
             runner.mouse = runner.open_doc = Mock(return_value=True)
-            for step in range(1, 151): runner.action(pair(), step)
+            runner.state = Mock(return_value=pair())
+            with patch.object(fuzz.time, "sleep"):
+                for step in range(1, 151): runner.action(pair(), step)
             return [call[0] for call in runner.run.call_args_list]
         commands = trace()
         self.assertEqual(commands, trace())
-        self.assertEqual([c[:2] for c in commands[:5]], [("dinky", "workspace"), ("open", "-a"),
-                         ("dinky", "move-window-to-workspace"), ("dinky", "enable"), ("dinky", "enable")])
+        away, to = (fuzz.SWITCH, "cmdtab", "com.apple.finder"), lambda how: (fuzz.SWITCH, how, fuzz.TEXTEDIT)
+        self.assertEqual([c[:2] if c[0] != fuzz.SWITCH else c for c in commands[:15]], [
+            ("dinky", "workspace"), ("open", "-a"), ("dinky", "workspace"), away, to("cmdtab"),
+            ("dinky", "workspace"), away, to("dock"), away, to("cmdtab"), away, to("dock"),
+            ("dinky", "move-window-to-workspace"), ("dinky", "enable"), ("dinky", "enable")])
         self.assertEqual({c[1] for c in commands if c[0] == "dinky"},
                          {"workspace", "move-window-to-workspace", "focus", "layout", "enable", "debug"})
-        self.assertTrue(all(c[0] in ("dinky", "open") for c in commands))
+        self.assertEqual({c[1] for c in commands[15:] if c[0] == fuzz.SWITCH}, {"cmdtab", "dock"})
+        self.assertTrue(all(c[0] in ("dinky", "open", fuzz.SWITCH) for c in commands))
+
+    def test_short_runs_never_end_disabled(self):
+        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner.cli = Mock(return_value=True)
+        intent, _ = runner.action(pair(), fuzz.VirtualFuzzer.PREFIX.index("recover") + 1, last=True)
+        self.assertTrue(intent.enabled)
+        runner.cli.assert_called_with("workspace", 2)
+
+    def test_activation_expectation(self):
+        s = snapshot()  # 11 shown on 1, 12 parked on 2
+        expect = fuzz.activation_expectation
+        self.assertEqual((frozenset({1}), 11), expect(s, 7, {7: 11}))
+        # The most recent window is parked but a sibling is shown here: stay, on any shown window.
+        self.assertEqual((frozenset({1}), None), expect(s, 7, {7: 12}))
+        self.assertEqual((frozenset({1}), None), expect(s, 7, {}))
+        empty = on(s, 3)
+        self.assertEqual((frozenset({2}), 12), expect(empty, 7, {7: 12}))
+        self.assertEqual((frozenset({1}), 11), expect(empty, 7, {7: 11}))
+        self.assertEqual((frozenset({1, 2}), None), expect(empty, 7, {7: 99}))  # gone: any of its workspaces
+        empty["windows"][1]["minimized"] = True
+        self.assertEqual((frozenset({1}), None), expect(empty, 7, {7: 12}))
+        self.assertIsNone(expect(empty, 8, {}))
+
+    def test_direct_switch_postconditions(self):
+        before = on(snapshot(), 3)
+        self.assertEqual({}, fuzz.check_virtual(before))
+        intent = fuzz.Intent(activate=7, among=frozenset({2}), target=12, direct="cmdtab", start=before)
+        good = on(before, 2, focused=12)
+        coverage = fuzz.Counter()
+        self.assertEqual({}, intent.check(before, good, coverage))
+        self.assertEqual(1, coverage["cmdtab-parked"])
+        self.assertIn(("switch", 0), intent.check(before, on(before, 1, focused=11)))
+        self.assertIn(("activation-target", 12), intent.check(before, on(before, 1, focused=11)))
+        self.assertIn(("activation", 7), intent.check(before, before))  # stayed on the empty workspace
+        parked = copy.deepcopy(good)
+        parked["focused"] = parked["raw-focused"] = 11  # keyboard focus on the parked document
+        self.assertTrue({("focus", 11), ("activation", 7)} <= intent.check(before, parked).keys())
+        lost = copy.deepcopy(good)
+        for collection in ("windows", "placements", "trees"): lost[collection].pop(0)
+        self.assertIn(("lost", 11), intent.check(before, lost))
+        # Shown here: stay and focus it.
+        shown = fuzz.Intent(activate=7, among=frozenset({1}), target=11, direct="dock")
+        here = on(snapshot(), 1, focused=11)
+        coverage = fuzz.Counter()
+        self.assertEqual({}, shown.check(here, here, coverage))
+        self.assertEqual(1, coverage["dock-shown"])
+        self.assertIn(("switch", 0), shown.check(here, on(here, 2, focused=12)))
+
+    def test_direct_switch_lands_once(self):
+        intent = fuzz.Intent(direct="dock")
+        for spaces in ([1], [2], [1, 2]):
+            self.assertEqual({}, intent.check_trace(1, spaces), spaces)
+        for spaces in ([2, 1], [1, 2, 1], [2, 1, 2], [1, 2, 3]):
+            self.assertIn(("bounce", "dock"), intent.check_trace(1, spaces), spaces)
+        self.assertEqual({}, fuzz.Intent().check_trace(1, [2, 1]))  # only direct switches are held to it
+
+    def test_direct_switch_steps_away_from_a_frontmost_textedit(self):
+        before, away = pair(), on(pair(), 2)
+        for front, at_front, how, calls in [
+                (fuzz.TEXTEDIT, False, "cmdtab", [("cmdtab", "com.apple.finder"), ("cmdtab", fuzz.TEXTEDIT)]),
+                ("com.apple.finder", False, "cmdtab", [("cmdtab", fuzz.TEXTEDIT)]),
+                (fuzz.TEXTEDIT, True, "dock", [("dock", fuzz.TEXTEDIT)]),
+                (fuzz.TEXTEDIT, True, "cmdtab", [("cmdtab", "com.apple.finder"), ("cmdtab", fuzz.TEXTEDIT)])]:
+            runner = fuzz.VirtualFuzzer(1, "dinky")
+            runner.run, runner.front, runner.state = Mock(return_value=True), Mock(return_value=front), Mock(return_value=away)
+            runner.recent = {7: 12}
+            with patch.object(fuzz.time, "sleep"):
+                intent, ok = runner.direct(away, how, 7, at_front)
+            self.assertTrue(ok)
+            self.assertEqual([(fuzz.SWITCH, *c) for c in calls], [c[0] for c in runner.run.call_args_list])
+            self.assertEqual((frozenset({1}), 12, how), (intent.among, intent.target, intent.direct))
+            self.assertIs(away, intent.start)
+        # Cmd-Tab to windowless Finder must not change workspace.
+        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner.run, runner.state = Mock(return_value=True), Mock(return_value=on(pair(), 2))
+        with patch.object(fuzz.time, "sleep"):
+            self.assertFalse(runner.direct(before, "cmdtab", 7, False)[1])
+        runner.run.assert_called_once_with(fuzz.SWITCH, "cmdtab", "com.apple.finder")
+        self.assertIn("moved workspace 1 -> 2", runner.history[-1])
+
+    def test_prefix_direct_switches_from_an_empty_workspace_expect_the_most_recent_window(self):
+        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner.run, runner.front = Mock(return_value=True), Mock(return_value="com.apple.finder")
+        s = pair()
+        runner.note_focus(s)
+        empty = on(s, 2)
+        for step, how in [(4, "cmdtab"), (6, "dock")]:
+            intent, ok = runner.action(empty, step)
+            self.assertTrue(ok)
+            self.assertEqual((how, frozenset({1}), 11), (intent.direct, intent.among, intent.target))
+        for step, how in [(7, "cmdtab"), (8, "dock")]:
+            intent, _ = runner.action(on(s, 1, focused=12), step)
+            self.assertEqual((how, frozenset({1}), 11), (intent.direct, intent.among, intent.target))
+        runner.note_focus(on(s, 1, focused=12))
+        self.assertEqual({7: 12}, runner.recent)
 
     def test_post_command_trace_includes_animation_polls_and_idle(self):
         def trace(*keys):
