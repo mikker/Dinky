@@ -17,7 +17,6 @@ enum Dispatcher {
                 case .moveWindowToWorkspace(let target, let follow):
                     return explicitMove(target, follow: follow, id: nil, completion: completion)
                 case .targetWindow(let id, .moveWindowToWorkspace(let target, let follow)):
-                    if let error = validateTarget(id) { return completion(error) }
                     return explicitMove(target, follow: follow, id: id, completion: completion)
                 default: break
                 }
@@ -246,7 +245,11 @@ enum Dispatcher {
     private static func explicitMove(_ target: WorkspaceTarget, follow: Bool, id: WindowID?,
                                      completion: @escaping (Reply) -> Void) {
         let switcher = SpaceSwitcher.shared
-        guard !switcher.movingWindow else { return completion(.error("Workspace move in progress.")) }
+        guard !switcher.movingWindow, !WorkspaceMove.Worker.shared.busy,
+              !SpaceDragGesture.gate.busy, !SpaceDragGesture.gate.isolatingShortcut else {
+            return completion(.error("Workspace move in progress."))
+        }
+        if let id, let error = validateTarget(id) { return completion(error) }
         let wid = id ?? focusedWindowID()
         let n: Int
         do {
@@ -266,7 +269,7 @@ enum Dispatcher {
         }
         let move = WorkspaceMove(window: window.identity, source: source, target: space, uuid: display.uuid,
                                  number: n, follow: follow)
-        guard !app.swiping, !SpaceDragGesture.gate.busy, !app.hotkeys.spaceDragHeld else {
+        guard !app.swiping, !app.hotkeys.spaceDragHeld else {
             return completion(.error("Space drag in progress."))
         }
         guard move.eligible() else {
@@ -411,9 +414,10 @@ enum Dispatcher {
 
     /// Moves a window to a Space and waits for it to arrive: the bridged move is asynchronous, and callers
     /// act on the window's new place. Nil on success, else the error to answer.
-    static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String) -> Reply? {
+    static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String,
+                     canDispatch: (() -> Bool)? = nil) -> Reply? {
         var ids = [wid]
-        guard dinky_move_windows_to_space(&ids, 1, space) else {
+        guard dinky_move_windows_to_space_if(&ids, 1, space, canDispatch) else {
             return .error(moveFailureMessage(window: wid, destination: destination, dispatched: false,
                                              sourceSpace: source, currentSpace: source))
         }

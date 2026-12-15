@@ -321,6 +321,7 @@ enum SpaceDragGesture {
         task.standardError = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         task.terminationHandler = { _ in exited.signal() }
+        try poll() // Process setup can outlive cancellation.
         try task.run()
         let deadline = ProcessInfo.processInfo.systemUptime + (key == nil ? 5 : 2.5)
         do {

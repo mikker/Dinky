@@ -55,6 +55,69 @@ struct WorkspaceMoveTests {
         gate.end()
     }
 
+    enum Stall: CaseIterable { case bridge, point, drag }
+
+    @MainActor @Test(arguments: Stall.allCases) func deadlineAnswersBeforeWorkerExits(_ stall: Stall) async {
+        let worker = WorkspaceMove.Worker()
+        let gate = SpaceDragGesture.Gate()
+        let generation = gate.generation
+        let release = DispatchSemaphore(value: 0)
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        func block() {
+            signal.yield(())
+            #expect(release.wait(timeout: .now() + 5) == .success)
+        }
+        let attempt = WorkspaceMove.Attempt(bridge: {
+            if stall == .bridge { block() }
+            return .error("bridge")
+        }, eligible: { true }, point: {
+            #expect(stall != .bridge)
+            if stall == .point { block() }
+            return .zero
+        }, prepare: { #expect(stall == .drag) }, drag: { _ in
+            #expect(stall == .drag)
+            try gate.begin(expected: generation)
+            defer { gate.end() }
+            block()
+            try gate.press(down: { Issue.record("late press") }, up: { _ in })
+        })
+        var expire: (() -> Void)?
+        var replies = [Reply]()
+        let task = worker.start(attempt, cancel: gate.cancel, schedule: { expire = $0 }, finish: { _, _, _ in
+            Issue.record("late result reached reconciliation")
+        }) { reply in
+            #expect(Thread.isMainThread)
+            #expect(worker.busy)
+            replies.append(reply)
+        }
+        var iterator = entered.makeAsyncIterator()
+        _ = await iterator.next()
+        expire?()
+        expire?()
+        #expect(gate.generation == generation + 1)
+        #expect(worker.busy)
+        #expect(replies.count == 1 && replies.first?.ok == false)
+        var rejected = false
+        worker.start(attempt, cancel: {}, schedule: { _ in Issue.record("admitted overlapping move") },
+                     finish: { _, _, _ in Issue.record("overlapping finish") }, completion: { rejected = !$0.ok })
+        #expect(rejected)
+        release.signal()
+        await task.value
+        #expect(!worker.busy && !gate.busy)
+        #expect(replies.count == 1)
+    }
+
+    @MainActor @Test func settledMoveDisarmsDeadlineBeforeNextMove() async {
+        let worker = WorkspaceMove.Worker()
+        var expire: (() -> Void)?
+        var replies = [Reply]()
+        let attempt = WorkspaceMove.Attempt(bridge: { nil }, eligible: { true }, point: { nil }, prepare: {}, drag: { _ in })
+        await worker.start(attempt, cancel: { Issue.record("cancelled a later move") }, schedule: { expire = $0 },
+                           finish: { _, _, answer in answer(.ok("done")) }, completion: { replies.append($0) }).value
+        expire?()
+        #expect(replies.count == 1 && replies.first?.ok == true)
+    }
+
     enum Scenario: CaseIterable { case bridge, staleSource, noPoint, lostFocus, gesture, interrupted }
 
     @MainActor @Test(arguments: Scenario.allCases) func onlyRetryAStableFailure(_ scenario: Scenario) async {

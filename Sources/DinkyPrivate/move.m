@@ -30,6 +30,12 @@ bool dinky_can_move_windows(void)
 
 bool dinky_move_windows_to_space(const uint32_t *windowIDs, int count, uint64_t spaceID)
 {
+    return dinky_move_windows_to_space_if(windowIDs, count, spaceID, nil);
+}
+
+bool dinky_move_windows_to_space_if(const uint32_t *windowIDs, int count, uint64_t spaceID,
+                                    bool (^canDispatch)(void))
+{
     SLSPerformAsynchronousBridgedWindowManagementOperationFn perform = dinky_dispatcher();
     if (!perform) {
         fputs("move: SLSPerformAsynchronousBridgedWindowManagementOperation not found in SkyLight symtab\n", stderr);
@@ -54,6 +60,7 @@ bool dinky_move_windows_to_space(const uint32_t *windowIDs, int count, uint64_t 
         return false;
     }
 
+    if (canDispatch && !canDispatch()) return false;
     perform((__bridge void *)operation);
     return true;
 }
