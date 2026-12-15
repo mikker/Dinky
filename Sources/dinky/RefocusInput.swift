@@ -76,9 +76,12 @@ struct FocusDeparture {
         if to != 0 { ignored = nil }
     }
 
-    mutating func cancel(focused: UInt32, input: RefocusInput) {
+    /// A command supersedes a loss already observed. One that moves focus off `leaving` also owns that window's
+    /// departure on this input, even one already under way. A command that leaves focus where it is owns nothing:
+    /// its window's later close or minimize, with no input between, still left focus behind.
+    mutating func cancel(leaving: UInt32 = 0, input: RefocusInput) {
         loss = nil
-        ignored = (focused, input)
+        if leaving != 0 { ignored = (leaving, input) }
     }
 
     mutating func forget(_ id: UInt32) {

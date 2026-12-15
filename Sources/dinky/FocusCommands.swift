@@ -104,7 +104,7 @@ extension Dispatcher {
     /// Focuses `window`, or, with none, makes `display` the focused one until a window takes focus, and takes the
     /// keyboard off any window on another Space.
     static func focus(_ display: Display, window: WindowID?) -> Reply {
-        AppState.shared.coordinator?.cancelRefocus()
+        AppState.shared.coordinator?.cancelRefocus(movingFocus: window == nil)
         if let window { return focus(window: window) }
         focusDesktop(of: display)
         let model = AppState.shared.displays

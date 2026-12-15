@@ -114,7 +114,7 @@ struct FocusDepartureTests {
 
     @Test func explicitFocusCancelsEvenBeforeTheCloseAndFocusEventsArrive() {
         var loss = FocusDeparture()
-        loss.cancel(focused: 3, input: input)
+        loss.cancel(leaving: 3, input: input)
         #expect(!loss.hadFocus(3, focused: 3, input: input))
         loss.changed(from: 3, to: 5, input: input, departed: true)
         #expect(!loss.hadFocus(3, focused: 5, input: input))
@@ -122,9 +122,28 @@ struct FocusDepartureTests {
 
     @Test func focusingTheSameWindowDoesNotSuppressItsNextCloseCommand() {
         var loss = FocusDeparture()
-        loss.cancel(focused: 3, input: input)
+        loss.cancel(leaving: 3, input: input)
         let close = RefocusInput(counts: [2, 2, 3, 4, 5])
         #expect(loss.hadFocus(3, focused: 3, input: close))
+    }
+
+    @Test func aCommandThatKeepsFocusDoesNotHideALaterCloseWithNoInputBetween() {
+        // Before any focus change, as when the workspace has no other window.
+        var close = FocusDeparture()
+        close.cancel(input: input)
+        #expect(close.hadFocus(3, focused: 3, input: input))
+        // After macOS redirected the keyboard to a parked window, which reads as none.
+        var redirect = FocusDeparture()
+        redirect.cancel(input: input)
+        redirect.changed(from: 3, to: 0, input: input, departed: true)
+        #expect(redirect.hadFocus(3, focused: 0, input: input))
+    }
+
+    @Test func aCommandSupersedesALossAlreadyObserved() {
+        var loss = FocusDeparture()
+        loss.changed(from: 3, to: 0, input: input)
+        loss.cancel(input: input)
+        #expect(!loss.hadFocus(3, focused: 0, input: input))
     }
 
     @Test func anotherWindowEndsOwnershipEvenIfItAlsoLosesFocus() {

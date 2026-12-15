@@ -59,6 +59,7 @@ final class Coordinator {
     var refreshWindow: (WindowID) -> Window?
     var readLiveFrame: (WindowID) -> CGRect?
     var readFocusedWindow: () -> WindowID = { dinky_border_focused_window() }
+    var readRefocusInput: () -> RefocusInput = { .current }
     var focusHandler: ((WindowID) -> Void)?
     var focusDesktopHandler: ((Display) -> Void)?
     var applyLayoutHandler: ((UInt64, Layout, [WindowID: pid_t]) -> Void)?
@@ -114,7 +115,7 @@ final class Coordinator {
     private var minimizedIDs: Set<WindowID> = []
     /// The check that focuses another window after the focused one closed or was minimized. See `scheduleRefocus`.
     private var refocusCheck: DispatchWorkItem?
-    private var refocus: FocusRepair?
+    private(set) var refocus: FocusRepair?
     /// Trees to place without gliding the next time they are applied: after displays come or go, apps have
     /// moved the windows of Spaces that were not on screen to frames of their own, and a glide from there
     /// would only show the mess.
@@ -297,7 +298,7 @@ final class Coordinator {
 
     // MARK: Events
 
-    private func handle(_ event: WindowEvent) {
+    func handle(_ event: WindowEvent) {
         if presentingVirtual {
             if event.change == .removed, let window = event.window {
                 forget(window.id, identity: window.identity)
@@ -627,8 +628,9 @@ final class Coordinator {
     /// Focuses a window, raising it and activating its app. For a moment after, focus events that still
     /// report the previous window are ignored, so they do not pull the trees back to it.
     func focus(_ id: WindowID) {
-        cancelRefocus()
-        guard let window = model.windows[id], !isParked(id) else { return }
+        let window = isParked(id) ? nil : model.windows[id]
+        cancelRefocus(movingFocus: window != nil && id != lastFocused)
+        guard let window else { return }
         focusing = (id, Date() + 0.5)
         displays.focusOverride = nil
         if let virtualWorkspaces, let key = virtualWorkspaces.key(for: window.identity) {
@@ -652,7 +654,7 @@ final class Coordinator {
             // Before the override goes: a new window can take focus before it shows. See Adoption.swift.
             displayBeforeFocus = displays.focusedDisplay(window: lastFocused)?.uuid
             if !deferring {
-                let input = RefocusInput.current
+                let input = readRefocusInput()
                 let previous = dinky_window_info(lastFocused)
                 focusDeparture.changed(from: lastFocused, to: id, input: input,
                                        departed: !previous.exists || previous.isMinimized)
@@ -682,7 +684,7 @@ final class Coordinator {
         if removed || !window.isMinimized { minimizedIDs.remove(window.id) }
         defer { if removed || minimized { focusDeparture.forget(window.id) } }
         guard removed || minimized else { return nil }
-        let current = RefocusInput.current
+        let current = readRefocusInput()
         guard let placement = placements[window.id],
               focusDeparture.hadFocus(window.id, focused: focusOwner, input: current) else { return nil }
         let space: UInt64?
@@ -697,10 +699,12 @@ final class Coordinator {
                                                   display: display(forWorkspace: space)?.uuid), removed: removed, input: current)
     }
 
-    /// A focus command takes precedence even when it focuses an empty display and never changes the key window.
-    func cancelRefocus() {
+    /// A focus command, Space switch or workspace change takes precedence over a pending repair, even when it focuses
+    /// an empty display and never changes the key window. Only one `movingFocus` off the focused window also owns that
+    /// window's departure: one that leaves it focused must not hide its later close from repair.
+    func cancelRefocus(movingFocus: Bool = false) {
         clearRefocus()
-        focusDeparture.cancel(focused: lastFocused, input: .current)
+        focusDeparture.cancel(leaving: movingFocus ? lastFocused : 0, input: readRefocusInput())
     }
 
     private func clearRefocus() {
@@ -744,7 +748,7 @@ final class Coordinator {
             guard enabled, !MissionControl.shared.active, isWorkspaceVisible(space), displays.focusOverride == nil,
                   !CGEventSource.buttonState(.combinedSessionState, button: .left),
                   let target = refocusTarget(leaving: id, space: space),
-                  request.allows(keyboard: keyboardWindow(), input: .current) else { return }
+                  request.allows(keyboard: keyboardWindow(), input: readRefocusInput()) else { return }
             switch target {
             case .window(let target):
                 guard let pid = model.windows[target]?.pid, let app = NSRunningApplication(processIdentifier: pid),

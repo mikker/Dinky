@@ -1076,6 +1076,75 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.refocusTarget(leaving: minimized.id, space: 3) == .desktop(f.displayA))
     }
 
+    /// Documents A and B on workspace 1, optionally a sibling moved to workspace 2, and B focused. Their ids are far
+    /// above WindowServer's, so live reads report them gone, as after a close. No input arrives throughout.
+    private func departureFixture(sibling: Bool) throws -> (Fixture, a: Window, b: Window, sibling: Window?) {
+        let input = RefocusInput(counts: Array(1...8))
+        let frame = CGRect(x: 100, y: 100, width: 500, height: 400)
+        let setup = try Fixture()
+        let a = setup.makeWindow(id: 3_900_001, frame: frame)
+        let b = setup.makeWindow(id: 3_900_002, frame: frame)
+        let s = sibling ? setup.makeWindow(id: 3_900_003, frame: frame) : nil
+        let windows = [a, b] + (s.map { [$0] } ?? [])
+        let f = try Fixture(windows: windows)
+        f.coordinator.readRefocusInput = { input }
+        f.model.observe { [unowned f] event in f.coordinator.handle(event) }
+        for window in windows {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addTiled(window, to: 1)
+        }
+        if let s { try #require(f.run(.moveWindowToWorkspace(.number(2), follow: false), focusedWindow: s.id).ok) }
+        f.coordinator.readFocusedWindow = { b.id }
+        f.coordinator.reconcile()
+        try #require(f.coordinator.lastFocused == b.id)
+        return (f, a, b, s)
+    }
+
+    /// `move-window-to-workspace 2 --window-id B --follow`, then macOS confirms B still has the keyboard.
+    private func followFocusedWindow(_ f: Fixture, a: Window, b: Window) throws {
+        try #require(f.run(.moveWindowToWorkspace(.number(2), follow: true), focusedWindow: b.id).ok)
+        try #require(f.virtualWorkspaces.current(on: f.displayA) == 2)
+        try #require(f.coordinator.isParked(a.id))
+        f.coordinator.reconcile()
+        try #require(f.coordinator.lastFocused == b.id)
+    }
+
+    @Test func aCommandThatKeepsFocusStillRepairsItsWindowsLaterCloseToASibling() throws {
+        let (f, a, b, sibling) = try departureFixture(sibling: true)
+        try followFocusedWindow(f, a: a, b: b)
+        // Closed later by a script: macOS hands the keyboard to parked A, which reads as no window here.
+        f.coordinator.readFocusedWindow = { a.id }
+        f.coordinator.reconcile()
+        #expect(f.coordinator.lastFocused == 0)
+        f.model.refresh(b.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus?.leaving.id == b.id)
+        #expect(f.coordinator.refocus?.leaving.space == 2)
+        #expect(f.coordinator.refocusTarget(leaving: b.id, space: 2) == .window(sibling!.id))
+    }
+
+    @Test func aCommandThatKeepsFocusStillRepairsItsWindowsLaterCloseOnAnEmptyWorkspace() throws {
+        let (f, a, b, _) = try departureFixture(sibling: false)
+        try followFocusedWindow(f, a: a, b: b)
+        // The close arrives before any focus change.
+        f.model.refresh(b.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus?.leaving.id == b.id)
+        #expect(f.coordinator.refocusTarget(leaving: b.id, space: 2) == .desktop(f.displayA))
+    }
+
+    @Test(arguments: [false, true])
+    func aFocusCommandStillClaimsADepartureAlreadyUnderWay(focusObservedFirst: Bool) throws {
+        let (f, a, b, _) = try departureFixture(sibling: false)
+        // B is already closing when the user focuses A, on the same input.
+        f.coordinator.focus(a.id)
+        if focusObservedFirst {
+            f.coordinator.readFocusedWindow = { a.id }
+            f.coordinator.reconcile()
+            try #require(f.coordinator.lastFocused == a.id)
+        }
+        f.model.refresh(b.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus == nil)
+    }
+
     @Test func nativeSpacesLeaveAnEmptySpaceToMacOS() {
         let display = Display(uuid: "native", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
                               visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,
