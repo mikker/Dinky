@@ -42,6 +42,18 @@ struct VirtualParkingJournalTests {
         deinit { try? FileManager.default.removeItem(at: directory) }
     }
 
+    @Test func persistedOwnerPinsItsTimestampSource() throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let owner = try #require(Journal.Owner.resolve(pid: pid, bundleID: "dev", launchDate: nil))
+        let data = try JSONEncoder().encode(owner)
+        let recorded = try JSONDecoder().decode(Journal.Owner.self, from: data)
+        #expect(Journal.Owner.resolve(pid: pid, bundleID: "dev", launchDate: Date(), recorded: recorded) == owner)
+        #expect(Journal.Owner.resolve(pid: -1, bundleID: "dev", launchDate: nil) == nil)
+
+        let legacy = Journal.Owner(pid: pid, bundleID: "dev", launched: Date())
+        #expect(Journal.Owner.resolve(pid: pid, bundleID: "dev", launchDate: nil, recorded: legacy) == nil)
+    }
+
     @Test func durableBeforeMoveAndIdempotentAfterMove() throws {
         let f = Fixture(), journal = try f.open(), original = f.frame
         try journal.record([f.request])

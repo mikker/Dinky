@@ -14,6 +14,24 @@ final class VirtualParkingJournal {
         let pid: pid_t
         let bundleID: String?
         let launched: Date
+        // Older journals used Launch Services. Never compare dates from different clocks/sources.
+        var usesKernelStart: Bool? = nil
+
+        static func resolve(pid: pid_t, bundleID: String?, launchDate: Date?, recorded: Owner? = nil) -> Owner? {
+            // Apps started directly (e.g. a development build) may have no launchDate.
+            // Pin the source on subsequent reads, even across a crash and restart.
+            let useKernel = recorded == nil ? launchDate == nil : recorded?.usesKernelStart == true
+            if useKernel {
+                var info = proc_bsdinfo()
+                let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+                guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                      info.pbi_pid == pid, info.pbi_start_tvsec > 0 else { return nil }
+                let start = Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+                return Owner(pid: pid, bundleID: bundleID, launched: start, usesKernelStart: true)
+            }
+            guard let launchDate else { return nil }
+            return Owner(pid: pid, bundleID: bundleID, launched: launchDate)
+        }
     }
 
     struct Entry: Codable, Equatable {
@@ -32,7 +50,7 @@ final class VirtualParkingJournal {
 
     private let url: URL
     private let model: WindowModel
-    private let read: Read
+    private let read: (UInt32, Owner?) -> (owner: Owner, frame: CGRect)?
     private let lookup: Lookup
     private let isGone: (Entry) -> Bool
     private(set) var entries: [UInt32: Entry] = [:]
@@ -46,7 +64,7 @@ final class VirtualParkingJournal {
         self.model = model
         self.url = url
         if let read {
-            self.read = read
+            self.read = { id, _ in read(id) }
             self.isGone = isGone ?? { read($0.id) == nil }
         } else {
             self.read = Self.liveWindow
@@ -69,7 +87,7 @@ final class VirtualParkingJournal {
         var next = entries
         for request in requests {
             let window = request.window, id = window.id
-            guard model.windows[id]?.identity == window.identity, let live = read(id),
+            guard model.windows[id]?.identity == window.identity, let live = read(id, entries[id]?.owner),
                   live.owner.pid == window.pid, live.owner.bundleID == window.bundleID,
                   live.owner.launched <= window.identity.firstSeen else { throw Failure.invalidRecord(id) }
             if let old = next[id] {
@@ -132,7 +150,7 @@ final class VirtualParkingJournal {
                 next[id] = nil
                 continue
             }
-            guard let live = read(id), matches(entry, live.owner),
+            guard let live = read(id, entry.owner), matches(entry, live.owner),
                   !Self.isStillParked(live: live.frame, entry: entry, displays: displays),
                   Self.isMeaningfullyOnScreen(live.frame, displays: displays) else { continue }
             next[id] = nil
@@ -151,34 +169,34 @@ final class VirtualParkingJournal {
         let group = DispatchGroup()
         for entry in entries.values {
             guard !isGone(entry),
-                  let live = read(entry.id), matches(entry, live.owner),
+                  let live = read(entry.id, entry.owner), matches(entry, live.owner),
                   Self.isStillParked(live: live.frame, entry: entry, displays: displays),
                   let target = VirtualParking.restore(entry.original, source: entry.source, displays: displays),
                   DispatchTime.now() < deadline else { continue }
             DispatchQueue.global(qos: .userInitiated).async(group: group) { [lookup, read] in
                 guard let write = lookup(entry.owner, entry.id),
-                      let now = read(entry.id), now.owner == entry.owner,
+                      let now = read(entry.id, entry.owner), now.owner == entry.owner,
                       Self.isStillParked(live: now.frame, entry: entry, displays: displays),
                       DispatchTime.now() < deadline else { return }
                 // Move first: a timeout between calls must not strand a resized window offscreen
                 // at a frame the next rescue can no longer recognize.
                 write(.position(target.origin))
                 let moveDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
-                var moved = read(entry.id)
+                var moved = read(entry.id, entry.owner)
                 while DispatchTime.now() < moveDeadline {
                     if let current = moved, current.owner == entry.owner,
                        !Self.isStillParked(live: current.frame, entry: entry, displays: displays) {
                         break
                     }
                     Thread.sleep(forTimeInterval: 0.02)
-                    moved = read(entry.id)
+                    moved = read(entry.id, entry.owner)
                 }
                 guard target.size != now.frame.size, let moved, moved.owner == entry.owner,
                       !Self.isStillParked(live: moved.frame, entry: entry, displays: displays),
                       DispatchTime.now() < deadline else { return }
                 write(.size(target.size))
                 let sizeDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
-                var resized = read(entry.id)
+                var resized = read(entry.id, entry.owner)
                 while DispatchTime.now() < sizeDeadline {
                     if let current = resized, current.owner == entry.owner,
                        !Self.isStillParked(live: current.frame, entry: entry, displays: displays),
@@ -186,7 +204,7 @@ final class VirtualParkingJournal {
                         break
                     }
                     Thread.sleep(forTimeInterval: 0.02)
-                    resized = read(entry.id)
+                    resized = read(entry.id, entry.owner)
                 }
             }
         }
@@ -226,15 +244,22 @@ final class VirtualParkingJournal {
 
     private static func windowIsGone(_ entry: Entry) -> Bool {
         let info = dinky_window_info(entry.id)
-        guard info.exists else { return true }
-        return NSRunningApplication(processIdentifier: entry.owner.pid)?.launchDate != entry.owner.launched
+        guard info.exists, info.pid == entry.owner.pid else { return true }
+        // An unavailable timestamp is not evidence the process has exited.
+        guard let current = processOwner(info.pid, recorded: entry.owner) else { return false }
+        return current.launched != entry.owner.launched
     }
 
-    private static func liveWindow(_ id: UInt32) -> (owner: Owner, frame: CGRect)? {
+    private static func processOwner(_ pid: pid_t, recorded: Owner?) -> Owner? {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        return Owner.resolve(pid: pid, bundleID: app.bundleIdentifier, launchDate: app.launchDate, recorded: recorded)
+    }
+
+    private static func liveWindow(_ id: UInt32, recorded: Owner?) -> (owner: Owner, frame: CGRect)? {
         let info = dinky_window_info(id)
         guard info.exists, info.parentID == 0, info.level == 0, info.isDocument, !info.isMinimized,
-              let app = NSRunningApplication(processIdentifier: info.pid), let launched = app.launchDate else { return nil }
-        return (Owner(pid: info.pid, bundleID: app.bundleIdentifier, launched: launched), info.frame)
+              let owner = processOwner(info.pid, recorded: recorded) else { return nil }
+        return (owner, info.frame)
     }
 
     private static func writer(_ owner: Owner, _ id: UInt32) -> ((Write) -> Void)? {

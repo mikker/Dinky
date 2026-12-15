@@ -366,6 +366,25 @@ struct VirtualCoordinatorTests {
         #expect(f.focusedIDs == [w1.id])
     }
 
+    @Test func nextAndPreviousWithDirectlyLaunchedApp() throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let frame = CGRect(x: 38, y: 42, width: 800, height: 600)
+        let window = Window(identity: .init(id: 4012, pid: pid, firstSeen: Date()),
+                            appName: "Dev", bundleID: "dev", frame: frame,
+                            level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [window])
+        f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+        f.addFloating(window)
+        f.owners[window.id] = VirtualParkingJournal.Owner.resolve(pid: pid, bundleID: "dev", launchDate: nil)
+
+        #expect(f.run(.workspace(.next)).ok)
+        #expect(f.coordinator.isParked(window.id))
+        #expect(f.journal.entries[window.id]?.original == frame)
+        #expect(f.run(.workspace(.prev)).ok)
+        #expect(f.liveFrames[window.id] == frame)
+        #expect(f.journal.entries.isEmpty)
+    }
+
     @Test func rollbackOnParkingReadbackFailureUnwindsAndRestoresLogicalState() throws {
         let frame1 = CGRect(x: 0, y: 24, width: 600, height: 776)
         let frame2 = CGRect(x: 600, y: 24, width: 600, height: 776)

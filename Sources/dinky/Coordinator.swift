@@ -912,6 +912,7 @@ final class Coordinator {
                     ?? displays.display(containing: window.frame)?.uuid
                     ?? currentDisplays.first?.uuid ?? ""
                 guard let plan = VirtualParking.plan(window.frame, source: sourceUUID, displays: currentDisplays) else {
+                    print("\(stamp()) virtual: no safe parking spot for window \(id) at \(window.frame)")
                     return false
                 }
                 let floating = placements[id]?.floating ?? true
@@ -924,14 +925,19 @@ final class Coordinator {
                 do {
                     try journal.record(requests)
                 } catch {
+                    print("\(stamp()) virtual: parking journal rejected batch: \(error)")
                     return false
                 }
 
                 let parkJobs = planned.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.plan.frame) }
                 let observed = syncMovePositions(parkJobs)
                 let allAccepted = planned.allSatisfy { item in
-                    guard let actual = observed[item.window.id] else { return false }
-                    return item.plan.accepts(actual, displays: currentDisplays)
+                    let actual = observed[item.window.id]
+                    guard let frame = actual, item.plan.accepts(frame, displays: currentDisplays) else {
+                        print("\(stamp()) virtual: window \(item.window.id) failed parking at \(item.plan.frame), read \(String(describing: actual))")
+                        return false
+                    }
+                    return true
                 }
                 if !allAccepted {
                     let unwindJobs = planned.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.originalFrame) }
