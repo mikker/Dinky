@@ -27,8 +27,27 @@ enum SpaceDragGesture {
         private struct Hold {
             let id = UUID()
             let up: (CGPoint?) -> Void
+            var shortcutPending = false
         }
         private var hold: Hold?
+        private let now: () -> ContinuousClock.Instant
+        private var shortcutDeadline: ContinuousClock.Instant?
+
+        init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
+
+        var isolatingShortcut: Bool {
+            lock.withLock { shortcutDeadline.map { now() < $0 } ?? false }
+        }
+
+        func sendShortcut(_ send: () throws -> Void) throws {
+            try lock.withLock {
+                guard hold != nil, !cancelled else { throw Failure("Space drag cancelled.") }
+                hold?.shortcutPending = true
+            }
+            try send()
+            lock.withLock { hold?.shortcutPending = false }
+        }
+
         var held: Bool { lock.withLock { hold != nil } }
 
         // Serialize only the prepared event posts with cancellation. No cursor,
@@ -59,6 +78,10 @@ enum SpaceDragGesture {
         func release(at point: CGPoint) { lock.withLock { releaseLocked(at: point) } }
 
         private func releaseLocked(at point: CGPoint?) {
+            // Killing osascript cannot recall a request already sent to System
+            // Events. Cover child cleanup (250ms) and a short delivery tail,
+            // even if the watchdog releases before the worker notices.
+            if hold?.shortcutPending == true { shortcutDeadline = now() + .milliseconds(500) }
             hold?.up(point)
             hold = nil
         }
@@ -175,7 +198,14 @@ enum SpaceDragGesture {
                 })
             },
             release: gate.release,
-            systemEvents: { try systemEvents($0, poll: $1, interrupted: &interrupted) },
+            systemEvents: { key, poll in
+                try poll()
+                if let key {
+                    try gate.sendShortcut { try systemEvents(key, poll: poll, interrupted: &interrupted) }
+                } else {
+                    try systemEvents(nil, poll: poll, interrupted: &interrupted)
+                }
+            },
             now: { ProcessInfo.processInfo.systemUptime }, sleep: Thread.sleep(forTimeInterval:)
         )
         try session.run(window: window, from: from, to: to, point: point, isSafe: isSafe)
@@ -275,7 +305,6 @@ enum SpaceDragGesture {
     }
 
     private static func systemEvents(_ key: Int?, poll: () throws -> Void, interrupted: inout DispatchSemaphore?) throws {
-        try poll()
         let action = key.map { "key code \($0) using control down" } ?? "count of processes"
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")

@@ -37,7 +37,7 @@ struct PerformanceSafetyTests {
         alt-m = 'mode move'
 
         [mode.move]
-        1 = ['move-window-to-workspace 1 --follow', 'mode main']
+        1 = ['workspace 1', 'mode main']
         esc = 'mode main'
         """)
         var engineRef: HotkeyEngine?
@@ -58,7 +58,7 @@ struct PerformanceSafetyTests {
         let first = try #require(engine.match(enterMove))
         #expect(first.commands == ["mode move"])
         let second = try #require(engine.match(pick1))
-        #expect(second.commands == ["move-window-to-workspace 1 --follow", "mode main"])
+        #expect(second.commands == ["workspace 1", "mode main"])
 
         engine.dispatch(first.commands, predicted: first.predicted)
         #expect(engine.match(pick1) == nil)
@@ -68,7 +68,7 @@ struct PerformanceSafetyTests {
         #expect(announced == ["move", "main"])
 
         engine.setMode("move")
-        #expect(engine.match(pick1)?.commands == ["move-window-to-workspace 1 --follow", "mode main"])
+        #expect(engine.match(pick1)?.commands == ["workspace 1", "mode main"])
 
         // Reloading config mid-dispatch (even with a queued second mode key) keeps tapMode & reportedMode in sync.
         var reloadRef: HotkeyEngine?
@@ -84,7 +84,41 @@ struct PerformanceSafetyTests {
         chained.dispatch(["reload-config", "mode main"], predicted: false)
         chained.dispatch(queued.commands, predicted: queued.predicted)
         #expect(chained.currentMode == "move")
-        #expect(chained.match(pick1)?.commands == ["move-window-to-workspace 1 --follow", "mode main"])
+        #expect(chained.match(pick1)?.commands == ["workspace 1", "mode main"])
+    }
+
+    @Test func predictsOnlyModesBeforePotentiallyDeferredMoves() throws {
+        let config = try Config.parse("""
+        [mode.main]
+        1 = ['move-window-to-workspace 1 --follow', 'mode move']
+        2 = ['mode move', 'move-window-to-workspace next --window-id 42', 'mode main']
+        [mode.move]
+        3 = 'workspace 3'
+        """)
+        weak var target: HotkeyEngine?
+        let engine = HotkeyEngine { commands in
+            if commands.first == "mode move" { target?.setMode("move") }
+            // The move and its continuation are still pending.
+        }
+        target = engine
+        engine.load(modes: config.modes, sides: config.modifiers)
+        let probe = KeyPress(try KeyCombo("3"))
+        let first = try #require(engine.match(KeyPress(try KeyCombo("1"))))
+        #expect(!first.predicted)
+        #expect(engine.match(probe) == nil)
+        engine.dispatch(first.commands, predicted: first.predicted)
+        #expect(engine.match(probe) == nil)
+        engine.setMode("move")
+        #expect(engine.match(probe) != nil)
+
+        engine.setMode("main")
+        let second = try #require(engine.match(KeyPress(try KeyCombo("2"))))
+        #expect(second.predicted)
+        #expect(engine.match(probe) != nil)
+        engine.dispatch(second.commands, predicted: second.predicted)
+        #expect(engine.match(probe) != nil)
+        engine.setMode("main")
+        #expect(engine.match(probe) == nil)
     }
 
     @Test func directSwitchGateHandlesDockClicksCmdTabExpiryAndSingleUseConsumption() {

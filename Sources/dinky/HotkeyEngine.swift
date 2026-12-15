@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import DinkyCommands
 import DinkyConfig
 import Foundation
 
@@ -27,7 +28,11 @@ struct AppSwitcherTracker {
 final class HotkeyEngine: @unchecked Sendable {
     private let onCommands: ([String]) -> Void
     private let lock = NSLock()
-    private var modes: [String: [KeyPress: KeyBinding]] = [:]
+    private struct Binding {
+        let key: KeyBinding
+        let prediction: String?
+    }
+    private var modes: [String: [KeyPress: Binding]] = [:]
     private var sides = ModifierSides()
     private var tapMode = "main"
     private var pendingPredictions = 0
@@ -99,7 +104,10 @@ final class HotkeyEngine: @unchecked Sendable {
     /// Replaces all bindings and goes back to `main`.
     func load(modes: [String: Mode], sides: ModifierSides) {
         let compiled = modes.mapValues { mode in
-            Dictionary(uniqueKeysWithValues: mode.bindings.map { (KeyPress($0.key), $0.value) })
+            Dictionary(uniqueKeysWithValues: mode.bindings.map { combo, key in
+                let prediction = Self.prediction(for: key, modes: modes)
+                return (KeyPress(combo), Binding(key: key, prediction: prediction))
+            })
         }
         let previous: String? = lock.withLock {
             self.sides = sides
@@ -107,6 +115,20 @@ final class HotkeyEngine: @unchecked Sendable {
             return setReportedModeLocked("main")
         }
         if let previous { onModeChange?("main", previous) }
+    }
+
+    // Compile off the tap thread. After a potentially deferred move only
+    // the dispatcher knows when the remaining mode changes take effect.
+    private static func prediction(for binding: KeyBinding, modes: [String: Mode]) -> String? {
+        var next: String?
+        for line in binding.commands {
+            switch try? Command.parse(line) {
+            case .moveWindowToWorkspace, .targetWindow(_, .moveWindowToWorkspace): return next
+            case .mode(let name) where modes[name] != nil: next = name
+            default: continue
+            }
+        }
+        return next
     }
 
     func setMode(_ name: String) {
@@ -168,8 +190,9 @@ final class HotkeyEngine: @unchecked Sendable {
     func match(_ event: CGEvent) -> (commands: [String], predicted: Bool)? {
         lock.withLock {
             guard let press = KeyPress(event, sides: sides) else { return nil }
-            if spaceDragHeldLocked, press.modifiers == .ctrl,
-               press.code == KeyCombo.keyCodes["left"] || press.code == KeyCombo.keyCodes["right"] {
+            if press.modifiers == .ctrl,
+               press.code == KeyCombo.keyCodes["left"] || press.code == KeyCombo.keyCodes["right"],
+               spaceDragHeldLocked || gesture.isolatingShortcut {
                 return nil
             }
             return matchLocked(press)
@@ -178,18 +201,13 @@ final class HotkeyEngine: @unchecked Sendable {
 
     private func matchLocked(_ press: KeyPress) -> (commands: [String], predicted: Bool)? {
         guard _enabled, let binding = modes[tapMode]?[press],
-              binding.applies(to: frontmostBundleID) else { return nil }
-        if let next = binding.commands.compactMap({ line -> String? in
-            let parts = line.split(whereSeparator: \.isWhitespace)
-            guard parts.count == 2, parts[0] == "mode" else { return nil }
-            let target = String(parts[1])
-            return modes[target] != nil ? target : nil
-        }).last {
+              binding.key.applies(to: frontmostBundleID) else { return nil }
+        if let next = binding.prediction {
             tapMode = next
             pendingPredictions += 1
-            return (binding.commands, true)
+            return (binding.key.commands, true)
         }
-        return (binding.commands, false)
+        return (binding.key.commands, false)
     }
 
     func dispatch(_ commands: [String], predicted: Bool) {

@@ -74,6 +74,56 @@ struct SpaceDragHotkeyTests {
         #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
     }
 
+    @Test func interruptedShortcutOutlivesTaggedUpWithoutExtendingClickIsolation() throws {
+        var now = ContinuousClock.now
+        let gate = SpaceDragGesture.Gate(now: { now })
+        let engine = HotkeyEngine(now: { now }, gesture: gate) { _ in }
+        let config = try Config.parse("""
+        [mode.main]
+        ctrl-right = 'workspace next'
+        """)
+        engine.load(modes: config.modes, sides: config.modifiers)
+        let mouse = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                                         mouseCursorPosition: .zero, mouseButton: .left))
+        let key = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 124, keyDown: true))
+        key.flags = .maskControl
+        var clicks = 0
+        engine.onLeftMouseUp = { _ in clicks += 1 }
+
+        for interrupt in [true, false] {
+            try gate.begin()
+            mouse.setIntegerValueField(.eventSourceUserData, value: 0x44494E4B44524147)
+            try gate.press(down: {}, up: { _ in })
+            _ = engine.handle(.leftMouseDown, mouse)
+            if interrupt {
+                #expect(throws: SpaceDragGesture.Failure.self) {
+                    try gate.sendShortcut {
+                        gate.cancel()
+                        try gate.check()
+                    }
+                }
+            } else {
+                try gate.sendShortcut {}
+            }
+            gate.release(at: .zero)
+            _ = engine.handle(.leftMouseUp, mouse)
+            #expect(TileDragInput(hotkeys: engine, buttonDown: false) == .released)
+            #expect((engine.match(key) == nil) == interrupt)
+            gate.end()
+            if interrupt {
+                #expect(clicks == 0)
+                let ordinary = try #require(CGEvent(source: nil))
+                ordinary.setIntegerValueField(.eventSourceUserData, value: 42)
+                #expect(engine.handle(.leftMouseUp, ordinary) != nil)
+                #expect(clicks == 1)
+                now += .milliseconds(300)
+                #expect(engine.handle(.keyDown, key) != nil)
+                now += .milliseconds(250)
+                #expect(engine.match(key) != nil)
+            }
+        }
+    }
+
     @Test func onlyTaggedHoldsPassNativeSpaceShortcuts() throws {
         let config = try Config.parse("""
         [mode.main]
