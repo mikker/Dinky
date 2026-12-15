@@ -142,7 +142,11 @@ final class Coordinator {
         windowFacts.onChange = { [weak self] id in self?.borders?.factsChanged(id) }
     }
 
-    func isParked(_ id: WindowID) -> Bool { parkedWindows[id] != nil }
+    func isParked(_ id: WindowID) -> Bool {
+        if parkedWindows[id] != nil { return true }
+        guard let parkingJournal, placements[id] == nil, let window = model.windows[id] else { return false }
+        return parkingJournal.awaitingRescue(window, displays: displays.displays)
+    }
 
     func followVirtualActivation(pid: pid_t, bundleID: String?, main: () -> WindowID, ordered: () -> [WindowID]) {
         let follow = config.followAppActivation

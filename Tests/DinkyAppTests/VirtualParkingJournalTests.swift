@@ -73,6 +73,47 @@ struct VirtualParkingJournalTests {
         #expect(try f.open().entries.isEmpty)
     }
 
+    @Test func lockedStartupLeavesJournalUntouchedUntilDesktopReturns() throws {
+        let f = Fixture(), original = f.frame
+        try f.open().record([f.request])
+        f.frame = f.request.plan.frame
+        let saved = try Data(contentsOf: f.url)
+        var session: [String: Any] = ["CGSSessionScreenIsLocked": NSNumber(value: 1)]
+        var frontmost = "com.example.app"
+        var pending: (() -> Void)?
+        var starts = 0
+        var admitted: CGRect?
+        VirtualStartup.whenReady(ready: {
+            VirtualStartup.desktopReady(session: session, frontmost: frontmost)
+        }, retry: { pending = $0 }) {
+            starts += 1
+            do {
+                let reopened = try f.open()
+                #expect(try reopened.rescue(displays: [f.display]).isEmpty)
+                admitted = f.frame
+            } catch { Issue.record(error) }
+        }
+        func tick() throws {
+            let check = try #require(pending)
+            pending = nil
+            check()
+        }
+        try tick()
+        session = [:] // Unlocked sessions can omit the lock key before loginwindow yields focus.
+        frontmost = "com.apple.loginwindow"
+        try tick()
+        #expect(starts == 0)
+        #expect(f.writes.isEmpty)
+        #expect(try Data(contentsOf: f.url) == saved)
+        frontmost = "com.example.app"
+        try tick()
+        #expect(starts == 1)
+        #expect(pending == nil)
+        #expect(admitted == original)
+        #expect(f.writes == [.position(original.origin)])
+        #expect(try f.open().entries.isEmpty)
+    }
+
     @Test func restartRetriesMissingAXWindowBeforeTiling() throws {
         let f = Fixture(), original = f.frame
         try f.open().record([f.request])

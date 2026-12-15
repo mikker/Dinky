@@ -187,6 +187,28 @@ struct VirtualCoordinatorTests {
         deinit { try? FileManager.default.removeItem(at: directory) }
     }
 
+    @Test func unresolvedRestartWindowIsNotClassifiedOrAdmitted() throws {
+        let setup = try Fixture()
+        let home = setup.makeWindow(id: 77, frame: CGRect(x: 30, y: 45, width: 500, height: 400))
+        let before = try Fixture(windows: [home])
+        let plan = try #require(VirtualParking.plan(home.frame, source: before.displayA.uuid,
+                                                   displays: before.currentDisplays))
+        try before.journal.record([.init(window: home, source: before.displayA.uuid, plan: plan)])
+        var stranded = home
+        stranded.frame = plan.frame.offsetBy(dx: 0, dy: -24)
+        let after = try Fixture(windows: [stranded])
+        let journal = try VirtualParkingJournal(model: after.model, url: before.journalURL,
+            read: { _ in (before.owners[home.id]!, stranded.frame) }, lookup: { _, _ in nil })
+        after.coordinator.parkingJournal = journal
+        #expect(try journal.rescue(displays: after.currentDisplays, timeout: 0) == [home.id])
+        after.coordinator.track(stranded)
+        #expect(after.coordinator.isParked(home.id))
+        #expect(after.coordinator.placements[home.id] == nil)
+        #expect(after.virtualWorkspaces.key(for: home.identity) == nil)
+        #expect(journal.entries[home.id]?.original == home.frame)
+        #expect(!journal.awaitingRescue(home, displays: after.currentDisplays))
+    }
+
     private func activationFixture() throws -> Fixture {
         let frame = CGRect(x: 100, y: 100, width: 500, height: 400)
         let windows = (1...4).map { id in

@@ -18,6 +18,29 @@ func runApp() -> Int32 {
     return 0
 }
 
+// AX can be trusted yet return AXApplication in place of every window at the lock screen.
+// Wait before installing the activation follower or seeding the model, not just before AX
+// writes: classification and workspace admission must see the rescued frames. Poll only
+// during startup; locking the screen need not switch sessions or post a wake notification.
+enum VirtualStartup {
+    static func desktopReady(session: [String: Any]?, frontmost: String?) -> Bool {
+        guard let session, session["CGSSessionScreenIsLocked"] as? Bool != true,
+              session[kCGSessionOnConsoleKey as String] as? Bool != false,
+              let frontmost, frontmost != "com.apple.loginwindow" else { return false }
+        return true
+    }
+
+    static func whenReady(ready: @escaping () -> Bool = {
+        desktopReady(session: CGSessionCopyCurrentDictionary() as? [String: Any],
+                     frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    }, retry: @escaping (@escaping () -> Void) -> Void = { check in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: check)
+    }, start: @escaping () -> Void) {
+        if ready() { start() }
+        else { retry { whenReady(ready: ready, retry: retry, start: start) } }
+    }
+}
+
 final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     /// Other tiling window managers seen running at the last check.
@@ -44,7 +67,13 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             source.resume()
             signals.append(source)
         }
-        onboarding.run { [weak self] in self?.start() }
+        onboarding.run { [weak self] in
+            if AppState.shared.virtualWorkspaces != nil {
+                VirtualStartup.whenReady { [weak self] in self?.start() }
+            } else {
+                self?.start()
+            }
+        }
     }
 
     func applicationWillTerminate(_ note: Notification) {

@@ -234,6 +234,14 @@ final class VirtualParkingJournal {
         }
     }
 
+    // Exclusion only, never authorization to move. A failed startup rescue has no
+    // in-memory ParkedWindow, but the model must not classify the corner as home.
+    func awaitingRescue(_ window: Window, displays: [Display]) -> Bool {
+        guard let entry = entries[window.id], entry.owner.pid == window.pid,
+              entry.owner.bundleID == window.bundleID else { return false }
+        return Self.isStillParked(live: window.frame, entry: entry, displays: displays)
+    }
+
     private static func isStillParked(live: CGRect, entry: Entry, displays: [Display]) -> Bool {
         if live == entry.parked { return true }
         return live.minX == entry.parked.minX &&
