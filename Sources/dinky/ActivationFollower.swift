@@ -315,6 +315,7 @@ private func installVirtualActivationFollower() {
               let coordinator = AppState.shared.coordinator else { return }
         let now = uptime()
         let direct = consumeDirectSwitchCommit(at: now, bundleID: app.bundleIdentifier)
+        if coordinator.ownActivationLanded(pid: app.processIdentifier, direct: direct) { return }
         let enabledSince = coordinator.enabledSince
         let follow = coordinator.config.followAppActivation
         func emptyWorkspaceFocus() -> Window.Identity? {

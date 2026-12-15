@@ -27,6 +27,10 @@ final class FrameApplier {
     /// Per-process focus queues so a hung app cannot stall focusing windows of other apps.
     private var focusQueues: [pid_t: DispatchQueue] = [:]
     private var focusGeneration = 0
+    /// Activations dinky asked of macOS that it has not reported yet. See `claimActivation`.
+    private var activations = OwnActivations()
+    /// Asks macOS to activate an app. A seam for tests.
+    var activateApp: (pid_t) -> Void = { NSRunningApplication(processIdentifier: $0)?.activate() }
     /// A pass's raise waits for its slowest app, so a newer pass can raise first; the older one is then skipped.
     private let passes = LatestPasses()
     private let writes = FrameWrites()
@@ -141,7 +145,25 @@ final class FrameApplier {
 
     private func cancelQueuedWork() {
         scheduler.cancel()
+        supersedeFocus()
+    }
+
+    /// A newer focus decision: a focus still in flight makes no more AX calls and does not activate its app. One
+    /// whose activation macOS already has can only be undone when it lands, which `claimActivation` tells.
+    func supersedeFocus() {
         lock.withLock { focusGeneration &+= 1 }
+    }
+
+    /// Main thread. Activates `pid`'s app for the current focus decision, remembering dinky asked.
+    func activate(pid: pid_t) {
+        lock.withLock { activations.issue(pid, generation: focusGeneration, at: uptime()) }
+        activateApp(pid)
+    }
+
+    /// Whether macOS reporting `pid`'s app active is an activation dinky asked for, and if so whether a newer
+    /// focus decision has superseded it since. Each is claimed once.
+    func claimActivation(pid: pid_t) -> OwnActivations.Claim? {
+        lock.withLock { activations.claim(pid, generation: focusGeneration, at: uptime()) }
     }
 
     /// Only AXPosition. Returns observed frames (including clamps), not requested targets.
@@ -204,7 +226,7 @@ final class FrameApplier {
             DispatchQueue.main.async {
                 guard self.lock.withLock({ self.focusGeneration == generation }),
                       NSWorkspace.shared.frontmostApplication?.processIdentifier != pid else { return }
-                NSRunningApplication(processIdentifier: pid)?.activate()
+                self.activate(pid: pid)
             }
         }
     }
@@ -437,4 +459,28 @@ final class FrameApplier {
 /// On-screen windows, front to back.
 func onScreenOrder() -> [WindowID] {
     dinky_on_screen_window_ids().map(\.uint32Value)
+}
+
+/// Activations dinky asked of macOS, by app, until macOS reports them. macOS activates asynchronously, so a switch
+/// can supersede a focus after its activation was asked for and before it lands; the follower must not take it for
+/// the user's, and the newer decision must be put back.
+struct OwnActivations {
+    enum Claim: Equatable {
+        case current
+        case superseded
+    }
+
+    /// Longer than an activation of a busy app takes to land; one never reported is forgotten after it.
+    static let lifetime: UInt64 = 2_000_000_000
+
+    private var issued: [pid_t: (generation: Int, at: UInt64)] = [:]
+
+    mutating func issue(_ pid: pid_t, generation: Int, at now: UInt64) {
+        issued[pid] = (generation, now)
+    }
+
+    mutating func claim(_ pid: pid_t, generation: Int, at now: UInt64) -> Claim? {
+        guard let entry = issued.removeValue(forKey: pid), now < entry.at + Self.lifetime else { return nil }
+        return entry.generation == generation ? .current : .superseded
+    }
 }

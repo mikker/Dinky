@@ -274,6 +274,78 @@ struct VirtualCoordinatorTests {
         #expect(f.focusedIDs.last == 1)
     }
 
+    /// Workspace 5 holds TextEdit; 2 and 3 are empty, and 3 is shown. Focusing a window asks macOS to activate its
+    /// app at once, as the applier does once its raise is done, without the activation landing yet.
+    private func staleActivationFixture() throws -> (Fixture, Window) {
+        let edit = Window(identity: .init(id: 647, pid: 99, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                          appName: "TextEdit", bundleID: "com.apple.TextEdit",
+                          frame: CGRect(x: 100, y: 100, width: 500, height: 400), level: 0, spaceID: 900,
+                          isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [edit], workspaceCount: 5)
+        f.virtualWorkspaces.admit(edit.identity, on: f.displayA)
+        f.addFloating(edit)
+        _ = try f.virtualWorkspaces.move(edit.identity, to: 5, follow: false)
+        try #require(f.run(.workspace(.number(3))).ok)
+        let c = f.coordinator
+        c.applier.activateApp = { _ in }
+        c.focusHandler = { [unowned f] id in
+            f.focusedIDs.append(id)
+            f.coordinator.applier.activate(pid: f.model.windows[id]!.pid)
+        }
+        return (f, edit)
+    }
+
+    /// What the follower does when macOS reports `pid` active with `focused` keyboard-focused.
+    private func land(_ f: Fixture, pid: pid_t, focused: WindowID) {
+        let c = f.coordinator
+        c.readFocusedWindow = { focused }
+        guard !c.ownActivationLanded(pid: pid, direct: false) else { return }
+        var gate = VirtualActivationGate()
+        guard let ticket = gate.activated(direct: false, at: 0, sinceEnable: 10),
+              let confirmed = gate.confirmedTarget(ticket, sameSession: true, activePID: pid, focused: focused,
+                                                   windows: f.model.windows, parked: { c.parkedWindows[$0]?.identity })
+        else { return }
+        c.followVirtualActivation(pid: pid, bundleID: f.model.windows[focused]?.bundleID, confirmed: confirmed,
+                                  main: { focused }, ordered: { [focused] })
+    }
+
+    /// Fuzz seed 7 step 147: `workspace 2; workspace 5; workspace 3` from an empty workspace. Switching to 3
+    /// superseded the focus of TextEdit after macOS had its activation, and Finder was still in front, so the
+    /// desktop was left alone; TextEdit's activation then landed and was followed back to 5.
+    @Test func supersededOwnActivationIsNotFollowedAndPutsTheDesktopBack() throws {
+        let (f, edit) = try staleActivationFixture()
+        for n in [2, 5, 3] { try #require(f.run(.workspace(.number(n))).ok) }
+        try #require(f.focusedIDs.last == edit.id && f.coordinator.isParked(edit.id))
+        let desktops = f.desktopFocusedDisplays.count
+        land(f, pid: edit.pid, focused: edit.id)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        #expect(f.desktopFocusedDisplays.count == desktops + 1)
+        #expect(f.focusedIDs.last == edit.id && f.focusedIDs.count == 1)
+    }
+
+    /// Quick launch: an activation dinky did not ask for, on an empty workspace, still follows the app's parked
+    /// window. A claimed activation of the same app before it does not swallow it.
+    @Test func launcherActivationOnEmptyWorkspaceStillFollows() throws {
+        let (f, edit) = try staleActivationFixture()
+        for n in [2, 5, 3] { try #require(f.run(.workspace(.number(n))).ok) }
+        land(f, pid: edit.pid, focused: edit.id)
+        try #require(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        land(f, pid: edit.pid, focused: edit.id)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 5)
+        #expect(f.focusedIDs.last == edit.id)
+    }
+
+    @Test func ownActivationsAreClaimedOnceAndExpire() {
+        var own = OwnActivations()
+        own.issue(7, generation: 1, at: 0)
+        #expect(own.claim(7, generation: 1, at: 10) == .current)
+        #expect(own.claim(7, generation: 1, at: 10) == nil)
+        own.issue(7, generation: 1, at: 0)
+        own.issue(8, generation: 1, at: 0)
+        #expect(own.claim(7, generation: 2, at: 10) == .superseded)
+        #expect(own.claim(8, generation: 1, at: OwnActivations.lifetime) == nil)
+    }
+
     @Test func timedOutTileRestoreRetriesOnlyFromAttemptedPositionAndOriginalSize() throws {
         let w = try Fixture().makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))
         let f = try Fixture(windows: [w])

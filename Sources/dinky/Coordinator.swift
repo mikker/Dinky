@@ -195,6 +195,25 @@ final class Coordinator {
         _ = VirtualCommand.commit(change, before: before, spaces: spaces, present: presentVirtualChange)
     }
 
+    /// macOS reported `pid`'s app active. True when dinky asked for that, so it is no activation to follow. One
+    /// a newer focus decision superseded after macOS had it (`workspace 5; workspace 3` from an empty workspace
+    /// activates workspace 5's app on 3) puts that decision back. A gesture the user made (`direct`) wins.
+    func ownActivationLanded(pid: pid_t, direct: Bool) -> Bool {
+        guard let claim = applier.claimActivation(pid: pid), !direct else { return false }
+        if claim == .superseded { reassertVirtualFocus() }
+        return true
+    }
+
+    private func reassertVirtualFocus() {
+        guard enabled, !presentingVirtual, let virtual = virtualWorkspaces,
+              let display = displays.focusedDisplay(), let key = virtual.current(on: display) else { return }
+        if let id = bestFocusTarget(on: key) {
+            focus(id)
+        } else {
+            clearVirtualFocus(on: display)
+        }
+    }
+
     func setParkedFloating(_ id: WindowID, _ floating: Bool) {
         parkedWindows[id]?.floating = floating
     }

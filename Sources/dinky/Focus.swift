@@ -127,8 +127,10 @@ func focusWindow(pid: pid_t, id: UInt32) {
 /// Activates Finder when `display` has no window to focus, as macOS does on an empty Space with the desktop shown.
 /// Without the desktop, or with separate Spaces per display, macOS can leave active an app whose window is on another
 /// Space. Left alone when activating Finder would bring one of its windows forward: one on screen, or one anywhere
-/// when macOS switches to a Space with the app's windows.
+/// when macOS switches to a Space with the app's windows. Supersedes any focus in flight; with Finder already in front,
+/// one whose activation macOS already has lands after this returns and is undone then (`ownActivationLanded`).
 func focusDesktop(of display: Display) {
+    AppState.shared.coordinator?.applier.supersedeFocus()
     guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
           let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != finder.processIdentifier else { return }
     let app = front.localizedName ?? "the front app"
