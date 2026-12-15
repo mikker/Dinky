@@ -249,27 +249,45 @@ private func spaceChanged() {
 struct VirtualActivationGate {
     private var generation = 0
     private var quietUntil: UInt64 = 0
+    private var arrivalUntil: UInt64 = 0
+    private var arrivalFocus: Window.Identity?
+
+    mutating func switched(at now: UInt64) {
+        generation += 1
+        arrivalUntil = now + arrivalWindow
+    }
 
     mutating func interrupt(at now: UInt64) {
         generation += 1
         quietUntil = now + arrivalWindow
     }
 
-    mutating func activated(direct: Bool, at now: UInt64, sinceEnable: TimeInterval) -> Int? {
+    mutating func activated(direct: Bool, at now: UInt64, sinceEnable: TimeInterval,
+                            emptyWorkspaceFocus: () -> Window.Identity? = { nil }) -> Int? {
         generation += 1
-        guard direct || (now >= quietUntil && sinceEnable >= Double(arrivalWindow) / 1e9) else { return nil }
+        arrivalFocus = nil
+        if direct { return generation }
+        guard now >= quietUntil, sinceEnable >= Double(arrivalWindow) / 1e9 else { return nil }
+        // An empty desktop has no window to reclaim focus. Require the same parked
+        // identity now and after grace, and never decide during the arrival itself.
+        if now < arrivalUntil {
+            guard now + windowGrace >= arrivalUntil, let focused = emptyWorkspaceFocus() else { return nil }
+            arrivalFocus = focused
+        }
         return generation
     }
 
-    func accepts(_ ticket: Int, sameSession: Bool, activePID: pid_t, focused: WindowID,
-                 windows: [WindowID: Window], parked: (WindowID) -> Window.Identity?) -> Bool {
+    func confirmedTarget(_ ticket: Int, sameSession: Bool, activePID: pid_t, focused: WindowID,
+                         windows: [WindowID: Window], parked: (WindowID) -> Window.Identity?) -> Window.Identity? {
         guard ticket == generation, sameSession, let target = windows[focused],
+              arrivalFocus == nil || arrivalFocus == target.identity,
               target.pid == activePID, target.isNormal, !target.isMinimized,
-              parked(focused) == target.identity else { return false }
+              parked(focused) == target.identity else { return nil }
         // A launcher can open a sibling here before keyboard focus catches up.
-        return !windows.values.contains {
+        let hasSibling = windows.values.contains {
             $0.pid == activePID && $0.isNormal && !$0.isMinimized && parked($0.id) != $0.identity
         }
+        return hasSibling ? nil : target.identity
     }
 }
 
@@ -299,13 +317,20 @@ private func installVirtualActivationFollower() {
         let direct = consumeDirectSwitchCommit(at: now, bundleID: app.bundleIdentifier)
         let enabledSince = coordinator.enabledSince
         let follow = coordinator.config.followAppActivation
-        guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow),
+        func emptyWorkspaceFocus() -> Window.Identity? {
+            guard let display = coordinator.displays.focusedDisplay(),
+                  let key = coordinator.virtualWorkspaces?.current(on: display),
+                  coordinator.bestFocusTarget(on: key) == nil else { return nil }
+            return coordinator.parkedWindows[coordinator.readFocusedWindow()]?.identity
+        }
+        guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow,
+                                                 emptyWorkspaceFocus: emptyWorkspaceFocus),
               AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
               follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
         let pid = app.processIdentifier
-        func present() {
+        func present(confirmed: Window.Identity? = nil) {
             let before = coordinator.visibleWorkspaceKeys
-            coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier,
+            coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier, confirmed: confirmed,
                                                 main: { mainWindowID(of: pid) },
                                                 ordered: { normalWindows(of: pid, [.optionAll]) })
             // Activation follows present directly, bypassing the workspace command hook.
@@ -320,17 +345,18 @@ private func installVirtualActivationFollower() {
             guard AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
                   MissionControl.shared.generation == overview else { return }
             let focused = coordinator.readFocusedWindow()
-            guard virtualGate.accepts(ticket, sameSession: coordinator.enabledSince == enabledSince,
-                                      activePID: pid, focused: focused, windows: coordinator.model.windows,
-                                      parked: { coordinator.parkedWindows[$0]?.identity }) else { return }
-            present()
+            guard let identity = virtualGate.confirmedTarget(
+                ticket, sameSession: coordinator.enabledSince == enabledSince, activePID: pid, focused: focused,
+                windows: coordinator.model.windows, parked: { coordinator.parkedWindows[$0]?.identity }
+            ) else { return }
+            present(confirmed: identity)
         }
     }
 }
 
 // An explicit workspace command supersedes any gesture or delayed activation.
 func discardDirectSwitchCommit() {
-    virtualGate.interrupt(at: uptime())
+    virtualGate.switched(at: uptime())
     directSwitchLock.withLock { directSwitchGate = DirectSwitchGate() }
 }
 

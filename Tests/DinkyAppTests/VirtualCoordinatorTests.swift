@@ -236,6 +236,54 @@ struct VirtualCoordinatorTests {
         return f
     }
 
+    @Test func delayedLauncherUsesOnlyConfirmedParkedIdentity() throws {
+        let f = try activationFixture()
+        let c = f.coordinator
+        var gate = VirtualActivationGate()
+        let pending = gate.activated(direct: false, at: 0, sinceEnable: 10)
+        let ticket = try #require(pending)
+        let focused: WindowID = 1
+        let target = gate.confirmedTarget(ticket, sameSession: true, activePID: 42, focused: focused,
+                                          windows: f.model.windows, parked: { c.parkedWindows[$0]?.identity })
+        let confirmed = try #require(target)
+        c.readFocusedWindow = { 0 }
+        let stale = Window.Identity(id: focused, pid: 42, firstSeen: .distantPast)
+        c.followVirtualActivation(pid: 42, bundleID: "com.editor", confirmed: stale,
+                                  main: { 2 }, ordered: { [2] })
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        c.followVirtualActivation(pid: 42, bundleID: "com.editor", confirmed: confirmed,
+                                  main: { 2 }, ordered: { [2] })
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 1)
+        #expect(f.focusedIDs.last == 1)
+    }
+
+    @Test func timedOutTileRestoreRetriesOnlyFromAttemptedPositionAndOriginalSize() throws {
+        let w = try Fixture().makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))
+        let f = try Fixture(windows: [w])
+        f.virtualWorkspaces.admit(w.identity, on: f.displayA)
+        f.addTiled(w, to: 1)
+        try #require(f.run(.workspace(.number(2))).ok)
+        f.coordinator.workspaces[1] = Workspace(bounds: f.displayA.visibleArea.insetBy(dx: 100, dy: 100))
+        f.addTiled(w, to: 1)
+        f.omitReadback = { _ in true }
+        try #require(f.run(.workspace(.number(1))).ok)
+        let attempted = try #require(f.moveBatches.last?.first?.frame)
+        let landed = CGRect(origin: attempted.origin, size: w.frame.size)
+        try #require(landed != w.frame && landed != attempted && f.liveFrames[1] == landed)
+        f.omitReadback = nil
+        for unrelated in [attempted, landed.offsetBy(dx: 10, dy: 0)] {
+            f.liveFrames[1] = unrelated
+            #expect(!f.run(.workspace(.number(2))).ok)
+            #expect(f.liveFrames[1] == unrelated)
+        }
+        f.liveFrames[1] = landed
+        try #require(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.parkedWindows[1]?.savedFrame == w.frame)
+        #expect(f.journal.entries[1]?.original == w.frame)
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(f.journal.entries.isEmpty)
+    }
+
     @Test func activationPrefersRawParkedFocusThenMainThenWindowOrder() throws {
         let f = try activationFixture()
         let c = f.coordinator
@@ -666,7 +714,8 @@ struct VirtualCoordinatorTests {
 
         // A missing readback must not replace the original home with the old corner.
         var expected = try #require(f.coordinator.parkedWindows[wB.id])
-        expected.restorePending = true
+        let restored = try #require(VirtualParking.restore(frameOnB, source: f.displayA.uuid, displays: f.currentDisplays))
+        expected.pendingRestore = CGRect(origin: restored.origin, size: frameOnB.size)
         f.skipObservedIDs = [wB.id]
         f.coordinator.reconcileVirtualDisplays()
         #expect(f.coordinator.parkedWindows[wB.id] == expected)

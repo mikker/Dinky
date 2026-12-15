@@ -14,13 +14,30 @@ struct VirtualActivationFollowerTests {
         let parked = [1: document(1), 2: document(2), 3: document(3)] as [WindowID: Window]
         var windows = parked
         if let sibling { windows[sibling.id] = sibling }
-        return gate.accepts(ticket, sameSession: sameSession, activePID: activePID, focused: focused,
-                            windows: windows, parked: { parked[$0]?.identity })
+        return gate.confirmedTarget(ticket, sameSession: sameSession, activePID: activePID, focused: focused,
+                                    windows: windows, parked: { parked[$0]?.identity }) != nil
+    }
+
+    @Test func sustainedParkedFocusAfterEmptySwitch() throws {
+        var gate = VirtualActivationGate()
+        gate.switched(at: 0)
+        let focused = document(2).identity
+        #expect(gate.activated(direct: false, at: 10_000_000, sinceEnable: 10) { focused } == nil)
+        #expect(gate.activated(direct: false, at: 150_000_000, sinceEnable: 10) == nil)
+        let pending = gate.activated(direct: false, at: 200_000_000, sinceEnable: 10) { focused }
+        let ticket = try #require(pending)
+        #expect(accepts(gate, ticket))
+        #expect(!accepts(gate, ticket, focused: 0))
+        #expect(!accepts(gate, ticket, focused: 1))
+        gate.switched(at: 220_000_000)
+        #expect(!accepts(gate, ticket))
+        gate.interrupt(at: 230_000_000) // replacement activation after a close
+        #expect(gate.activated(direct: false, at: 420_000_000, sinceEnable: 10) { focused } == nil)
     }
 
     @Test func launcherAfterEmptyWorkspaceArrivalRequiresRawParkedFocus() throws {
         var gate = VirtualActivationGate()
-        gate.interrupt(at: 0)
+        gate.switched(at: 0)
         #expect(gate.activated(direct: false, at: 100_000_000, sinceEnable: 10) == nil) // Finder
         let pendingTicket = gate.activated(direct: false, at: 2_000_000_000, sinceEnable: 12)
         let ticket = try #require(pendingTicket)

@@ -8,6 +8,7 @@ final class VirtualParkingJournal {
         let window: Window
         let source: String
         let plan: VirtualParking
+        var attemptedRestore: CGRect? = nil
     }
 
     struct Owner: Codable, Equatable {
@@ -96,6 +97,8 @@ final class VirtualParkingJournal {
                       old.parked.size == request.plan.frame.size,
                       old.parked.minY <= request.plan.frame.minY,
                       live.frame == old.original ||
+                      (live.frame == request.attemptedRestore && live.frame == window.frame &&
+                       live.frame.size == old.parked.size) ||
                       (live.frame.minX == old.parked.minX && live.frame.size == old.parked.size &&
                        live.frame.minY <= old.parked.minY && live.frame.minY.isFinite) else {
                     throw Failure.invalidRecord(id)

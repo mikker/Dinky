@@ -19,7 +19,7 @@ struct ParkedWindow: Equatable {
     let savedFrame: CGRect
     var plan: VirtualParking
     var floating: Bool
-    var restorePending = false
+    var pendingRestore: CGRect?
 }
 
 // The serialized owner of layout state: one Workspace per Space, keyed by Space ID, fed by the window and
@@ -153,7 +153,8 @@ final class Coordinator {
         return parkingJournal.awaitingRescue(window, displays: displays.displays)
     }
 
-    func followVirtualActivation(pid: pid_t, bundleID: String?, main: () -> WindowID, ordered: () -> [WindowID]) {
+    func followVirtualActivation(pid: pid_t, bundleID: String?, confirmed: Window.Identity? = nil,
+                                 main: () -> WindowID, ordered: () -> [WindowID]) {
         let follow = config.followAppActivation
         guard enabled, !presentingVirtual, follow.enabled, follow.follows(bundleID: bundleID),
               let spaces = virtualWorkspaces else { return }
@@ -172,7 +173,10 @@ final class Coordinator {
         // focusedWindow deliberately masks parked IDs. Only a positive focus read should
         // pull us away from a visible sibling; never choose by dictionary iteration order.
         let target: Window.Identity?
-        if let focused = candidates[readFocusedWindow()] {
+        if let confirmed {
+            guard candidates[confirmed.id] == confirmed else { return }
+            target = confirmed
+        } else if let focused = candidates[readFocusedWindow()] {
             target = focused
         } else {
             guard !windows.contains(where: { !isParked($0.id) }) else { return }
@@ -1027,7 +1031,7 @@ final class Coordinator {
         return model.windows.values.compactMap { window in
             guard window.isNormal, let key = virtual.key(for: window.identity),
                   !visible.contains(key) else { return nil }
-            if includePending, parkedWindows[window.id]?.restorePending == true { return window.id }
+            if includePending, parkedWindows[window.id]?.pendingRestore != nil { return window.id }
             guard !isParked(window.id) else { return nil }
             return window.id
         }.sorted()
@@ -1039,16 +1043,16 @@ final class Coordinator {
         let visible = virtual.visibleKeys
         var requests: [VirtualParkingJournal.Request] = []
         for id in ids {
-            if let parked = parkedWindows[id], parked.restorePending {
-                // A timed-out restore may have landed. Only retry from the journaled
-                // original; never adopt a corner or an unknown frame as the new home.
+            if let parked = parkedWindows[id], let attempted = parked.pendingRestore {
+                // The restore may have landed at a new tile before readback timed out.
                 guard let window = refreshWindow(id), window.identity == parked.identity else { return false }
                 if parked.plan.accepts(window.frame, displays: screens) {
-                    parkedWindows[id]?.restorePending = false
+                    parkedWindows[id]?.pendingRestore = nil
                     continue
                 }
-                guard window.frame == parked.savedFrame else { return false }
-                requests.append(.init(window: window, source: parked.sourceDisplayUUID, plan: parked.plan))
+                guard window.frame == attempted || window.frame == parked.savedFrame else { return false }
+                requests.append(.init(window: window, source: parked.sourceDisplayUUID, plan: parked.plan,
+                                      attemptedRestore: attempted))
                 continue
             }
             guard let window = refreshWindow(id), window.isNormal,
@@ -1081,6 +1085,10 @@ final class Coordinator {
         // The destination membership is speculative until parking succeeds.
         for request in requests {
             let window = request.window
+            if request.attemptedRestore != nil {
+                parkedWindows[window.id]?.pendingRestore = nil
+                continue
+            }
             parkedWindows[window.id] = ParkedWindow(identity: window.identity, sourceDisplayUUID: request.source,
                                                     savedFrame: window.frame, plan: request.plan,
                                                     floating: placements[window.id]?.floating ?? true)
@@ -1114,8 +1122,10 @@ final class Coordinator {
         var restored: Set<WindowID> = []
         var resize: [FrameJob] = []
         for job in jobs {
-            parkedWindows[job.id]?.restorePending = true
-            guard let parked = parkedWindows[job.id], let actual = observed[job.id],
+            // AX moves only the origin. The tile's size is applied later by layout.
+            guard let parked = parkedWindows[job.id] else { continue }
+            parkedWindows[job.id]?.pendingRestore = CGRect(origin: job.frame.origin, size: parked.plan.frame.size)
+            guard let actual = observed[job.id],
                   actual != parked.plan.frame, !parked.plan.accepts(actual, displays: screens),
                   VirtualParking.isMeaningfullyOnScreen(actual, displays: screens) else { continue }
             parkedWindows[job.id] = nil
@@ -1168,8 +1178,8 @@ final class Coordinator {
             }
             guard let actual = readLiveFrame(id) else { continue }
             if parked.plan.accepts(actual, displays: screens) {
-                if parked.restorePending { verifiedHidden.insert(id) }
-                parkedWindows[id]?.restorePending = false
+                if parked.pendingRestore != nil { verifiedHidden.insert(id) }
+                parkedWindows[id]?.pendingRestore = nil
                 parkedWindows[id]?.sourceDisplayUUID = source
                 continue
             }
@@ -1178,7 +1188,7 @@ final class Coordinator {
             guard parkedWindows[id] == nil else { continue }
             if parkHidden([id], in: virtual), let replacement = parkedWindows[id], replacement.identity == parked.identity {
                 var updated = parked
-                updated.restorePending = false
+                updated.pendingRestore = nil
                 updated.plan = replacement.plan
                 updated.sourceDisplayUUID = replacement.sourceDisplayUUID
                 parkedWindows[id] = updated
