@@ -75,6 +75,31 @@ static void testSpaceVerification(void)
     expect(!verifiedArrival(0, 11, @[@11]), "reject unknown before display space");
 }
 
+static void testSpaceTrace(void)
+{
+    NSDictionary *main = @{@"Display Identifier": @"Main"};
+    NSDictionary *external = @{@"Display Identifier": @"ABC"};
+    NSArray *managed = @[main, external];
+    expect(targetDisplay(managed, @"abc", NO) == external, "match UUID ignoring case");
+    expect(targetDisplay(managed, @"xyz", YES) == main, "Main alias on primary");
+    expect(!targetDisplay(managed, @"xyz", NO), "never attribute Main to secondary");
+
+    NSArray *spaces = @[@{@"id64": @3}, @{@"id64": @91, @"type": @4}];
+    expect([neighbor(spaces, @3, DragDirectionRight) isEqual:@"91 (type=4)"], "ordered neighbor, not ID + 1");
+    expect([neighbor(spaces, @3, DragDirectionLeft) isEqual:@"edge"], "no wrap");
+    expect([neighbor(spaces, @7, DragDirectionLeft) isEqual:@"?"], "unknown current");
+
+    NSDictionary *before = @{@"ABC": @3, @"DEF": @8, @"win": @[@3]};
+    NSDictionary *during = @{@"ABC": @3, @"DEF": @9, @"win": @[@3, @91]};
+    NSArray *held = @[before, during, during];
+    expect([traceRow(@"DEF", @"ABC", before, held, @[before]) isEqual:@"  other DEF: 8 | 8->9 | 8 (returned)"],
+           "other display switched transiently");
+    expect([traceRow(@"ABC", @"ABC", before, held, @[before]) isEqual:@"  target ABC: 3 | 3 | 3"],
+           "unchanged target, repeated polls compressed");
+    expect([traceRow(@"win", @"ABC", before, held, @[during, before]) isEqual:
+            @"  window: [3] | [3]->[3,91] | [3,91]->[3] (returned)"], "actual membership through release");
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -82,6 +107,7 @@ int main(void)
         testModifiersAndRoles();
         testTargetValidation();
         testSpaceVerification();
+        testSpaceTrace();
     }
     return g_failures == 0 ? 0 : 1;
 }
