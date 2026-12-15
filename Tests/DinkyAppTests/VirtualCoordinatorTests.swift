@@ -52,6 +52,7 @@ struct VirtualCoordinatorTests {
         var virtualChangeCount = 0
         /// Optional override to simulate AX clamp or failure on specific window moves.
         var observedFrameOverride: ((FrameJob) -> CGRect?)?
+        var omitReadback: ((FrameJob) -> Bool)?
         var skipObservedIDs: Set<WindowID> = []
 
         init(displays: [Display]? = nil, windows: [Window] = [], workspaceCount: Int = 4,
@@ -130,7 +131,7 @@ struct VirtualCoordinatorTests {
                     guard let current = self.liveFrames[job.id] else { continue }
                     let result = self.observedFrameOverride?(job) ?? CGRect(origin: job.frame.origin, size: current.size)
                     self.liveFrames[job.id] = result
-                    observed[job.id] = result
+                    if self.omitReadback?(job) != true { observed[job.id] = result }
                 }
                 completion(observed)
             }
@@ -492,6 +493,42 @@ struct VirtualCoordinatorTests {
     }
 
     @Test(arguments: [true, false])
+    func retryAfterUnobservedUndoVerifiesParking(missingFrame: Bool) throws {
+        let setup = try Fixture()
+        let a = setup.makeWindow(id: 1, frame: CGRect(x: 50, y: 80, width: 500, height: 400))
+        let b = setup.makeWindow(id: 2, frame: CGRect(x: 650, y: 80, width: 500, height: 400))
+        let f = try Fixture(windows: [a, b])
+        let c = f.coordinator
+        for window in [a, b] { f.virtualWorkspaces.admit(window.identity, on: f.displayA) }
+        f.addFloating(a)
+        f.addFloating(b)
+        f.observedFrameOverride = { $0.id == b.id ? b.frame : nil }
+        f.omitReadback = { $0.id == a.id && $0.frame == a.frame }
+        try #require(!f.run(.workspace(.number(2))).ok)
+        try #require(f.liveFrames[a.id] == a.frame)
+        try #require(c.isParked(a.id))
+
+        f.observedFrameOverride = nil
+        f.omitReadback = nil
+        if missingFrame {
+            let refresh = c.refreshWindow
+            c.refreshWindow = { $0 == a.id ? nil : refresh($0) }
+            #expect(!f.run(.workspace(.number(2))).ok)
+            #expect(f.journal.entries[a.id]?.original == a.frame)
+            c.refreshWindow = refresh
+        }
+        try #require(f.run(.workspace(.number(2))).ok)
+        let parked = try #require(c.parkedWindows[a.id])
+        let actual = try #require(f.liveFrames[a.id])
+        #expect(parked.plan.accepts(actual, displays: f.currentDisplays))
+        #expect(parked.savedFrame == a.frame)
+        #expect(f.journal.entries[a.id]?.original == a.frame)
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(f.liveFrames[a.id] == a.frame)
+        #expect(f.journal.entries.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
     func refusedUndoStaysExcludedUntilReconciliation(floating: Bool) throws {
         let setup = try Fixture()
         let a = setup.makeWindow(id: 1, frame: CGRect(x: 50, y: 80, width: 500, height: 400))
@@ -628,10 +665,11 @@ struct VirtualCoordinatorTests {
         f.virtualWorkspaces.configure(displays: f.currentDisplays, config: f.config, name: { $0.uuid })
 
         // A missing readback must not replace the original home with the old corner.
-        let original = try #require(f.coordinator.parkedWindows[wB.id])
+        var expected = try #require(f.coordinator.parkedWindows[wB.id])
+        expected.restorePending = true
         f.skipObservedIDs = [wB.id]
         f.coordinator.reconcileVirtualDisplays()
-        #expect(f.coordinator.parkedWindows[wB.id] == original)
+        #expect(f.coordinator.parkedWindows[wB.id] == expected)
         #expect(f.journal.entries[wB.id]?.original == frameOnB)
 
         f.skipObservedIDs = []
@@ -675,8 +713,8 @@ struct VirtualCoordinatorTests {
         #expect(f.journal.entries[w1.id] != nil)
     }
 
-    @Test(arguments: [1, 2, 3])
-    func reEnableRedirectsOnlyNewlyParkedFocus(rawFocus: WindowID) throws {
+    @Test(arguments: [1, 2, 3], [true, false])
+    func reEnableRedirectsOnlyParkedFocus(rawFocus: WindowID, retained: Bool) throws {
         let setup = try Fixture()
         let a = setup.makeWindow(id: 1, frame: CGRect(x: 50, y: 80, width: 500, height: 400))
         let b = setup.makeWindow(id: 2, frame: CGRect(x: 650, y: 80, width: 500, height: 400))
@@ -688,14 +726,18 @@ struct VirtualCoordinatorTests {
         }
         try #require(f.run(.targetWindow(b.id, .moveWindowToWorkspace(.number(2), follow: false))).ok)
         c.enabled = false
+        if retained { f.skipObservedIDs = [b.id] }
         c.restoreAllParkedWindows()
-        #expect(f.liveFrames[b.id] == b.frame)
+        #expect(c.isParked(b.id) == retained)
         let moved = b.frame.offsetBy(dx: -40, dy: 20)
-        f.liveFrames[b.id] = moved
+        if !retained {
+            #expect(f.liveFrames[b.id] == b.frame)
+            f.liveFrames[b.id] = moved
+        }
         c.readFocusedWindow = { rawFocus }
         f.focusedIDs.removeAll()
         c.enabled = true
-        #expect(c.parkedWindows[b.id]?.savedFrame == moved)
+        #expect(c.parkedWindows[b.id]?.savedFrame == (retained ? b.frame : moved))
         #expect(f.focusedIDs == (rawFocus == b.id ? [a.id] : []))
         #expect(f.desktopFocusedDisplays.isEmpty)
     }

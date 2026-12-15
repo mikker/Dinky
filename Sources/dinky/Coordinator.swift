@@ -12,13 +12,14 @@ struct Placement {
     var space: UInt64?
 }
 
-/// A window moved offscreen while its virtual workspace is hidden.
+/// Keep ownership until restoration is observed, even if the move timed out.
 struct ParkedWindow: Equatable {
     let identity: Window.Identity
     var sourceDisplayUUID: String
     let savedFrame: CGRect
     var plan: VirtualParking
     var floating: Bool
+    var restorePending = false
 }
 
 // The serialized owner of layout state: one Workspace per Space, keyed by Space ID, fed by the window and
@@ -914,7 +915,7 @@ final class Coordinator {
     private func applyVirtualChange(_ change: VirtualChange, focus: VirtualChange.Focus, in virtual: VirtualWorkspaces) -> Bool {
         presentingVirtual = true
         defer { presentingVirtual = false }
-        guard parkHidden(hiddenWindows(in: virtual), in: virtual, moving: change.membership) else { return false }
+        guard parkHidden(hiddenWindows(in: virtual, includePending: true), in: virtual, moving: change.membership) else { return false }
 
         if let move = change.membership { applyMembership(move, in: virtual) }
         let arrivals = parkedWindows.keys.sorted().compactMap { id -> FrameJob? in
@@ -1021,11 +1022,13 @@ final class Coordinator {
         borders?.virtualWorkspacesChanged()
     }
 
-    private func hiddenWindows(in virtual: VirtualWorkspaces) -> [WindowID] {
+    private func hiddenWindows(in virtual: VirtualWorkspaces, includePending: Bool = false) -> [WindowID] {
         let visible = virtual.visibleKeys
         return model.windows.values.compactMap { window in
             guard window.isNormal, let key = virtual.key(for: window.identity),
-                  !visible.contains(key), !isParked(window.id) else { return nil }
+                  !visible.contains(key) else { return nil }
+            if includePending, parkedWindows[window.id]?.restorePending == true { return window.id }
+            guard !isParked(window.id) else { return nil }
             return window.id
         }.sorted()
     }
@@ -1036,6 +1039,18 @@ final class Coordinator {
         let visible = virtual.visibleKeys
         var requests: [VirtualParkingJournal.Request] = []
         for id in ids {
+            if let parked = parkedWindows[id], parked.restorePending {
+                // A timed-out restore may have landed. Only retry from the journaled
+                // original; never adopt a corner or an unknown frame as the new home.
+                guard let window = refreshWindow(id), window.identity == parked.identity else { return false }
+                if parked.plan.accepts(window.frame, displays: screens) {
+                    parkedWindows[id]?.restorePending = false
+                    continue
+                }
+                guard window.frame == parked.savedFrame else { return false }
+                requests.append(.init(window: window, source: parked.sourceDisplayUUID, plan: parked.plan))
+                continue
+            }
             guard let window = refreshWindow(id), window.isNormal,
                   let key = virtual.key(for: window.identity), !visible.contains(key) else { continue }
             let origin = move.flatMap { $0.identity == window.identity ? $0.from : nil } ?? key
@@ -1099,6 +1114,7 @@ final class Coordinator {
         var restored: Set<WindowID> = []
         var resize: [FrameJob] = []
         for job in jobs {
+            parkedWindows[job.id]?.restorePending = true
             guard let parked = parkedWindows[job.id], let actual = observed[job.id],
                   actual != parked.plan.frame, !parked.plan.accepts(actual, displays: screens),
                   VirtualParking.isMeaningfullyOnScreen(actual, displays: screens) else { continue }
@@ -1135,7 +1151,7 @@ final class Coordinator {
         presentingVirtual = true
         defer { presentingVirtual = false }
 
-        var newlyParked: Set<WindowID> = []
+        var verifiedHidden: Set<WindowID> = []
         for id in parkedWindows.keys.sorted() {
             guard let parked = parkedWindows[id], model.windows[id]?.identity == parked.identity else {
                 parkedWindows[id] = nil
@@ -1150,7 +1166,10 @@ final class Coordinator {
                 if let key { snapWorkspace(key) }
                 continue
             }
-            if parked.plan.accepts(readLiveFrame(id) ?? parked.plan.frame, displays: screens) {
+            guard let actual = readLiveFrame(id) else { continue }
+            if parked.plan.accepts(actual, displays: screens) {
+                if parked.restorePending { verifiedHidden.insert(id) }
+                parkedWindows[id]?.restorePending = false
                 parkedWindows[id]?.sourceDisplayUUID = source
                 continue
             }
@@ -1159,21 +1178,22 @@ final class Coordinator {
             guard parkedWindows[id] == nil else { continue }
             if parkHidden([id], in: virtual), let replacement = parkedWindows[id], replacement.identity == parked.identity {
                 var updated = parked
+                updated.restorePending = false
                 updated.plan = replacement.plan
                 updated.sourceDisplayUUID = replacement.sourceDisplayUUID
                 parkedWindows[id] = updated
-                newlyParked.insert(id)
+                verifiedHidden.insert(id)
             }
         }
         for id in hidden {
-            if parkHidden([id], in: virtual) { newlyParked.insert(id) }
+            if parkHidden([id], in: virtual) { verifiedHidden.insert(id) }
         }
         borders?.virtualWorkspacesChanged()
 
-        // Parking masks focusedWindow. Only redirect raw focus if we just hid its owner.
-        guard !newlyParked.isEmpty else { return }
+        // Parking masks focusedWindow. Include retained windows verified after a failed disable restore.
+        guard !verifiedHidden.isEmpty else { return }
         let focused = readFocusedWindow()
-        if newlyParked.contains(focused), let parked = parkedWindows[focused],
+        if verifiedHidden.contains(focused), let parked = parkedWindows[focused],
            let key = virtual.key(for: parked.identity), let display = virtual.display(for: key),
            let visible = virtual.current(on: display) {
             applyVirtualFocus(.workspace(visible), in: virtual)
