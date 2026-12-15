@@ -48,7 +48,7 @@ extension Dispatcher {
         guard line.indices.contains(index) else {
             return .error(target.direction == nil ? "no \(target.rawValue) display" : "no display \(target.rawValue) of the focused one")
         }
-        return focus(line[index], window: AppState.shared.coordinator?.workspace(on: line[index])?.focused)
+        return focus(line[index], window: AppState.shared.coordinator?.bestFocusTarget(on: line[index]))
     }
 
     /// Focuses the display numbered `n` (1-based, `list-monitors` order), as `focusMonitor` does. Focusing the
@@ -58,7 +58,7 @@ extension Dispatcher {
         model.reconcile()
         guard model.displays.indices.contains(n - 1) else { return .error("no display \(n), there are \(model.displays.count)") }
         let display = model.displays[n - 1]
-        return focus(display, window: AppState.shared.coordinator?.workspace(on: display)?.focused)
+        return focus(display, window: AppState.shared.coordinator?.bestFocusTarget(on: display))
     }
 
     /// Moves the cursor to the centre of the focused display or window, as AeroSpace's `move-mouse` does. Lazy:
@@ -135,7 +135,8 @@ extension Dispatcher {
         model.reconcile()
         guard let main = model.displays.first(where: \.isMain) ?? model.displays.first else { return .error("no display") }
         let onSpace = Set(dinky_space_window_ids(main.currentSpaceID, false))
-        let windows = windowList(restrictedTo: onSpace)
+        let coordinator = AppState.shared.coordinator
+        let windows = windowList(restrictedTo: onSpace).filter { coordinator?.isParked($0.id) != true }
         let frontID = focusedWindowID()
         guard let front = windows.first(where: { $0.id == frontID }) else { return .error("no focused window") }
         let from = CGPoint(x: front.frame.midX, y: front.frame.midY)

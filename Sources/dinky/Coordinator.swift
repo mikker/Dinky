@@ -5,10 +5,20 @@ import DinkyLayout
 import DinkyPrivate
 
 /// What the coordinator knows about a window it has classified. `space` is nil off the user Spaces
-/// (on a native full-screen Space), where nothing is tiled.
+/// (on a native full-screen Space), where nothing is tiled. In virtual workspace mode, `space` is the
+/// logical workspace key (`1...N`), never a native Space ID.
 struct Placement {
     let floating: Bool
     var space: UInt64?
+}
+
+/// A window moved offscreen while its virtual workspace is hidden.
+struct ParkedWindow: Equatable {
+    let identity: Window.Identity
+    var sourceDisplayUUID: String
+    let savedFrame: CGRect
+    var plan: VirtualParking
+    let floating: Bool
 }
 
 // The serialized owner of layout state: one Workspace per Space, keyed by Space ID, fed by the window and
@@ -32,6 +42,23 @@ final class Coordinator {
     private(set) var enabledSince = Date.distantPast
 
     let displays: DisplayModel
+    let virtualWorkspaces: VirtualWorkspaces?
+    var parkingJournal: VirtualParkingJournal?
+    private(set) var parkedWindows: [WindowID: ParkedWindow] = [:]
+    private var lastFocusedByWorkspace: [UInt64: WindowID] = [:]
+    private var knownIdentities: [WindowID: Window.Identity] = [:]
+    /// Called after a virtual workspace transition commits.
+    var onVirtualWorkspaceChange: (() -> Void)?
+    /// Injectable seams for testing virtual parking without live AX/WindowServer calls.
+    var movePositions: ([FrameJob], @escaping ([WindowID: CGRect]) -> Void) -> Void
+    var refreshWindow: (WindowID) -> Void
+    var readLiveFrame: (WindowID) -> CGRect?
+    var focusHandler: ((WindowID) -> Void)?
+    var focusDesktopHandler: ((Display) -> Void)?
+    var applyLayoutHandler: ((UInt64, Layout, [WindowID: pid_t]) -> Void)?
+    /// True while a virtual transition or display rescue is mutating frames/journal.
+    private var presentingVirtual = false
+
     private(set) var config: Config
     let applier: FrameApplier
     private lazy var animator = Animator(applier: applier)
@@ -92,13 +119,49 @@ final class Coordinator {
     private var delayedFocusWork: DispatchWorkItem?
 
     init(displays: DisplayModel, config: Config, applier: FrameApplier = FrameApplier(),
-         windowFacts: WindowFactsCache = WindowFactsCache(), model: WindowModel = WindowModel()) {
+         windowFacts: WindowFactsCache = WindowFactsCache(), model: WindowModel = WindowModel(),
+         virtualWorkspaces: VirtualWorkspaces? = nil, parkingJournal: VirtualParkingJournal? = nil) {
         self.model = model
         self.displays = displays
+        self.virtualWorkspaces = virtualWorkspaces
+        self.parkingJournal = parkingJournal
         self.config = config
         self.applier = applier
         self.windowFacts = windowFacts
+        self.movePositions = { jobs, completion in applier.movePositions(jobs, completion: completion) }
+        self.refreshWindow = { id in model.refresh(id) }
+        self.readLiveFrame = { id in
+            let info = dinky_window_info(id)
+            return info.exists ? info.frame : nil
+        }
+        self.applier.animator = self.animator
         windowFacts.onChange = { [weak self] id in self?.borders?.factsChanged(id) }
+    }
+
+    func isParked(_ id: WindowID) -> Bool { parkedWindows[id] != nil }
+
+    /// Mode-aware display lookup for a workspace key. Never passes a logical virtual key to DisplayModel.
+    func display(forWorkspace key: UInt64) -> Display? {
+        if let virtualWorkspaces { return virtualWorkspaces.display(for: key) }
+        return displays.display(containingSpace: key)
+    }
+
+    /// Mode-aware workspace number for a workspace key.
+    func workspaceNumber(for key: UInt64) -> Int? {
+        if virtualWorkspaces != nil { return Int(key) }
+        return AppState.shared.numbers.number(of: key)
+    }
+
+    /// Currently visible workspace keys (logical in virtual mode, physical Space IDs in native mode).
+    var visibleWorkspaceKeys: Set<UInt64> {
+        if let virtualWorkspaces { return virtualWorkspaces.visibleKeys }
+        return Set(displays.displays.map(\.currentSpaceID))
+    }
+
+    /// Whether a workspace key (logical in virtual mode, physical Space ID in native mode) is currently shown.
+    func isWorkspaceVisible(_ key: UInt64) -> Bool {
+        if let virtualWorkspaces { return virtualWorkspaces.visibleKeys.contains(key) }
+        return isVisible(key)
     }
 
     /// `beforeTiling` runs once the model has read every window, whether or not it is subscribed to events, and
@@ -117,8 +180,14 @@ final class Coordinator {
             let before = known
             known = displays.displays
             if Set(known.map(\.uuid)) != Set(before.map(\.uuid)) { snap.formUnion(workspaces.keys) }
-            // Switching Space is not worth re-reading every window and re-applying every tree.
-            if Self.onlySwitchedSpaces(from: before, to: known) { spacesShown(before: before) } else { reconcile() }
+            if virtualWorkspaces != nil {
+                reconcileVirtualDisplays()
+                reconcile()
+            } else if Self.onlySwitchedSpaces(from: before, to: known) {
+                spacesShown(before: before)
+            } else {
+                reconcile()
+            }
         }
         // A hidden app's windows can read as shown when their hide event arrives; re-read them once it is hidden.
         let center = NSWorkspace.shared.notificationCenter
@@ -165,6 +234,7 @@ final class Coordinator {
         if enabled, config.borders.enabled {
             borders = borders ?? BorderManager(config: config.borders, model: model, displays: displays.displays,
                                                isAnimating: { [unowned self] id in animator.isAnimating(id) },
+                                               isExcluded: { [unowned self] id in self.isParked(id) },
                                                styleFor: { [windowFacts] window, config in windowFacts.borderStyle(window, config: config) })
             borders?.update(config: config.borders)
         } else {
@@ -175,6 +245,12 @@ final class Coordinator {
     // MARK: Events
 
     private func handle(_ event: WindowEvent) {
+        if presentingVirtual {
+            if event.change == .removed, let window = event.window {
+                forget(window.id, identity: window.identity)
+            }
+            return
+        }
         // Detected here, not in the border manager, so hover focus stands down even with borders off.
         if (event.window == nil || event.window?.bundleID == "com.apple.WindowManager"),
            MissionControl.shared.update(from: model) {
@@ -183,14 +259,19 @@ final class Coordinator {
         }
         borders?.handle(event)
         if let window = event.window {
-            let departure = focusRepair(by: window, removed: event.change == .removed)
-            event.change == .removed ? forget(window.id) : track(window)
-            if event.change != .removed, window.isDocument, !config.borders.rules.isEmpty,
+            let parked = isParked(window.id)
+            let departure = parked ? nil : focusRepair(by: window, removed: event.change == .removed)
+            if event.change == .removed {
+                forget(window.id, identity: window.identity)
+            } else if !parked {
+                track(window)
+            }
+            if event.change != .removed, !parked, window.isDocument, !config.borders.rules.isEmpty,
                [.windowCreate, .windowTitle, .windowUpdate].contains(event.kind) {
                 windowFacts.refresh(window)
             }
             if let departure { scheduleRefocus(departure) }
-            if [.windowMove, .windowResize].contains(event.kind) {
+            if !parked, [.windowMove, .windowResize].contains(event.kind) {
                 noteFrameChange(of: window.id)
                 recoverFrame(of: window.id)
             }
@@ -228,9 +309,9 @@ final class Coordinator {
 
     /// Apps can move themselves after the write and its retry have finished. Correct that event, not a timer.
     private func recoverFrame(of id: WindowID) {
-        guard enabled, !MissionControl.shared.active,
+        guard enabled, !MissionControl.shared.active, !isParked(id),
               let placement = placements[id], !placement.floating, let key = placement.space,
-              isVisible(key), let tile = workspaces[key]?.layout().frames[id] else { return }
+              isWorkspaceVisible(key), let tile = workspaces[key]?.layout().frames[id] else { return }
         let eligible = dragging == nil && !CGEventSource.buttonState(.combinedSessionState, button: .left)
             && !animator.isAnimating(id) && applying[key, default: 0] == 0
         let frame = model.windows[id]?.frame ?? dinky_window_frame(id)
@@ -249,7 +330,7 @@ final class Coordinator {
         configureWorkspaces()
         model.reconcile()
         fitToDisplays()
-        workspaces = workspaces.filter { displays.display(containingSpace: $0.key) != nil || !$0.value.windows.isEmpty }
+        workspaces = workspaces.filter { display(forWorkspace: $0.key) != nil || !$0.value.windows.isEmpty }
         syncFocus()
         layouts.dirty.formUnion(workspaces.keys)
         flush()
@@ -315,7 +396,7 @@ final class Coordinator {
     private func fitToDisplays() {
         let autohides = dockAutohides()
         for key in workspaces.keys {
-            guard let workspace = workspaces[key], let display = displays.display(containingSpace: key) else { continue }
+            guard let workspace = workspaces[key], let display = display(forWorkspace: key) else { continue }
             let bounds = tilingArea(frame: display.frame, visible: display.visibleArea, dockAutohides: autohides)
             let gaps = self.gaps(on: display)
             let walls = self.walls(of: display)
@@ -344,7 +425,7 @@ final class Coordinator {
     /// Carries a Space's tree to another Space, before its windows are moved there, so they arrive in the layout
     /// they had. Kept when the other Space already has a tree with windows.
     func moveTree(from: UInt64, to: UInt64) {
-        guard from != to, let display = displays.display(containingSpace: to), workspaces[to]?.windows.isEmpty != false,
+        guard from != to, let display = display(forWorkspace: to), workspaces[to]?.windows.isEmpty != false,
               var tree = workspaces.removeValue(forKey: from) else { return }
         tree.bounds = area(of: display)
         tree.gaps = gaps(on: display)
@@ -377,26 +458,28 @@ final class Coordinator {
         DinkyLayout.Gaps(config.gaps(for: displays.monitor(display)))
     }
 
-    /// The settings of the Space's workspace, by its current number, on the display it is on now.
+    /// The settings of the workspace, by its current number, on the display it is on now.
     func settings(for space: UInt64) -> WorkspaceSettings {
-        config.settings(forWorkspace: AppState.shared.numbers.number(of: space),
-                        on: displays.display(containingSpace: space).map(displays.monitor))
+        config.settings(forWorkspace: workspaceNumber(for: space),
+                        on: display(forWorkspace: space).map(displays.monitor))
     }
 
-    /// The fullscreen share follows the Space's current workspace number and display.
+    /// The fullscreen share follows the workspace's current number and display.
     private func fullscreenWidth(for space: UInt64) -> Double {
-        config.fullscreenWidth(forWorkspace: AppState.shared.numbers.number(of: space),
-                               on: displays.display(containingSpace: space).map(displays.monitor))
+        config.fullscreenWidth(forWorkspace: workspaceNumber(for: space),
+                               on: display(forWorkspace: space).map(displays.monitor))
     }
 
     private func loneWindowWidth(for space: UInt64) -> Double {
-        config.loneWindowWidth(forWorkspace: AppState.shared.numbers.number(of: space),
-                               on: displays.display(containingSpace: space).map(displays.monitor))
+        config.loneWindowWidth(forWorkspace: workspaceNumber(for: space),
+                               on: display(forWorkspace: space).map(displays.monitor))
     }
 
-    /// Classifies a window the first time it is on screen, then keeps it in the tree of its current Space
+    /// Classifies a window the first time it is on screen, then keeps it in the tree of its current workspace
     /// while it is shown.
     func track(_ window: Window) {
+        guard !isParked(window.id) else { return }
+        knownIdentities[window.id] = window.identity
         if placements[window.id] == nil {
             // AX only lists windows on a Space that is on screen; the rest are classified when theirs is. Off, new
             // windows are not classified at all: that runs `[[rules]]` and moves them to the focused display.
@@ -407,7 +490,11 @@ final class Coordinator {
             let settlement = settlements[window.id]
             guard let classification = classify(window) else { return }
             placements[window.id] = Placement(floating: settlement?.floating ?? classification.floating, space: nil)
-            if !classification.runsRules, adopt(window) { return }
+            if virtualWorkspaces == nil, !classification.runsRules, adopt(window) { return }
+        }
+        if let virtualWorkspaces, window.isNormal, virtualWorkspaces.key(for: window.identity) == nil,
+           let homeDisplay = displays.display(containingSpace: window.spaceID) ?? displays.display(containing: window.frame) {
+            virtualWorkspaces.admit(window.identity, on: homeDisplay)
         }
         guard !adopting.contains(window.id), !placements[window.id]!.floating else { return }
         let old = placements[window.id]!.space
@@ -428,7 +515,14 @@ final class Coordinator {
         placements[window.id]!.space = new
     }
 
-    func forget(_ id: WindowID) {
+    func forget(_ id: WindowID, identity: Window.Identity? = nil) {
+        let removedIdentity = identity ?? knownIdentities[id] ?? parkedWindows[id]?.identity ?? model.windows[id]?.identity
+        knownIdentities[id] = nil
+        parkedWindows[id] = nil
+        for (key, focused) in lastFocusedByWorkspace where focused == id {
+            lastFocusedByWorkspace[key] = nil
+        }
+        if let removedIdentity { virtualWorkspaces?.forget(removedIdentity) }
         windowFacts.forget(id)
         settlements[id] = nil
         pendingRuleMoves[id] = nil
@@ -468,13 +562,20 @@ final class Coordinator {
     /// report the previous window are ignored, so they do not pull the trees back to it.
     func focus(_ id: WindowID) {
         cancelRefocus()
-        guard let window = model.windows[id] else { return }
+        guard let window = model.windows[id], !isParked(id) else { return }
         focusing = (id, Date() + 0.5)
         displays.focusOverride = nil
-        if displays.display(ofWindow: id) != nil {
+        if let virtualWorkspaces, let key = virtualWorkspaces.key(for: window.identity) {
+            lastFocusedByWorkspace[key] = id
+        }
+        if virtualWorkspaces == nil, displays.display(ofWindow: id) != nil {
             noteOwnSwitch()
         }
-        applier.focus(pid: window.pid, id: id)
+        if let focusHandler {
+            focusHandler(id)
+        } else {
+            applier.focus(pid: window.pid, id: id)
+        }
     }
 
     /// Follows focus into the trees, so new windows land beside the focused one and accordions show it.
@@ -493,11 +594,16 @@ final class Coordinator {
             }
             lastFocused = id
             // Only a window takes focus from a display focused without one, not an app with no window here.
-            if id != 0 { displays.focusOverride = nil }
+            if id != 0, !isParked(id) { displays.focusOverride = nil }
             onFocusChange?()
         }
         if deferring { return }
         focusing = nil
+        guard !isParked(id) else { return }
+        if let virtualWorkspaces, id != 0, let window = model.windows[id],
+           let key = virtualWorkspaces.key(for: window.identity) {
+            lastFocusedByWorkspace[key] = id
+        }
         guard let key = placements[id]?.space, workspaces[key]?.focused != id else { return }
         edit(key) { $0.focus(id) }
     }
@@ -512,11 +618,17 @@ final class Coordinator {
         guard removed || minimized else { return nil }
         let current = RefocusInput.current
         guard let placement = placements[window.id],
-              focusDeparture.hadFocus(window.id, focused: focusOwner, input: current),
-              let space = placement.space ?? (window.spaceID != 0 ? window.spaceID : nil)
-                ?? displays.display(containing: window.frame)?.currentSpaceID else { return nil }
+              focusDeparture.hadFocus(window.id, focused: focusOwner, input: current) else { return nil }
+        let space: UInt64?
+        if let virtualWorkspaces {
+            space = placement.space ?? virtualWorkspaces.key(for: window.identity)
+        } else {
+            space = placement.space ?? (window.spaceID != 0 ? window.spaceID : nil)
+                ?? displays.display(containing: window.frame)?.currentSpaceID
+        }
+        guard let space else { return nil }
         return FocusRepair(leaving: RefocusWindow(id: window.id, pid: window.pid, space: space,
-                                                  display: displays.display(containingSpace: space)?.uuid), removed: removed, input: current)
+                                                  display: display(forWorkspace: space)?.uuid), removed: removed, input: current)
     }
 
     /// A focus command takes precedence even when it focuses an empty display and never changes the key window.
@@ -551,9 +663,9 @@ final class Coordinator {
             guard let self, refocus == request else { return }
             refocusCheck = nil
             refocus = nil
-            guard enabled, !MissionControl.shared.active, isVisible(space), displays.focusOverride == nil,
+            guard enabled, !MissionControl.shared.active, isWorkspaceVisible(space), displays.focusOverride == nil,
                   !CGEventSource.buttonState(.combinedSessionState, button: .left),
-                  let target = workspaces[space]?.focused, target != id,
+                  let target = workspaces[space]?.focused, target != id, !isParked(target),
                   model.windows[target]?.isNormal == true else { return }
             guard request.allows(keyboard: keyboardWindow(), input: .current),
                   let pid = model.windows[target]?.pid,
@@ -570,26 +682,37 @@ final class Coordinator {
         }
     }
 
-    /// The tree of a user Space, numbered workspace or not, created on first use. Nil for full-screen Spaces.
+    /// The tree of a user Space (or logical virtual workspace), created on first use. Nil for full-screen Spaces.
     private func key(of window: Window) -> UInt64? {
+        if let virtualWorkspaces {
+            guard let logicalKey = virtualWorkspaces.key(for: window.identity),
+                  let display = virtualWorkspaces.display(for: logicalKey) else { return nil }
+            let settings = settings(for: logicalKey)
+            guard settings.tiling else { return nil }
+            ensureWorkspace(for: logicalKey, on: display, settings: settings)
+            return logicalKey
+        }
         guard let display = displays.display(containingSpace: window.spaceID),
               display.userSpaces.contains(window.spaceID) else { return nil }
         let settings = settings(for: window.spaceID)
         guard settings.tiling else { return nil }
         let key = window.spaceID
-        if workspaces[key] == nil {
-            workspaces[key] = Workspace(bounds: area(of: display), gaps: gaps(on: display),
-                                        accordionPadding: CGFloat(config.accordion.padding),
-                                        autoOrientAccordions: config.accordion.orientation == .auto,
-                                        algorithm: settings.algorithm)
-            workspaces[key]!.columnWidth = config.scrolling.columnWidth
-            workspaces[key]!.masterSize = config.master.size
-            workspaces[key]!.setMasterSide(config.master.layoutSide)
-            workspaces[key]!.fullscreenWidth = fullscreenWidth(for: key)
-            workspaces[key]!.loneWindowWidth = loneWindowWidth(for: key)
-            workspaces[key]!.walls = walls(of: display)
-        }
+        ensureWorkspace(for: key, on: display, settings: settings)
         return key
+    }
+
+    private func ensureWorkspace(for key: UInt64, on display: Display, settings: WorkspaceSettings) {
+        guard workspaces[key] == nil else { return }
+        workspaces[key] = Workspace(bounds: area(of: display), gaps: gaps(on: display),
+                                    accordionPadding: CGFloat(config.accordion.padding),
+                                    autoOrientAccordions: config.accordion.orientation == .auto,
+                                    algorithm: settings.algorithm)
+        workspaces[key]!.columnWidth = config.scrolling.columnWidth
+        workspaces[key]!.masterSize = config.master.size
+        workspaces[key]!.setMasterSide(config.master.layoutSide)
+        workspaces[key]!.fullscreenWidth = fullscreenWidth(for: key)
+        workspaces[key]!.loneWindowWidth = loneWindowWidth(for: key)
+        workspaces[key]!.walls = walls(of: display)
     }
 
     /// Runs `change` on a tree and marks it dirty if its layout changed. Returns what `change` returned.
@@ -606,14 +729,14 @@ final class Coordinator {
     // MARK: Applying
 
     func flush() {
-        guard !holding else { return }
-        // A tree on a hidden Space waits for it to be shown; `spacesShown` writes it then.
-        let keys = layouts.take(visible: Set(displays.displays.map(\.currentSpaceID)), existing: Set(workspaces.keys))
+        guard !holding, !presentingVirtual else { return }
+        // A tree on a hidden workspace waits for it to be shown.
+        let keys = layouts.take(visible: visibleWorkspaceKeys, existing: Set(workspaces.keys))
         guard enabled else { return }
         for key in keys { apply(key) }
     }
 
-    /// Whether the Space is a display's current one.
+    /// Whether the physical Space is a display's current one.
     func isVisible(_ space: UInt64) -> Bool {
         displays.displays.contains { $0.currentSpaceID == space }
     }
@@ -629,9 +752,20 @@ final class Coordinator {
         workspaces[key] = workspace
         // A window being dragged stays under the pointer: neither written back to its tile nor raised. With no
         // front, the applier raises nothing of its app, which would take focus from it.
-        let layout = workspace.layout().excluding(dragging)
-        let front = workspace.focused == dragging ? nil : workspace.focused
-        let pids = Dictionary(uniqueKeysWithValues: layout.order.compactMap { id in model.windows[id].map { (id, $0.pid) } })
+        var layout = workspace.layout().excluding(dragging)
+        if virtualWorkspaces != nil {
+            for id in layout.order where isParked(id) { layout = layout.excluding(id) }
+        }
+        let front = (workspace.focused == dragging || workspace.focused.map(isParked) == true) ? nil : workspace.focused
+        let pids = Dictionary(uniqueKeysWithValues: layout.order.compactMap { id -> (WindowID, pid_t)? in
+            guard !isParked(id) else { return nil }
+            return model.windows[id].map { (id, $0.pid) }
+        })
+        if let applyLayoutHandler {
+            _ = snap.remove(key)
+            applyLayoutHandler(key, layout, pids)
+            return
+        }
         let write = { [weak self] in
             guard let self, self.enabled, let permit = self.applier.permit else { return }
             applying[key, default: 0] += 1
@@ -677,5 +811,372 @@ final class Coordinator {
         var sizes: [WindowID: CGSize] = [:]
         for id in workspace.windows { sizes[id] = applier.minimumSize(of: id, app: model.windows[id]?.bundleID) }
         return sizes
+    }
+
+    // MARK: Virtual Workspaces
+
+    /// Presents a virtual workspace transition synchronously. On any planning, journaling, or parking
+    /// verification failure, unwinds moved windows back to their original frames, clears verified journal
+    /// entries, and returns `false` so `VirtualCommand` restores logical state.
+    func presentVirtualChange(_ change: VirtualChange, before: VirtualWorkspaces.Snapshot) -> Bool {
+        guard let virtual = virtualWorkspaces, enabled else { return false }
+
+        let movedWasFocused: Bool
+        if case .stay = change.focus, let m = change.membership {
+            movedWasFocused = (effectiveFocusedWindow == m.identity.id || lastFocused == m.identity.id)
+        } else {
+            movedWasFocused = false
+        }
+
+        // Quiesce all in-flight layout work, animations, drags, and pending focus timers.
+        applier.invalidateLayoutWork()
+        cancelDrag()
+        cancelRefocus()
+        delayedFocusWork?.cancel()
+        delayedFocusWork = nil
+
+        let currentDisplays = displays.displays
+        presentingVirtual = true
+        defer { presentingVirtual = false }
+
+        // 1. Classify leaving (need parking) and arriving (need unparking) windows.
+        var leavingIDs: [WindowID] = []
+        var arrivingIDs: [WindowID] = []
+        for window in model.windows.values {
+            guard let key = virtual.key(for: window.identity) else { continue }
+            if !change.newVisible.contains(key) {
+                if !isParked(window.id), window.isNormal { leavingIDs.append(window.id) }
+            } else if isParked(window.id) {
+                arrivingIDs.append(window.id)
+            }
+        }
+        leavingIDs.sort()
+        arrivingIDs.sort()
+
+        // 2. Plan, journal, move, and verify every leaving window. Roll back synchronously on any failure.
+        struct PlannedPark {
+            let window: Window
+            let sourceUUID: String
+            let originalFrame: CGRect
+            let plan: VirtualParking
+            let floating: Bool
+        }
+
+        var planned: [PlannedPark] = []
+        var requests: [VirtualParkingJournal.Request] = []
+        if !leavingIDs.isEmpty {
+            guard let journal = parkingJournal else { return false }
+            for id in leavingIDs {
+                refreshWindow(id)
+                guard let window = model.windows[id], window.isNormal else { continue }
+                let sourceKey: UInt64?
+                if change.membership?.identity == window.identity {
+                    sourceKey = change.membership?.from
+                } else {
+                    sourceKey = virtual.key(for: window.identity)
+                }
+                let sourceUUID = sourceKey.flatMap(virtual.display(for:))?.uuid
+                    ?? displays.display(containing: window.frame)?.uuid
+                    ?? currentDisplays.first?.uuid ?? ""
+                guard let plan = VirtualParking.plan(window.frame, source: sourceUUID, displays: currentDisplays) else {
+                    return false
+                }
+                let floating = placements[id]?.floating ?? true
+                planned.append(PlannedPark(window: window, sourceUUID: sourceUUID, originalFrame: window.frame,
+                                           plan: plan, floating: floating))
+                requests.append(VirtualParkingJournal.Request(window: window, source: sourceUUID, plan: plan))
+            }
+
+            if !requests.isEmpty {
+                do {
+                    try journal.record(requests)
+                } catch {
+                    return false
+                }
+
+                let parkJobs = planned.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.plan.frame) }
+                let observed = syncMovePositions(parkJobs)
+                let allAccepted = planned.allSatisfy { item in
+                    guard let actual = observed[item.window.id] else { return false }
+                    return item.plan.accepts(actual, displays: currentDisplays)
+                }
+                if !allAccepted {
+                    let unwindJobs = planned.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.originalFrame) }
+                    _ = syncMovePositions(unwindJobs)
+                    _ = try? journal.clearVerified(Set(planned.map(\.window.id)), displays: currentDisplays)
+                    return false
+                }
+                try? journal.confirm(observed)
+
+                for item in planned {
+                    let destSource: String
+                    if change.membership?.identity == item.window.identity,
+                       let destDisplay = virtual.display(for: change.membership!.to) {
+                        destSource = destDisplay.uuid
+                    } else {
+                        destSource = item.sourceUUID
+                    }
+                    parkedWindows[item.window.id] = ParkedWindow(
+                        identity: item.window.identity,
+                        sourceDisplayUUID: destSource,
+                        savedFrame: item.originalFrame,
+                        plan: item.plan,
+                        floating: item.floating
+                    )
+                }
+            }
+        }
+
+        // 3. Commit tiled/floating membership change.
+        if let m = change.membership {
+            let id = m.identity.id
+            if lastFocusedByWorkspace[m.from] == id { lastFocusedByWorkspace[m.from] = nil }
+            if let placement = placements[id], !placement.floating {
+                if let oldSpace = placement.space {
+                    edit(oldSpace) { $0.remove(id) }
+                }
+                if let destDisplay = virtual.display(for: m.to) {
+                    let destSettings = settings(for: m.to)
+                    if destSettings.tiling {
+                        ensureWorkspace(for: m.to, on: destDisplay, settings: destSettings)
+                        edit(m.to) { $0.insert(id) }
+                        placements[id]?.space = m.to
+                    } else {
+                        placements[id]?.space = nil
+                    }
+                } else {
+                    placements[id]?.space = nil
+                }
+            } else if placements[id]?.floating == true, !isParked(id),
+                      let fromDisplay = virtual.display(for: m.from),
+                      let toDisplay = virtual.display(for: m.to),
+                      fromDisplay.uuid != toDisplay.uuid,
+                      let window = model.windows[id] {
+                let offsetFrame = CGRect(
+                    x: toDisplay.frame.minX + max(0, window.frame.minX - fromDisplay.frame.minX),
+                    y: toDisplay.frame.minY + max(0, window.frame.minY - fromDisplay.frame.minY),
+                    width: window.frame.width,
+                    height: window.frame.height
+                )
+                if let restored = VirtualParking.restore(offsetFrame, source: toDisplay.uuid, displays: currentDisplays) {
+                    _ = syncMovePositions([FrameJob(pid: window.pid, id: id, frame: restored)])
+                }
+            }
+        }
+
+        // 4. Unpark / restore arriving windows.
+        var restoreJobs: [FrameJob] = []
+        for id in arrivingIDs {
+            guard let parked = parkedWindows.removeValue(forKey: id), let window = model.windows[id] else { continue }
+            let destKey = virtual.key(for: window.identity)
+            let destUUID = destKey.flatMap(virtual.display(for:))?.uuid ?? parked.sourceDisplayUUID
+            let targetFrame: CGRect
+            if !parked.floating, let key = placements[id]?.space, let tile = workspaces[key]?.layout().frames[id] {
+                targetFrame = tile
+            } else {
+                targetFrame = VirtualParking.restore(parked.savedFrame, source: destUUID, displays: currentDisplays) ?? parked.savedFrame
+            }
+            restoreJobs.append(FrameJob(pid: window.pid, id: id, frame: targetFrame))
+        }
+        if !restoreJobs.isEmpty {
+            _ = syncMovePositions(restoreJobs)
+            _ = try? parkingJournal?.clearVerified(Set(restoreJobs.map(\.id)), displays: currentDisplays)
+        }
+
+        // 5. Snap newly visible tiled workspaces so they don't glide from offscreen corners.
+        for key in change.newVisible.subtracting(change.oldVisible) where workspaces[key] != nil {
+            layouts.dirty.insert(key)
+            snap.insert(key)
+        }
+        if let m = change.membership, change.newVisible.contains(m.to), workspaces[m.to] != nil {
+            layouts.dirty.insert(m.to)
+            snap.insert(m.to)
+        }
+
+        borders?.virtualWorkspacesChanged()
+
+        // 6. Focus transition.
+        switch change.focus {
+        case .workspace(let key):
+            if let target = bestFocusTarget(on: key) {
+                focus(target)
+            } else {
+                clearVirtualFocus(on: virtual.display(for: key))
+            }
+        case .window(let identity):
+            if model.windows[identity.id] != nil, !isParked(identity.id) {
+                if let key = placements[identity.id]?.space {
+                    edit(key) { $0.focus(identity.id) }
+                }
+                focus(identity.id)
+            } else if let key = virtual.key(for: identity) {
+                clearVirtualFocus(on: virtual.display(for: key))
+            }
+        case .stay:
+            if movedWasFocused, let m = change.membership {
+                if let successor = bestFocusTarget(on: m.from, excluding: m.identity.id) {
+                    focus(successor)
+                } else {
+                    clearVirtualFocus(on: virtual.display(for: m.from))
+                }
+            }
+        }
+
+        presentingVirtual = false
+        flush()
+        onVirtualWorkspaceChange?()
+        return true
+    }
+
+    /// Best visible, non-parked window to focus on virtual workspace `key`.
+    func bestFocusTarget(on key: UInt64, excluding excluded: WindowID? = nil) -> WindowID? {
+        guard let virtual = virtualWorkspaces else { return workspaces[key]?.focused }
+        func eligible(_ id: WindowID) -> Bool {
+            guard id != excluded, !isParked(id), let w = model.windows[id], w.isNormal else { return false }
+            return virtual.key(for: w.identity) == key
+        }
+        if let remembered = lastFocusedByWorkspace[key], eligible(remembered) { return remembered }
+        if let treeFocused = workspaces[key]?.focused, eligible(treeFocused) { return treeFocused }
+        if let firstTiled = workspaces[key]?.windows.first(where: eligible) { return firstTiled }
+        return model.windows.values
+            .filter { eligible($0.id) }
+            .sorted { $0.id < $1.id }
+            .first?.id
+    }
+
+    private func clearVirtualFocus(on display: Display?) {
+        focusing = nil
+        if let display {
+            if let focusDesktopHandler {
+                focusDesktopHandler(display)
+            } else {
+                focusDesktop(of: display)
+            }
+            displays.focusOverride = display.uuid
+        }
+        borders?.virtualWorkspacesChanged()
+    }
+
+    /// Restores every parked window on disable or quit.
+    func restoreAllParkedWindows() {
+        guard virtualWorkspaces != nil else { return }
+        applier.invalidateLayoutWork()
+        cancelDrag()
+        cancelRefocus()
+        delayedFocusWork?.cancel()
+        delayedFocusWork = nil
+
+        let currentDisplays = displays.displays
+        presentingVirtual = true
+        defer { presentingVirtual = false }
+
+        let toRestore = parkedWindows
+        parkedWindows.removeAll()
+
+        var jobs: [FrameJob] = []
+        for (id, parked) in toRestore {
+            guard let window = model.windows[id] else { continue }
+            let target = VirtualParking.restore(parked.savedFrame, source: parked.sourceDisplayUUID, displays: currentDisplays)
+                ?? parked.savedFrame
+            jobs.append(FrameJob(pid: window.pid, id: id, frame: target))
+        }
+        if !jobs.isEmpty {
+            _ = syncMovePositions(jobs)
+            _ = try? parkingJournal?.clearVerified(Set(jobs.map(\.id)), displays: currentDisplays)
+        }
+        if let journal = parkingJournal, !journal.entries.isEmpty {
+            _ = try? journal.rescue(displays: currentDisplays)
+        }
+        borders?.virtualWorkspacesChanged()
+    }
+
+    /// Handles display reconfiguration or disconnect in virtual mode: unparks windows whose workspace
+    /// became visible or was removed, and re-parks or rescues any parked window whose parking spot is
+    /// no longer accepted by `VirtualParking.accepts`.
+    func reconcileVirtualDisplays() {
+        guard let virtual = virtualWorkspaces, !parkedWindows.isEmpty else { return }
+        let currentDisplays = displays.displays
+        applier.invalidateLayoutWork()
+        presentingVirtual = true
+        defer { presentingVirtual = false }
+
+        for id in Array(parkedWindows.keys).sorted() {
+            guard let parked = parkedWindows[id], let window = model.windows[id] else {
+                parkedWindows[id] = nil
+                continue
+            }
+            let key = virtual.key(for: window.identity)
+            let shouldBeVisible = key == nil || (key.map { virtual.visibleKeys.contains($0) } ?? true)
+            let newSourceUUID = key.flatMap(virtual.display(for:))?.uuid
+                ?? currentDisplays.first(where: \.isMain)?.uuid
+                ?? currentDisplays.first?.uuid ?? parked.sourceDisplayUUID
+
+            if shouldBeVisible {
+                parkedWindows[id] = nil
+                let target = VirtualParking.restore(parked.savedFrame, source: newSourceUUID, displays: currentDisplays)
+                    ?? parked.savedFrame
+                _ = syncMovePositions([FrameJob(pid: window.pid, id: id, frame: target)])
+                _ = try? parkingJournal?.clearVerified([id], displays: currentDisplays)
+                if let key, workspaces[key] != nil {
+                    layouts.dirty.insert(key)
+                    snap.insert(key)
+                }
+                continue
+            }
+
+            let liveFrame = readLiveFrame(id) ?? parked.plan.frame
+            if parked.plan.accepts(liveFrame, displays: currentDisplays) {
+                parkedWindows[id]?.sourceDisplayUUID = newSourceUUID
+                continue
+            }
+
+            // Parking spot is no longer safe: restore to a visible frame first, then try to re-park cleanly.
+            let rescued = VirtualParking.restore(parked.savedFrame, source: newSourceUUID, displays: currentDisplays)
+                ?? parked.savedFrame
+            _ = syncMovePositions([FrameJob(pid: window.pid, id: id, frame: rescued)])
+            _ = try? parkingJournal?.clearVerified([id], displays: currentDisplays)
+            refreshWindow(id)
+
+            guard let refreshed = model.windows[id],
+                  let newPlan = VirtualParking.plan(refreshed.frame, source: newSourceUUID, displays: currentDisplays),
+                  let journal = parkingJournal else {
+                parkedWindows[id] = nil
+                continue
+            }
+            do {
+                try journal.record([VirtualParkingJournal.Request(window: refreshed, source: newSourceUUID, plan: newPlan)])
+            } catch {
+                parkedWindows[id] = nil
+                continue
+            }
+            let observed = syncMovePositions([FrameJob(pid: refreshed.pid, id: id, frame: newPlan.frame)])
+            if let actual = observed[id], newPlan.accepts(actual, displays: currentDisplays) {
+                try? journal.confirm([id: actual])
+                parkedWindows[id] = ParkedWindow(
+                    identity: refreshed.identity,
+                    sourceDisplayUUID: newSourceUUID,
+                    savedFrame: parked.savedFrame,
+                    plan: newPlan,
+                    floating: parked.floating
+                )
+            } else {
+                _ = syncMovePositions([FrameJob(pid: refreshed.pid, id: id, frame: rescued)])
+                _ = try? journal.clearVerified([id], displays: currentDisplays)
+                parkedWindows[id] = nil
+            }
+        }
+        borders?.virtualWorkspacesChanged()
+    }
+
+    private func syncMovePositions(_ jobs: [FrameJob]) -> [WindowID: CGRect] {
+        guard !jobs.isEmpty else { return [:] }
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: [WindowID: CGRect] = [:]
+        movePositions(jobs) { observed in
+            result = observed
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 2.5)
+        return result
     }
 }

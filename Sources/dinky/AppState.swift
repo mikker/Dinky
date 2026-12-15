@@ -8,6 +8,8 @@ final class AppState {
 
     let virtualWorkspaces: VirtualWorkspaces?
     var presentVirtualChange: VirtualCommand.Present?
+    /// Invoked whenever a virtual workspace transition commits.
+    var onVirtualWorkspaceChange: (() -> Void)?
 
     func currentWorkspace(on display: Display) -> Int? {
         if let virtualWorkspaces { return virtualWorkspaces.current(on: display).map { Int($0) } }
@@ -73,8 +75,18 @@ final class AppState {
                 virtualWorkspaces.configure(displays: model.displays, config: self.config)
             }
         }
-        let coordinator = Coordinator(displays: displays, config: config)
+        let coordinator = Coordinator(displays: displays, config: config, virtualWorkspaces: virtualWorkspaces)
         self.coordinator = coordinator
+        if virtualWorkspaces != nil {
+            presentVirtualChange = { [weak coordinator] change, before in
+                coordinator?.presentVirtualChange(change, before: before) ?? false
+            }
+            coordinator.onVirtualWorkspaceChange = { [weak self] in
+                self?.hoverFocus.noteVirtualSwitch()
+                self?.hooks.virtualWorkspaceDidChange()
+                self?.onVirtualWorkspaceChange?()
+            }
+        }
         if virtualWorkspaces == nil {
             MissionControl.shared.observe { active in if active { SpaceDragGesture.cancel() } }
         }
@@ -83,7 +95,23 @@ final class AppState {
         // Journal the frames the model read before the first arrange writes any. Disabled, nothing is tiled, so
         // nothing is journaled until enabling resumes it; a restore on quit would move windows dinky never touched.
         coordinator.start {
-            guard virtualWorkspaces == nil else { return }
+            if virtualWorkspaces != nil {
+                coordinator.applier.invalidateLayoutWork()
+                do {
+                    let journal = try VirtualParkingJournal(model: coordinator.model)
+                    coordinator.parkingJournal = journal
+                    if !journal.entries.isEmpty {
+                        let remaining = try journal.rescue(displays: displays.displays)
+                        if !remaining.isEmpty {
+                            fputs("virtual-workspaces: \(remaining.count) parked window(s) could not be rescued at startup\n", stderr)
+                        }
+                        coordinator.model.reconcile()
+                    }
+                } catch {
+                    fputs("virtual-workspaces: could not open parking journal (\(error)); parking disabled\n", stderr)
+                }
+                return
+            }
             recovery.start(model: coordinator.model, applier: coordinator.applier)
             if enabled { recovery.resume() }
         }
@@ -108,6 +136,9 @@ final class AppState {
         // Displays may have come or gone while off, when arranging only numbers the Spaces. Already on, they are
         // arranged, and arranging blocks the main thread.
         if on, !wasOn, coordinator != nil { numbers.arrange() }
+        if !on, virtualWorkspaces != nil {
+            coordinator?.restoreAllParkedWindows()
+        }
         // Native recovery always attempts Space relocation. Keep its journal untouched until
         // a frame-only restore is available for virtual workspaces.
         return on || virtualWorkspaces != nil ? "" : recovery.restore()
@@ -136,6 +167,7 @@ final class AppState {
             if coordinator != nil {
                 if let virtualWorkspaces {
                     virtualWorkspaces.configure(displays: displays.displays, config: config)
+                    coordinator?.reconcileVirtualDisplays()
                 } else {
                     swipeFocus.update(config: config.swipe)
                 }

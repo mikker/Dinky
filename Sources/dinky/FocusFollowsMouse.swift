@@ -136,6 +136,7 @@ final class HoverFocus {
         guard state.enabled, !MissionControl.shared.active,
               !CGEventSource.buttonState(.combinedSessionState, button: .left),
               let coordinator = state.coordinator, let id = under, coordinator.placements[id] != nil,
+              !coordinator.isParked(id),
               !SpaceSwitcher.shared.switching else { return nil }
         // A dialog, sheet or alert has keyboard focus when the front app's focused window is one dinky has not
         // placed although it is on a current Space. Hover leaves it alone: focusing another window would bury
@@ -162,6 +163,11 @@ final class HoverFocus {
         let spaces = currentSpaces()
         guard spaces != lastSpaces else { return }
         lastSpaces = spaces
+        park()
+    }
+
+    /// Parks hover after a virtual workspace transition so a still cursor over an arriving window does not steal focus.
+    func noteVirtualSwitch() {
         park()
     }
 

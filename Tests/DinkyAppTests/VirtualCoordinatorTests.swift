@@ -1,0 +1,499 @@
+import CoreGraphics
+import DinkyCommands
+import DinkyConfig
+import DinkyLayout
+import Foundation
+import Testing
+@testable import dinky
+
+@MainActor
+struct VirtualCoordinatorTests {
+    private final class Fixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dinky-vc-\(UUID())")
+        var journalURL: URL { directory.appendingPathComponent("virtual-parking.json") }
+        var supportURL: URL { directory.appendingPathComponent("support") }
+
+        let displayA = Display(
+            uuid: "disp-a",
+            id: 1,
+            frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
+            visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776),
+            isMain: true,
+            spaces: [900],
+            userSpaces: [900],
+            currentSpaceID: 900
+        )
+        let displayB = Display(
+            uuid: "disp-b",
+            id: 2,
+            frame: CGRect(x: 1200, y: 0, width: 1000, height: 800),
+            visibleArea: CGRect(x: 1200, y: 24, width: 1000, height: 776),
+            isMain: false,
+            spaces: [901],
+            userSpaces: [901],
+            currentSpaceID: 901
+        )
+
+        var currentDisplays: [Display]
+        let displayModel: DisplayModel
+        let virtualWorkspaces = VirtualWorkspaces()
+        let config: Config
+        let model: WindowModel
+        let journal: VirtualParkingJournal
+        let coordinator: Coordinator
+
+        var liveFrames: [WindowID: CGRect] = [:]
+        var owners: [WindowID: VirtualParkingJournal.Owner] = [:]
+        var moveBatches: [[FrameJob]] = []
+        var appliedLayouts: [(key: UInt64, layout: Layout, pids: [WindowID: pid_t])] = []
+        var focusedIDs: [WindowID] = []
+        var desktopFocusedDisplays: [String] = []
+        var virtualChangeCount = 0
+        /// Optional override to simulate AX clamp or failure on specific window moves.
+        var observedFrameOverride: ((FrameJob) -> CGRect?)?
+
+        init(displays: [Display]? = nil, windows: [Window] = [], workspaceCount: Int = 4,
+             workspaceDisplays: [Int: [MonitorPattern]] = [:]) throws {
+            let initialDisplays = displays ?? [displayA]
+            self.currentDisplays = initialDisplays
+
+            var cfg = Config()
+            cfg.workspaces = workspaceCount
+            cfg.workspaceDisplays = workspaceDisplays
+            cfg.borders.enabled = false
+            cfg.animations.enabled = false
+            self.config = cfg
+
+            var snapshotRef: () -> [Display] = { initialDisplays }
+            self.displayModel = DisplayModel(readSnapshot: { snapshotRef() })
+            self.displayModel.reconcile()
+
+            self.virtualWorkspaces.configure(displays: initialDisplays, config: cfg, name: { $0.uuid })
+            self.model = WindowModel(windows: windows)
+
+            for w in windows {
+                self.liveFrames[w.id] = w.frame
+                self.owners[w.id] = VirtualParkingJournal.Owner(
+                    pid: w.pid,
+                    bundleID: w.bundleID,
+                    launched: Date(timeIntervalSinceReferenceDate: 10)
+                )
+            }
+
+            var readLive: VirtualParkingJournal.Read = { _ in nil }
+            self.journal = try VirtualParkingJournal(
+                model: model,
+                url: directory.appendingPathComponent("virtual-parking.json"),
+                read: { readLive($0) },
+                lookup: { _, _ in nil }
+            )
+
+            let applier = FrameApplier(supportURL: directory.appendingPathComponent("support"))
+            self.coordinator = Coordinator(
+                displays: displayModel,
+                config: cfg,
+                applier: applier,
+                model: model,
+                virtualWorkspaces: virtualWorkspaces,
+                parkingJournal: journal
+            )
+
+            // Rebind closures to self after initialization.
+            snapshotRef = { [unowned self] in self.currentDisplays }
+            readLive = { [unowned self] id in
+                guard let owner = self.owners[id], let frame = self.liveFrames[id] else { return nil }
+                return (owner, frame)
+            }
+
+            coordinator.refreshWindow = { _ in }
+            coordinator.readLiveFrame = { [unowned self] id in self.liveFrames[id] }
+            coordinator.focusHandler = { [weak self] id in self?.focusedIDs.append(id) }
+            coordinator.focusDesktopHandler = { [weak self] d in self?.desktopFocusedDisplays.append(d.uuid) }
+            coordinator.onVirtualWorkspaceChange = { [weak self] in self?.virtualChangeCount += 1 }
+            coordinator.applyLayoutHandler = { [weak self] key, layout, pids in
+                self?.appliedLayouts.append((key: key, layout: layout, pids: pids))
+            }
+            coordinator.movePositions = { [weak self] jobs, completion in
+                guard let self else { completion([:]); return }
+                self.moveBatches.append(jobs)
+                var observed: [WindowID: CGRect] = [:]
+                for job in jobs {
+                    let result = self.observedFrameOverride?(job) ?? job.frame
+                    self.liveFrames[job.id] = result
+                    observed[job.id] = result
+                }
+                completion(observed)
+            }
+        }
+
+        func makeWindow(id: WindowID, pid: pid_t = 42, frame: CGRect, spaceID: UInt64 = 900) -> Window {
+            Window(
+                identity: .init(id: id, pid: pid, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                appName: "App",
+                bundleID: "com.example.app",
+                frame: frame,
+                level: 0,
+                spaceID: spaceID,
+                isOrderedIn: true,
+                isDocument: true,
+                isVisible: true,
+                isMinimized: false
+            )
+        }
+
+        func addTiled(_ window: Window, to key: UInt64) {
+            if coordinator.workspaces[key] == nil {
+                let d = virtualWorkspaces.display(for: key) ?? displayA
+                coordinator.workspaces[key] = Workspace(bounds: d.visibleArea)
+            }
+            coordinator.workspaces[key]?.insert(window.id)
+            coordinator.placements[window.id] = Placement(floating: false, space: key)
+        }
+
+        func addFloating(_ window: Window) {
+            coordinator.placements[window.id] = Placement(floating: true, space: nil)
+        }
+
+        func run(_ command: Command, focusedWindow: WindowID = 0, explicitRuleWindow: WindowID? = nil) -> Reply {
+            VirtualCommand.run(
+                command,
+                window: explicitRuleWindow,
+                spaces: virtualWorkspaces,
+                displays: { self.displayModel.displays },
+                focusedDisplay: { self.displayModel.displays.first },
+                focusedWindow: { focusedWindow },
+                identity: { self.model.windows[$0]?.identity },
+                present: { [unowned self] change, before in
+                    self.coordinator.presentVirtualChange(change, before: before)
+                }
+            ) ?? .error("not routed")
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    @Test func modeAwareKeyLookupNeverUsesLogicalKeyAsPhysicalSpace() throws {
+        // Physical Space ID is 900; logical keys are 1...4. DisplayModel has NO Space 1..4.
+        let w1 = Window(
+            identity: .init(id: 101, pid: 42, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+            appName: "Editor", bundleID: "com.example.editor",
+            frame: CGRect(x: 10, y: 30, width: 600, height: 700),
+            level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true
+        )
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        #expect(f.displayModel.display(containingSpace: 1) == nil)
+        #expect(f.coordinator.display(forWorkspace: 1)?.uuid == f.displayA.uuid)
+        #expect(f.coordinator.display(forWorkspace: 2)?.uuid == f.displayA.uuid)
+        #expect(f.coordinator.workspaceNumber(for: 2) == 2)
+        #expect(f.coordinator.visibleWorkspaceKeys == [1])
+        #expect(f.coordinator.isWorkspaceVisible(1))
+        #expect(!f.coordinator.isWorkspaceVisible(2))
+
+        // Tracking a pre-placed tiled window in virtual mode admits it to logical key 1 (not Space 900).
+        f.coordinator.placements[w1.id] = Placement(floating: false, space: nil)
+        f.coordinator.track(w1)
+        #expect(f.virtualWorkspaces.key(for: w1.identity) == 1)
+        #expect(f.coordinator.placements[w1.id]?.space == 1)
+        #expect(f.coordinator.workspaces[1]?.windows == [w1.id])
+        #expect(f.coordinator.workspaces[900] == nil)
+        #expect(f.coordinator.workspace(on: f.displayA)?.windows == [w1.id])
+    }
+
+    @Test func switchHidesAndRestoresTiledAndFloatingPreservingTreeAndFrames() throws {
+        let tiledFrame1 = CGRect(x: 0, y: 24, width: 600, height: 776)
+        let tiledFrame2 = CGRect(x: 600, y: 24, width: 600, height: 776)
+        let floatingFrame = CGRect(x: 200, y: 150, width: 420, height: 310)
+        let ws2TiledFrame = CGRect(x: 0, y: 24, width: 1200, height: 776)
+
+        let t1 = Window(identity: .init(id: 1, pid: 10, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: tiledFrame1,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let t2 = Window(identity: .init(id: 2, pid: 10, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: tiledFrame2,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let fl = Window(identity: .init(id: 3, pid: 11, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "B", bundleID: "com.b", frame: floatingFrame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let t3 = Window(identity: .init(id: 4, pid: 12, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "C", bundleID: "com.c", frame: ws2TiledFrame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+
+        let f = try Fixture(windows: [t1, t2, fl, t3], workspaceCount: 4)
+        f.virtualWorkspaces.admit(t1.identity, on: f.displayA)
+        f.virtualWorkspaces.admit(t2.identity, on: f.displayA)
+        f.virtualWorkspaces.admit(fl.identity, on: f.displayA)
+        f.addTiled(t1, to: 1)
+        f.addTiled(t2, to: 1)
+        f.addFloating(fl)
+
+        // Resize t1 slightly to verify tree split ratios survive switch.
+        f.coordinator.edit(1) { $0.resize(t1.id, to: CGSize(width: 750, height: 776), moving: [.right]) }
+        let ws1LayoutBefore = try #require(f.coordinator.workspaces[1]?.layout())
+        f.coordinator.focus(t2.id)
+
+        // Admit t3 directly onto workspace 2 (initially move it there and park it via switch).
+        f.virtualWorkspaces.admit(t3.identity, on: f.displayA)
+        _ = try f.virtualWorkspaces.move(t3.identity, to: 2, follow: false)
+        f.addTiled(t3, to: 2)
+        let t3Plan = try #require(VirtualParking.plan(ws2TiledFrame, source: f.displayA.uuid, displays: [f.displayA]))
+        try f.journal.record([.init(window: t3, source: f.displayA.uuid, plan: t3Plan)])
+        f.liveFrames[t3.id] = t3Plan.frame
+        // Simulate t3 already parked by switching 1 -> 2 -> 1? Better: park t3 cleanly via a real command first!
+        // Let's switch to workspace 2: t1, t2, fl should all be parked; t3 is on workspace 2.
+        // Wait: t3 wasn't in parkedWindows yet, so let's test the full round-trip 1 -> 2 -> 1 cleanly!
+        let f2 = try Fixture(windows: [t1, t2, fl], workspaceCount: 4)
+        f2.virtualWorkspaces.admit(t1.identity, on: f2.displayA)
+        f2.virtualWorkspaces.admit(t2.identity, on: f2.displayA)
+        f2.virtualWorkspaces.admit(fl.identity, on: f2.displayA)
+        f2.addTiled(t1, to: 1)
+        f2.addTiled(t2, to: 1)
+        f2.addFloating(fl)
+        f2.coordinator.edit(1) { $0.resize(t1.id, to: CGSize(width: 750, height: 776), moving: [.right]) }
+        let expectedLayout = try #require(f2.coordinator.workspaces[1]?.layout())
+        f2.coordinator.focus(t2.id)
+        f2.focusedIDs.removeAll()
+
+        // Switch 1 -> 2 (empty workspace).
+        let replyTo2 = f2.run(.workspace(.number(2)))
+        #expect(replyTo2.ok)
+        #expect(f2.virtualChangeCount == 1)
+        #expect(f2.coordinator.isParked(t1.id))
+        #expect(f2.coordinator.isParked(t2.id))
+        #expect(f2.coordinator.isParked(fl.id))
+        // Tiled tree for workspace 1 is preserved intact while hidden!
+        #expect(f2.coordinator.workspaces[1]?.windows == [t1.id, t2.id])
+        #expect(f2.coordinator.workspaces[1]?.layout() == expectedLayout)
+        // Floating window preserved its pre-park frame.
+        #expect(f2.coordinator.parkedWindows[fl.id]?.savedFrame == floatingFrame)
+        // Journal recorded all three parked windows.
+        #expect(Set(f2.journal.entries.keys) == [t1.id, t2.id, fl.id])
+        // Workspace 2 is empty: desktop focused and focusOverride set.
+        #expect(f2.desktopFocusedDisplays == [f2.displayA.uuid])
+        #expect(f2.displayModel.focusOverride == f2.displayA.uuid)
+
+        // Switch back 2 -> 1.
+        let replyTo1 = f2.run(.workspace(.number(1)))
+        #expect(replyTo1.ok)
+        #expect(f2.virtualChangeCount == 2)
+        #expect(!f2.coordinator.isParked(t1.id))
+        #expect(!f2.coordinator.isParked(t2.id))
+        #expect(!f2.coordinator.isParked(fl.id))
+        // Floating window restored to its exact pre-park frame!
+        #expect(f2.liveFrames[fl.id] == floatingFrame)
+        // Tiled tree structure & ratios still intact!
+        #expect(f2.coordinator.workspaces[1]?.layout() == expectedLayout)
+        // Journal entries cleared upon verified restoration.
+        #expect(f2.journal.entries.isEmpty)
+        // Last-focused window on workspace 1 (t2) is refocused!
+        #expect(f2.focusedIDs.last == t2.id)
+        // Keep compiler happy about ws1LayoutBefore
+        #expect(ws1LayoutBefore == expectedLayout)
+    }
+
+    @Test func moveWithoutFollowParksMovedWindowAndRefocusesSourceWorkspace() throws {
+        let w1 = Window(identity: .init(id: 10, pid: 20, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "Term", bundleID: "com.term",
+                        frame: CGRect(x: 0, y: 24, width: 600, height: 776),
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let w2 = Window(identity: .init(id: 11, pid: 20, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "Term", bundleID: "com.term",
+                        frame: CGRect(x: 600, y: 24, width: 600, height: 776),
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+
+        let f = try Fixture(windows: [w1, w2], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.virtualWorkspaces.admit(w2.identity, on: f.displayA)
+        f.addTiled(w1, to: 1)
+        f.addTiled(w2, to: 1)
+        f.coordinator.focus(w1.id)
+        f.focusedIDs.removeAll()
+
+        let reply = f.run(.moveWindowToWorkspace(.number(2), follow: false), focusedWindow: w1.id)
+        #expect(reply.ok)
+        #expect(f.virtualWorkspaces.visibleKeys == [1])
+        #expect(f.virtualWorkspaces.key(for: w1.identity) == 2)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(!f.coordinator.isParked(w2.id))
+        // Membership moved in tiling trees: w1 left workspace 1 and entered workspace 2.
+        #expect(f.coordinator.workspaces[1]?.windows == [w2.id])
+        #expect(f.coordinator.workspaces[2]?.windows == [w1.id])
+        #expect(f.coordinator.placements[w1.id]?.space == 2)
+        // Same-app sibling w2 on source workspace 1 was explicitly refocused!
+        #expect(f.focusedIDs == [w2.id])
+    }
+
+    @Test func moveWithFollowSwitchesActiveWorkspaceAndFocusesMovedWindow() throws {
+        let w1 = Window(identity: .init(id: 20, pid: 30, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "Code", bundleID: "com.code",
+                        frame: CGRect(x: 0, y: 24, width: 600, height: 776),
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let w2 = Window(identity: .init(id: 21, pid: 31, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "Notes", bundleID: "com.notes",
+                        frame: CGRect(x: 600, y: 24, width: 600, height: 776),
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+
+        let f = try Fixture(windows: [w1, w2], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.virtualWorkspaces.admit(w2.identity, on: f.displayA)
+        f.addTiled(w1, to: 1)
+        f.addTiled(w2, to: 1)
+        f.coordinator.focus(w1.id)
+        f.focusedIDs.removeAll()
+
+        let reply = f.run(.moveWindowToWorkspace(.number(2), follow: true), focusedWindow: w1.id)
+        #expect(reply.ok)
+        #expect(f.virtualWorkspaces.visibleKeys == [2])
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(f.coordinator.isParked(w2.id))
+        #expect(f.coordinator.workspaces[1]?.windows == [w2.id])
+        #expect(f.coordinator.workspaces[2]?.windows == [w1.id])
+        #expect(f.coordinator.workspaces[2]?.focused == w1.id)
+        #expect(f.focusedIDs == [w1.id])
+    }
+
+    @Test func rollbackOnParkingReadbackFailureUnwindsAndRestoresLogicalState() throws {
+        let frame1 = CGRect(x: 0, y: 24, width: 600, height: 776)
+        let frame2 = CGRect(x: 600, y: 24, width: 600, height: 776)
+        let w1 = Window(identity: .init(id: 30, pid: 40, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame1,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let w2 = Window(identity: .init(id: 31, pid: 41, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "B", bundleID: "com.b", frame: frame2,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+
+        let f = try Fixture(windows: [w1, w2], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.virtualWorkspaces.admit(w2.identity, on: f.displayA)
+        f.addTiled(w1, to: 1)
+        f.addTiled(w2, to: 1)
+
+        // Simulate w2 refusing to park (readback stays on-screen, failing VirtualParking.accepts).
+        f.observedFrameOverride = { job in
+            job.id == w2.id ? frame2 : job.frame
+        }
+        let before = f.virtualWorkspaces.snapshot()
+        let reply = f.run(.workspace(.number(2)))
+        #expect(!reply.ok)
+        // VirtualWorkspaces rolled back to before.
+        #expect(f.virtualWorkspaces.snapshot() == before)
+        // Neither window is marked parked.
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(!f.coordinator.isParked(w2.id))
+        // w1 was unwound back to its original frame!
+        #expect(f.liveFrames[w1.id] == frame1)
+        #expect(f.liveFrames[w2.id] == frame2)
+        // Journal was cleared of verified unwound entries.
+        #expect(f.journal.entries.isEmpty)
+        // Hook callback did NOT fire on rollback.
+        #expect(f.virtualChangeCount == 0)
+    }
+
+    @Test func rollbackOnUnplannableParkingReturnsFalseWithoutMoving() throws {
+        // Window smaller than parking corner (2pt) cannot be planned (`VirtualParking.plan == nil`).
+        let tinyFrame = CGRect(x: 100, y: 100, width: 2, height: 2)
+        let tiny = Window(identity: .init(id: 35, pid: 45, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                          appName: "Tiny", bundleID: "com.tiny", frame: tinyFrame,
+                          level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [tiny], workspaceCount: 4)
+        f.virtualWorkspaces.admit(tiny.identity, on: f.displayA)
+        f.addFloating(tiny)
+
+        let before = f.virtualWorkspaces.snapshot()
+        let reply = f.run(.workspace(.number(2)))
+        #expect(!reply.ok)
+        #expect(f.virtualWorkspaces.snapshot() == before)
+        #expect(f.moveBatches.isEmpty)
+        #expect(f.journal.entries.isEmpty)
+        #expect(f.virtualChangeCount == 0)
+    }
+
+    @Test func parkedWindowsExcludedFromFlushAndIgnoredOnSpuriousWindowUpdates() throws {
+        let w1 = Window(identity: .init(id: 40, pid: 50, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a",
+                        frame: CGRect(x: 0, y: 24, width: 1200, height: 776),
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addTiled(w1, to: 1)
+
+        // Switch 1 -> 2 so w1 is parked and workspace 1 is hidden.
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+
+        // Mark workspace 1 dirty and flush: workspace 1 is NOT visible, so it must stay dirty (not flushed).
+        f.appliedLayouts.removeAll()
+        f.coordinator.layouts.dirty.insert(1)
+        f.coordinator.flush()
+        #expect(f.coordinator.layouts.dirty.contains(1))
+        #expect(f.appliedLayouts.isEmpty)
+
+        // Spurious windowMove / windowUpdate (e.g. minimized/moved frame) on parked w1 must not mutate tree.
+        var drifted = w1
+        drifted.frame = CGRect(x: 1198, y: 798, width: 1200, height: 776)
+        drifted.isOrderedIn = false
+        f.coordinator.track(drifted)
+        #expect(f.coordinator.workspaces[1]?.windows == [w1.id])
+        #expect(f.coordinator.placements[w1.id]?.space == 1)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.appliedLayouts.isEmpty)
+    }
+
+    @Test func restoreAllParkedWindowsUnparksAndClearsJournal() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 50, pid: 60, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.journal.entries.count == 1)
+
+        f.coordinator.restoreAllParkedWindows()
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(f.liveFrames[w1.id] == frame)
+        #expect(f.journal.entries.isEmpty)
+    }
+
+    @Test func displayDisconnectReParksOrRescuesParkedWindowsSafely() throws {
+        let frameOnB = CGRect(x: 1300, y: 100, width: 500, height: 400)
+        let wB = Window(identity: .init(id: 60, pid: 70, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "B", bundleID: "com.b", frame: frameOnB,
+                        level: 0, spaceID: 901, isOrderedIn: true, isDocument: true, isVisible: true)
+
+        let f = try Fixture(
+            displays: [Display(uuid: "disp-a", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
+                               visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,
+                               spaces: [900], userSpaces: [900], currentSpaceID: 900),
+                       Display(uuid: "disp-b", id: 2, frame: CGRect(x: 1200, y: 0, width: 1000, height: 800),
+                               visibleArea: CGRect(x: 1200, y: 24, width: 1000, height: 776), isMain: false,
+                               spaces: [901], userSpaces: [901], currentSpaceID: 901)],
+            windows: [wB],
+            workspaceCount: 4,
+            workspaceDisplays: [2: [.secondary], 4: [.secondary]]
+        )
+        // Admit wB on display B (active workspace 2), then switch display B to workspace 4 so wB is parked on display B.
+        f.virtualWorkspaces.admit(wB.identity, on: f.displayB)
+        f.addFloating(wB)
+        #expect(f.run(.workspace(.number(4))).ok)
+        #expect(f.coordinator.isParked(wB.id))
+        #expect(f.coordinator.parkedWindows[wB.id]?.plan.displayUUID == f.displayB.uuid)
+
+        // Disconnect display B: workspace 2 moves home to display A (still hidden because display A shows workspace 1).
+        f.currentDisplays = [f.displayA]
+        f.displayModel.reconcile()
+        f.virtualWorkspaces.configure(displays: f.currentDisplays, config: f.config, name: { $0.uuid })
+        f.coordinator.reconcileVirtualDisplays()
+
+        // Because wB's old parking spot on display B is no longer accepted, it was either safely re-parked on display A
+        // or rescued onto display A — never stranded on gone display B!
+        if let parked = f.coordinator.parkedWindows[wB.id] {
+            #expect(parked.plan.displayUUID == f.displayA.uuid)
+            #expect(parked.plan.accepts(f.liveFrames[wB.id]!, displays: [f.displayA]))
+        } else {
+            #expect(f.displayA.frame.contains(f.liveFrames[wB.id]!))
+        }
+    }
+}

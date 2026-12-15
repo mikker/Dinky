@@ -24,17 +24,29 @@ final class BorderManager {
     /// Whether dinky is animating the window, when its border only follows moves: redrawing it at every
     /// size of a resize costs more than a frame.
     private let isAnimating: (UInt32) -> Bool
+    private let isExcluded: (UInt32) -> Bool
     private let styleFor: (Window, Borders) -> BorderStyle?
 
     init(config: Borders, model: WindowModel, displays: [Display], isAnimating: @escaping (UInt32) -> Bool,
+         isExcluded: @escaping (UInt32) -> Bool = { _ in false },
          styleFor: @escaping (Window, Borders) -> BorderStyle?) {
         self.config = config
         self.model = model
         self.isAnimating = isAnimating
+        self.isExcluded = isExcluded
         self.styleFor = styleFor
         visibleSpaces = Self.visibleSpaces(on: displays)
-        focusedID = dinky_border_focused_window()
+        let focused = dinky_border_focused_window()
+        focusedID = isExcluded(focused) ? 0 : focused
         syncAll()
+    }
+
+    /// Virtual workspaces switched or parked windows changed: re-evaluate focus and every border.
+    func virtualWorkspacesChanged() {
+        pending.refocus = true
+        pending.all = true
+        scheduleFlush()
+        scheduleRefocus()
     }
 
     /// The display model changed. It also hears of Space changes WindowServer sends no event for (a swipe posted
@@ -134,6 +146,10 @@ final class BorderManager {
     /// Borders of windows that only moved follow them. One that needs more than a move is placed in full.
     private func follow(_ ids: Set<UInt32>) {
         for id in ids {
+            if isExcluded(id) {
+                borders[id]?.hide()
+                continue
+            }
             guard let window = model.windows[id] else { continue }
             if borders[id]?.follow(window) != true { sync(window) }
         }
@@ -170,7 +186,7 @@ final class BorderManager {
         // Minimized windows land here too (they are still documents, just not visible), so the border hides.
         // A 0-width border (e.g. width = 0 with active-width = 4 on an unfocused window) also hides instead of
         // drawing an empty ring.
-        guard width > 0, window.isOrderedIn, window.isVisible, !window.isMinimized, visibleSpaces.contains(window.spaceID), !MissionControl.shared.active else {
+        guard !isExcluded(window.id), width > 0, window.isOrderedIn, window.isVisible, !window.isMinimized, visibleSpaces.contains(window.spaceID), !MissionControl.shared.active else {
             borders[window.id]?.hide()
             return
         }
@@ -181,7 +197,8 @@ final class BorderManager {
     }
 
     private func refocus() {
-        let id = dinky_border_focused_window()
+        let raw = dinky_border_focused_window()
+        let id = isExcluded(raw) ? 0 : raw
         guard id != focusedID else { return }
         let old = focusedID
         focusedID = id

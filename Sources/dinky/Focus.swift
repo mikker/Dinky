@@ -130,9 +130,31 @@ func focusWindow(pid: pid_t, id: UInt32) {
 /// when macOS switches to a Space with the app's windows.
 func focusDesktop(of display: Display) {
     guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
-          let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != finder.processIdentifier,
-          dinky_window_space_id(frontWindowID()) != display.currentSpaceID else { return }
+          let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != finder.processIdentifier else { return }
     let app = front.localizedName ?? "the front app"
+    if let virtual = AppState.shared.virtualWorkspaces {
+        let coordinator = AppState.shared.coordinator
+        let frontID = frontWindowID()
+        if frontID != 0, coordinator?.isParked(frontID) != true,
+           let window = coordinator?.model.windows[frontID],
+           let key = virtual.key(for: window.identity),
+           virtual.current(on: display) == key {
+            return
+        }
+        let finderVisible = coordinator?.model.windows.values.contains { w in
+            w.pid == finder.processIdentifier && w.isNormal && coordinator?.isParked(w.id) != true
+        } ?? false
+        guard !finderVisible else {
+            print("\(stamp()) focus: left the keyboard with \(app), activating Finder would show its window")
+            fflush(stdout)
+            return
+        }
+        print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
+        fflush(stdout)
+        finder.activate()
+        return
+    }
+    guard dinky_window_space_id(frontWindowID()) != display.currentSpaceID else { return }
     let swoosh = dockSetting("workspaces-auto-swoosh") ?? true
     guard normalWindows(of: finder.processIdentifier, swoosh ? [.optionAll] : [.optionOnScreenOnly]).isEmpty else {
         print("\(stamp()) focus: left the keyboard with \(app), activating Finder would show its window")

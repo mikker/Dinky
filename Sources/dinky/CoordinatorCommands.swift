@@ -10,9 +10,20 @@ extension Coordinator {
         placements[id]?.floating ?? settlements[id].map { $0.floating ?? true }
     }
 
-    /// The tree of the display's current Space, if dinky has one.
+    /// The tree of the display's current Space (or active virtual workspace), if dinky has one.
     func workspace(on display: Display) -> Workspace? {
-        workspaces[display.currentSpaceID]
+        if let virtualWorkspaces {
+            return virtualWorkspaces.current(on: display).flatMap { workspaces[$0] }
+        }
+        return workspaces[display.currentSpaceID]
+    }
+
+    /// Best window to focus on `display`'s active workspace (tiled or floating in virtual mode).
+    func bestFocusTarget(on display: Display) -> WindowID? {
+        if let virtualWorkspaces {
+            return virtualWorkspaces.current(on: display).flatMap { bestFocusTarget(on: $0) }
+        }
+        return workspaces[display.currentSpaceID]?.focused
     }
 
     /// A queued swipe must still refer to the same focused tile in the same Space, not follow a moved window.
