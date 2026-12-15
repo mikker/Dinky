@@ -11,20 +11,27 @@ enum Dispatcher {
     /// Hooks and rules use run directly and must never start asynchronous work.
     static func runExplicit(_ line: String, completion: @escaping (Reply) -> Void) {
         do {
-            let command = try Command.parse(line)
-            if shouldCheckBridgedRejections(ProcessInfo.processInfo.operatingSystemVersion) {
-                switch command {
-                case .moveWindowToWorkspace(let target, let follow):
-                    return explicitMove(target, follow: follow, id: nil, completion: completion)
-                case .targetWindow(let id, .moveWindowToWorkspace(let target, let follow)):
-                    return explicitMove(target, follow: follow, id: id, completion: completion)
-                default: break
-                }
-            }
-            completion(run(command))
+            routeExplicit(try Command.parse(line), on: ProcessInfo.processInfo.operatingSystemVersion,
+                          run: { run($0) }, drag: explicitMove, completion: completion)
         } catch {
             completion(.error(error.description))
         }
+    }
+
+    static func routeExplicit(_ command: Command, on os: OperatingSystemVersion,
+                              run: (Command) -> Reply,
+                              drag: (WorkspaceTarget, Bool, WindowID?, @escaping (Reply) -> Void) -> Void,
+                              completion: @escaping (Reply) -> Void) {
+        if WorkspaceMove.requiresDrag(on: os) {
+            switch command {
+            case .moveWindowToWorkspace(let target, let follow):
+                return drag(target, follow, nil, completion)
+            case .targetWindow(let id, .moveWindowToWorkspace(let target, let follow)):
+                return drag(target, follow, id, completion)
+            default: break
+            }
+        }
+        completion(run(command))
     }
 
     /// Only suspend this binding, not subsequent key presses. Resolve each line when it runs.
@@ -261,11 +268,19 @@ enum Dispatcher {
         guard let space = app.numbers.space(of: n), let display = app.displays.display(containingSpace: space) else {
             return completion(.error("workspace \(n) has no Space; see `dinky doctor`"))
         }
+        guard wid != 0 else { return completion(.error("no focused window")) }
         let source = dinky_window_space_id(wid)
-        guard let window = app.coordinator?.model.windows[wid],
-              WorkspaceMove.adjacent(source, space, on: display),
-              window.spaceID == source, app.coordinator?.effectiveFocusedWindow == wid else {
-            return completion(moveWindow(wid, to: space, on: display, workspace: n, follow: follow))
+        if source == space {
+            guard follow else { return completion(.ok("window \(wid) is already on workspace \(n)")) }
+            _ = show(n) { app.coordinator?.focus(wid) }
+            return completion(.ok("moved window \(wid) to workspace \(n)"))
+        }
+        guard let window = app.coordinator?.model.windows[wid], window.spaceID == source,
+              app.coordinator?.effectiveFocusedWindow == wid, app.coordinator?.focusedWindow == wid else {
+            return completion(.error("Focus a window managed by dinky before moving it."))
+        }
+        guard WorkspaceMove.adjacent(source, space, on: display) else {
+            return completion(.error("Choose a desktop immediately next to the current one on the same display."))
         }
         let move = WorkspaceMove(window: window.identity, source: source, target: space, uuid: display.uuid,
                                  number: n, follow: follow)
@@ -273,7 +288,7 @@ enum Dispatcher {
             return completion(.error("Space drag in progress."))
         }
         guard move.eligible() else {
-            return completion(moveWindow(wid, to: space, on: display, workspace: n, follow: follow))
+            return completion(.error("Cannot drag window \(wid). Check that dinky is enabled and the window is visible on only the current desktop."))
         }
         guard switcher.beginMove() else { return completion(.error("Space switch in progress.")) }
         move.start { reply in
@@ -414,10 +429,9 @@ enum Dispatcher {
 
     /// Moves a window to a Space and waits for it to arrive: the bridged move is asynchronous, and callers
     /// act on the window's new place. Nil on success, else the error to answer.
-    static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String,
-                     canDispatch: (() -> Bool)? = nil) -> Reply? {
+    private static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String) -> Reply? {
         var ids = [wid]
-        guard dinky_move_windows_to_space_if(&ids, 1, space, canDispatch) else {
+        guard dinky_move_windows_to_space(&ids, 1, space) else {
             return .error(moveFailureMessage(window: wid, destination: destination, dispatched: false,
                                              sourceSpace: source, currentSpace: source))
         }

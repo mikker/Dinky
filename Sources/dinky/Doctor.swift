@@ -49,7 +49,7 @@ func runDoctor(_ args: [String]) -> Int32 {
         warn("automatic desktop creation and removal require macOS 27 or later; manage desktops in Mission Control (Control–↑)")
     }
 
-    let logCheck: BridgedLogCheck = shouldCheckBridgedRejections(os) ? recentBridgedRejections() : .skipped
+    let logCheck: BridgedLogCheck = WorkspaceMove.requiresDrag(on: os) ? recentBridgedRejections() : .skipped
     let bridged = bridgedOperationStatus(moveAPIAvailable: dinky_can_move_windows(), logCheck: logCheck)
     bridged.error ? fail(bridged.message) : ok(bridged.message)
 
@@ -115,11 +115,6 @@ enum BridgedLogCheck: Equatable {
     case skipped
     case checked([String])
     case failed
-}
-
-/// Gate the `log show` scan to macOS 27.3+ so `dinky doctor` stays fast on earlier builds.
-func shouldCheckBridgedRejections(_ os: OperatingSystemVersion) -> Bool {
-    os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3)
 }
 
 /// Evaluates SkyLight bridged move availability and any recent WindowManager rejections observed for dinky.

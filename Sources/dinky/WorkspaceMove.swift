@@ -2,7 +2,7 @@ import AppKit
 import DinkyPrivate
 
 /// One explicit, focused move. The switcher reserves the display transition from
-/// the bridge attempt through the final focus handoff. Only immutable identity,
+/// the title bar probe through the final focus handoff. Only immutable identity,
 /// WindowServer probes and the thread-safe tap cross onto the worker.
 struct WorkspaceMove {
     let window: Window.Identity
@@ -12,6 +12,11 @@ struct WorkspaceMove {
     let number: Int
     let follow: Bool
     let generation = SpaceDragGesture.gate.generation
+
+    // WindowManager started rejecting bridged Space moves in macOS 27.3.
+    static func requiresDrag(on os: OperatingSystemVersion) -> Bool {
+        os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3)
+    }
 
     static func adjacent(_ source: UInt64, _ target: UInt64, on display: Display) -> Bool {
         guard source != 0, target != 0, display.currentSpaceID == source,
@@ -42,21 +47,15 @@ struct WorkspaceMove {
 
     // Main queue only. The socket suspends its listener until we answer. Never
     // join a stalled worker to deliver that answer, or admit a second worker
-    // before the first has actually unwound (including bridge and AX probes).
+    // before the first has actually unwound (including AX probes).
     final class Worker {
         static let shared = Worker()
         private(set) var busy = false
-        private let now: () -> ContinuousClock.Instant
-        private var retryBridgeAt: ContinuousClock.Instant?
-
-        init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
-            self.now = now
-        }
 
         @discardableResult
         func start(_ attempt: Attempt, cancel: @escaping () -> Void,
                    schedule: (@escaping () -> Void) -> Void = { expire in
-                       // Bridge, modifier release, Automation, hold, verification and return swipe.
+                       // Modifier release, Automation, hold, verification and return swipe.
                        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: expire)
                    },
                    finish: @escaping (Reply?, Bool, @escaping (Reply) -> Void) -> Void,
@@ -82,51 +81,24 @@ struct WorkspaceMove {
                     busy = false
                     return answer(.error("Window or Space changed before move."))
                 }
-                let preferDrag = retryBridgeAt.map { now() < $0 } ?? false
-                let outcome = await attempt.run(preferDrag: preferDrag, remaining: { pending != nil })
+                let outcome = await attempt.run(remaining: { pending != nil })
                 busy = false
                 guard pending != nil else { return }
-                finish(outcome.failure, outcome.dragged) { reply in
-                    guard pending != nil else { return }
-                    // Only a verified fallback earns a cooldown. Direct drags never extend it.
-                    if reply.ok && !outcome.dragged {
-                        self.retryBridgeAt = nil
-                    } else if reply.ok && outcome.dragged && !preferDrag {
-                        self.retryBridgeAt = self.now() + .seconds(30)
-                    }
-                    answer(reply)
-                }
+                finish(outcome.failure, outcome.dragged, answer)
             }
         }
     }
 
     struct Attempt {
-        let bridge: () -> Reply?
         let eligible: () -> Bool
         let point: () -> CGPoint?
         let prepare: () -> Void
         let drag: (CGPoint) throws -> Void
 
-        @MainActor func run(preferDrag: Bool = false, remaining: () -> Bool = { true }) async -> (failure: Reply?, dragged: Bool) {
-            if preferDrag {
-                let candidate = await Task.detached(priority: .userInitiated, operation: point).value
-                guard remaining(), eligible() else { return (.error("Workspace move cancelled."), false) }
-                if let candidate { return await performDrag(candidate) }
-                // Even during cooldown, a window without a safe title bar can move natively.
-                return (await Task.detached(priority: .userInitiated, operation: bridge).value, false)
-            }
-            guard let failure = await Task.detached(priority: .userInitiated, operation: bridge).value else {
-                return (nil, false)
-            }
-            guard remaining(), eligible() else { return (failure, false) }
-            guard let p = await Task.detached(priority: .userInitiated, operation: point).value else {
-                return (.error("\(failure.text); no safe title bar"), false)
-            }
-            guard remaining(), eligible() else { return (failure, false) }
-            return await performDrag(p)
-        }
-
-        @MainActor private func performDrag(_ p: CGPoint) async -> (failure: Reply?, dragged: Bool) {
+        @MainActor func run(remaining: () -> Bool = { true }) async -> (failure: Reply?, dragged: Bool) {
+            let candidate = await Task.detached(priority: .userInitiated, operation: point).value
+            guard remaining(), eligible() else { return (.error("Workspace move cancelled."), false) }
+            guard let p = candidate else { return (.error("No safe title bar point for dragging this window."), false) }
             prepare()
             do {
                 try await Task.detached(priority: .userInitiated) { try drag(p) }.value
@@ -139,12 +111,7 @@ struct WorkspaceMove {
 
     func start(_ completion: @escaping (Reply) -> Void) {
         let tap = AppState.shared.hotkeys
-        let attempt = Attempt(bridge: {
-            guard generation == SpaceDragGesture.gate.generation else { return .error("Workspace move cancelled.") }
-            return Dispatcher.move(window.id, from: source, to: target, arriving: "workspace \(number)") {
-                generation == SpaceDragGesture.gate.generation
-            }
-        }, eligible: eligible, point: { SpaceDragTarget.point(for: window.id) }, prepare: noteOwnSwitch) { point in
+        let attempt = Attempt(eligible: eligible, point: { SpaceDragTarget.point(for: window.id) }, prepare: noteOwnSwitch) { point in
             try SpaceDragGesture.move(window: window.id, from: source, to: target, point: point,
                                       generation: generation) { point, id in
                 SpaceDragTarget.isSafe(point, for: id) && dinky_window_info(id).pid == window.pid &&
@@ -161,9 +128,8 @@ struct WorkspaceMove {
         return dragged && active == target ? source : nil
     }
 
-    func reply(beforeFocus: [UInt64], afterFocus: [UInt64], failure: Reply?, dragged: Bool) -> Reply {
-        // A late bridge arrival can supersede its timeout. Never erase an input error.
-        if let failure, dragged || beforeFocus != [target] { return failure }
+    func reply(beforeFocus: [UInt64], afterFocus: [UInt64], failure: Reply?) -> Reply {
+        if let failure { return failure }
         guard beforeFocus == [target], afterFocus == [target] else {
             return .error("Window \(window.id) did not arrive on workspace \(number).")
         }
@@ -206,7 +172,7 @@ struct WorkspaceMove {
             } else if now == [target] {
                 app.coordinator?.focus(id)
             }
-            completion(reply(beforeFocus: spaces, afterFocus: now, failure: failure, dragged: dragged))
+            completion(reply(beforeFocus: spaces, afterFocus: now, failure: failure))
         }
     }
 }

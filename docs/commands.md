@@ -83,8 +83,9 @@ dinky move-window-to-workspace 3 --window-id 12345 --follow
 
 ### Moving to an adjacent desktop on macOS 27.3 or later
 
-If macOS refuses a workspace move from a binding or the CLI, dinky can drag
-by the title bar and press Control-Left or Control-Right through System Events.
+Before macOS 27.3, `move-window-to-workspace` uses the native move operation.
+On macOS 27.3 or later, bindings and the CLI drag the window by its title bar
+and press Control-Left or Control-Right through System Events instead.
 Release the shortcut keys and leave the mouse still. Allow Accessibility and
 Automation → System Events for dinky, and enable both **Move left/right a
 space** shortcuts in Keyboard → Keyboard Shortcuts → Mission Control.
@@ -93,7 +94,9 @@ This works only with dinky enabled, its input tap running, and a visible,
 focused, managed window on the current desktop alone. The destination must be
 immediately adjacent on that display in Mission Control, with no full-screen
 Space in between. A covered or custom title bar may have no safe drag point.
-Rules, hooks, background windows and cross-display moves never use the drag.
+If the window or destination doesn’t qualify, the command returns an error
+without trying the native move. A window already on the destination needs no
+drag, even with `--follow`. Rules and hooks still use the native operation.
 
 You'll see the desktop change. With `--follow`, dinky focuses the moved window;
 otherwise it switches back and refocuses the original desktop. Wait for the move

@@ -1,5 +1,6 @@
 import Foundation
 import DinkyConfig
+import DinkyCommands
 import Testing
 @testable import dinky
 
@@ -34,12 +35,11 @@ struct WorkspaceMoveTests {
         #expect(move.focusSpace(memberships: [40], active: 40, dragged: true) == (follow ? 40 : 10))
         #expect(move.focusSpace(memberships: [40], active: 10, dragged: false) == (follow ? 40 : 10))
         #expect(move.focusSpace(memberships: [40], active: 99, dragged: true) == nil)
-        #expect(move.reply(beforeFocus: [40], afterFocus: [40], failure: nil, dragged: true).ok)
-        #expect(move.reply(beforeFocus: [40], afterFocus: [40], failure: .error("timeout"), dragged: false).ok)
-        #expect(!move.reply(beforeFocus: [40], afterFocus: [40], failure: .error("input"), dragged: true).ok)
+        #expect(move.reply(beforeFocus: [40], afterFocus: [40], failure: nil).ok)
+        #expect(!move.reply(beforeFocus: [40], afterFocus: [40], failure: .error("input")).ok)
         for spaces: [UInt64] in [[], [10], [10, 40], [99]] {
-            #expect(!move.reply(beforeFocus: spaces, afterFocus: [40], failure: nil, dragged: true).ok)
-            #expect(!move.reply(beforeFocus: [40], afterFocus: spaces, failure: nil, dragged: true).ok)
+            #expect(!move.reply(beforeFocus: spaces, afterFocus: [40], failure: nil).ok)
+            #expect(!move.reply(beforeFocus: [40], afterFocus: spaces, failure: nil).ok)
             #expect(move.focusSpace(memberships: spaces, active: 40, dragged: true) == 10)
             #expect(move.focusSpace(memberships: spaces, active: 10, dragged: true) == nil)
         }
@@ -55,7 +55,7 @@ struct WorkspaceMoveTests {
         gate.end()
     }
 
-    enum Stall: CaseIterable { case bridge, point, drag }
+    enum Stall: CaseIterable { case point, drag }
 
     @MainActor @Test(arguments: Stall.allCases) func deadlineAnswersBeforeWorkerExits(_ stall: Stall) async {
         let worker = WorkspaceMove.Worker()
@@ -67,11 +67,7 @@ struct WorkspaceMoveTests {
             signal.yield(())
             #expect(release.wait(timeout: .now() + 5) == .success)
         }
-        let attempt = WorkspaceMove.Attempt(bridge: {
-            if stall == .bridge { block() }
-            return .error("bridge")
-        }, eligible: { true }, point: {
-            #expect(stall != .bridge)
+        let attempt = WorkspaceMove.Attempt(eligible: { true }, point: {
             if stall == .point { block() }
             return .zero
         }, prepare: { #expect(stall == .drag) }, drag: { _ in
@@ -111,93 +107,69 @@ struct WorkspaceMoveTests {
         let worker = WorkspaceMove.Worker()
         var expire: (() -> Void)?
         var replies = [Reply]()
-        let attempt = WorkspaceMove.Attempt(bridge: { nil }, eligible: { true }, point: { nil }, prepare: {}, drag: { _ in })
+        let attempt = WorkspaceMove.Attempt(eligible: { true }, point: { .zero }, prepare: {}, drag: { _ in })
         await worker.start(attempt, cancel: { Issue.record("cancelled a later move") }, schedule: { expire = $0 },
                            finish: { _, _, answer in answer(.ok("done")) }, completion: { replies.append($0) }).value
         expire?()
         #expect(replies.count == 1 && replies.first?.ok == true)
     }
 
-    @MainActor private func perform(_ worker: WorkspaceMove.Worker, bridge: @escaping () -> Reply?,
-                                    point: CGPoint? = .zero, verified: Bool = true) async -> Bool {
-        let attempt = WorkspaceMove.Attempt(bridge: bridge, eligible: { true }, point: { point }, prepare: {}, drag: { _ in })
-        var dragged = false
-        var replies = [Reply]()
-        await worker.start(attempt, cancel: {}, schedule: { _ in }, finish: { failure, usedDrag, answer in
-            dragged = usedDrag
-            answer(failure ?? (verified ? .ok("arrived") : .error("lost focus")))
-        }, completion: { replies.append($0) }).value
-        #expect(replies.count == 1 && replies.first?.ok == verified)
-        return dragged
+    @Test func versionSelectsExactlyOneRouteEvenWhenDragFails() {
+        let move = Command.moveWindowToWorkspace(.next, follow: true)
+        for (major, minor, useDrag) in [(26, 9, false), (27, 2, false), (27, 3, true), (28, 0, true)] {
+            let os = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
+            for command in [move, .targetWindow(7, move), .moveWindowToDisplay(.next, follow: true)] {
+                var native = [Command]()
+                var drags = 0
+                var replies = [Reply]()
+                Dispatcher.routeExplicit(command, on: os, run: {
+                    native.append($0)
+                    return .ok("native")
+                }, drag: { target, follow, id, answer in
+                    drags += 1
+                    #expect(target == .next && follow)
+                    #expect(id == (command == move ? nil : 7))
+                    answer(.error("no safe point"))
+                }, completion: { replies.append($0) })
+                let expected = useDrag && (command == move || command == .targetWindow(7, move))
+                #expect(native == (expected ? [] : [command]))
+                #expect(drags == (expected ? 1 : 0))
+                #expect(replies.count == 1 && replies.first?.ok == !expected)
+            }
+        }
     }
 
-    @MainActor @Test func verifiedFallbackSkipsBridgeWithoutExtendingCooldown() async {
-        var now = ContinuousClock.now
-        let worker = WorkspaceMove.Worker(now: { now })
-        let fallback = await perform(worker, bridge: { .error("timeout") })
-        #expect(fallback)
-        now += .seconds(29)
-        let direct = await perform(worker, bridge: { Issue.record("dispatched bridge during cooldown"); return nil })
-        #expect(direct)
-        now += .seconds(1)
-        let expired = await perform(worker, bridge: { nil })
-        #expect(!expired)
-    }
+    enum Scenario: CaseIterable { case noPoint, lostFocus, gesture, interrupted }
 
-    @MainActor @Test func missingTitleBarStillTriesBridgeAndSuccessClearsCooldown() async {
-        let worker = WorkspaceMove.Worker()
-        _ = await perform(worker, bridge: { .error("timeout") })
-        var called = false
-        let native = await perform(worker, bridge: { called = true; return nil }, point: nil)
-        #expect(called && !native)
-        let next = await perform(worker, bridge: { nil })
-        #expect(!next)
-    }
-
-    @MainActor @Test func unverifiedFallbackDoesNotSkipBridge() async {
-        let worker = WorkspaceMove.Worker()
-        let fallback = await perform(worker, bridge: { .error("timeout") }, verified: false)
-        #expect(fallback)
-        let next = await perform(worker, bridge: { nil })
-        #expect(!next)
-    }
-
-    @MainActor @Test(arguments: [true, false]) func cooldownRechecksEligibilityAfterProbe(hasPoint: Bool) async {
-        let attempt = WorkspaceMove.Attempt(bridge: { Issue.record("late bridge"); return nil }, eligible: { false },
-                                            point: { hasPoint ? .zero : nil }, prepare: { Issue.record("late prepare") },
-                                            drag: { _ in Issue.record("late drag") })
-        let outcome = await attempt.run(preferDrag: true)
-        #expect(outcome.failure != nil && !outcome.dragged)
-    }
-
-    enum Scenario: CaseIterable { case bridge, staleSource, noPoint, lostFocus, gesture, interrupted }
-
-    @MainActor @Test(arguments: Scenario.allCases) func onlyRetryAStableFailure(_ scenario: Scenario) async {
+    @MainActor @Test(arguments: Scenario.allCases) func firstMoveProbesOnceAndRechecksFocus(_ scenario: Scenario) async {
         var checks = 0
         var prepared = 0
-        let attempt = WorkspaceMove.Attempt(bridge: {
-            #expect(!Thread.isMainThread)
-            return scenario == .bridge ? nil : .error("bridge")
-        }, eligible: {
+        var probes = 0
+        var gestures = 0
+        let attempt = WorkspaceMove.Attempt(eligible: {
             #expect(Thread.isMainThread)
             checks += 1
-            return scenario != .staleSource && (scenario != .lostFocus || checks == 1)
+            return checks == 1 || scenario != .lostFocus
         }, point: {
             #expect(!Thread.isMainThread)
-            #expect(scenario != .bridge && scenario != .staleSource)
+            probes += 1
             return scenario == .noPoint ? nil : .zero
         }, prepare: {
             #expect(Thread.isMainThread)
             prepared += 1
         }, drag: { _ in
             #expect(!Thread.isMainThread)
-            #expect(scenario == .gesture || scenario == .interrupted)
+            gestures += 1
             if scenario == .interrupted { throw SpaceDragGesture.Failure("cancelled") }
         })
-        let outcome = await attempt.run()
-        #expect(outcome.dragged == (scenario == .gesture || scenario == .interrupted))
-        #expect(prepared == (outcome.dragged ? 1 : 0))
-        #expect((outcome.failure == nil) == (scenario == .bridge || scenario == .gesture))
-        #expect(checks == (scenario == .bridge ? 0 : scenario == .staleSource || scenario == .noPoint ? 1 : 2))
+        var replies = [Reply]()
+        await WorkspaceMove.Worker().start(attempt, cancel: {}, schedule: { _ in }, finish: { failure, dragged, answer in
+            #expect(dragged == (scenario == .gesture || scenario == .interrupted))
+            answer(failure ?? .ok("arrived"))
+        }, completion: { replies.append($0) }).value
+        #expect(checks == 2 && probes == 1)
+        #expect(gestures == (scenario == .gesture || scenario == .interrupted ? 1 : 0))
+        #expect(prepared == gestures)
+        #expect(replies.count == 1 && replies.first?.ok == (scenario == .gesture))
     }
 }

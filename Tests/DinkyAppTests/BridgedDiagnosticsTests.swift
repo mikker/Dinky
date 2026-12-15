@@ -11,10 +11,10 @@ struct BridgedDiagnosticsTests {
     }
 
     @Test func `Log scan is gated to macOS 27.3 and later`() {
-        #expect(!shouldCheckBridgedRejections(.init(majorVersion: 26, minorVersion: 4, patchVersion: 0)))
-        #expect(!shouldCheckBridgedRejections(.init(majorVersion: 27, minorVersion: 2, patchVersion: 1)))
-        #expect(shouldCheckBridgedRejections(.init(majorVersion: 27, minorVersion: 3, patchVersion: 0)))
-        #expect(shouldCheckBridgedRejections(.init(majorVersion: 28, minorVersion: 0, patchVersion: 0)))
+        #expect(!WorkspaceMove.requiresDrag(on: .init(majorVersion: 26, minorVersion: 4, patchVersion: 0)))
+        #expect(!WorkspaceMove.requiresDrag(on: .init(majorVersion: 27, minorVersion: 2, patchVersion: 1)))
+        #expect(WorkspaceMove.requiresDrag(on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0)))
+        #expect(WorkspaceMove.requiresDrag(on: .init(majorVersion: 28, minorVersion: 0, patchVersion: 0)))
     }
 
     @Test func `Parses WindowManager bridged rejections only for dinky and deduplicates`() {
