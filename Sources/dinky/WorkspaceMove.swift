@@ -46,6 +46,12 @@ struct WorkspaceMove {
     final class Worker {
         static let shared = Worker()
         private(set) var busy = false
+        private let now: () -> ContinuousClock.Instant
+        private var retryBridgeAt: ContinuousClock.Instant?
+
+        init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+            self.now = now
+        }
 
         @discardableResult
         func start(_ attempt: Attempt, cancel: @escaping () -> Void,
@@ -76,10 +82,20 @@ struct WorkspaceMove {
                     busy = false
                     return answer(.error("Window or Space changed before move."))
                 }
-                let outcome = await attempt.run(remaining: { pending != nil })
+                let preferDrag = retryBridgeAt.map { now() < $0 } ?? false
+                let outcome = await attempt.run(preferDrag: preferDrag, remaining: { pending != nil })
                 busy = false
                 guard pending != nil else { return }
-                finish(outcome.failure, outcome.dragged, answer)
+                finish(outcome.failure, outcome.dragged) { reply in
+                    guard pending != nil else { return }
+                    // Only a verified fallback earns a cooldown. Direct drags never extend it.
+                    if reply.ok && !outcome.dragged {
+                        self.retryBridgeAt = nil
+                    } else if reply.ok && outcome.dragged && !preferDrag {
+                        self.retryBridgeAt = self.now() + .seconds(30)
+                    }
+                    answer(reply)
+                }
             }
         }
     }
@@ -91,9 +107,14 @@ struct WorkspaceMove {
         let prepare: () -> Void
         let drag: (CGPoint) throws -> Void
 
-        // A timeout isn't evidence of permanent rejection. Keep trying the bridge,
-        // but never spend its half-second verification budget on the main thread.
-        @MainActor func run(remaining: () -> Bool = { true }) async -> (failure: Reply?, dragged: Bool) {
+        @MainActor func run(preferDrag: Bool = false, remaining: () -> Bool = { true }) async -> (failure: Reply?, dragged: Bool) {
+            if preferDrag {
+                let candidate = await Task.detached(priority: .userInitiated, operation: point).value
+                guard remaining(), eligible() else { return (.error("Workspace move cancelled."), false) }
+                if let candidate { return await performDrag(candidate) }
+                // Even during cooldown, a window without a safe title bar can move natively.
+                return (await Task.detached(priority: .userInitiated, operation: bridge).value, false)
+            }
             guard let failure = await Task.detached(priority: .userInitiated, operation: bridge).value else {
                 return (nil, false)
             }
@@ -102,6 +123,10 @@ struct WorkspaceMove {
                 return (.error("\(failure.text); no safe title bar"), false)
             }
             guard remaining(), eligible() else { return (failure, false) }
+            return await performDrag(p)
+        }
+
+        @MainActor private func performDrag(_ p: CGPoint) async -> (failure: Reply?, dragged: Bool) {
             prepare()
             do {
                 try await Task.detached(priority: .userInitiated) { try drag(p) }.value

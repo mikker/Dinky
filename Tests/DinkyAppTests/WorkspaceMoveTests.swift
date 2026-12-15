@@ -118,6 +118,58 @@ struct WorkspaceMoveTests {
         #expect(replies.count == 1 && replies.first?.ok == true)
     }
 
+    @MainActor private func perform(_ worker: WorkspaceMove.Worker, bridge: @escaping () -> Reply?,
+                                    point: CGPoint? = .zero, verified: Bool = true) async -> Bool {
+        let attempt = WorkspaceMove.Attempt(bridge: bridge, eligible: { true }, point: { point }, prepare: {}, drag: { _ in })
+        var dragged = false
+        var replies = [Reply]()
+        await worker.start(attempt, cancel: {}, schedule: { _ in }, finish: { failure, usedDrag, answer in
+            dragged = usedDrag
+            answer(failure ?? (verified ? .ok("arrived") : .error("lost focus")))
+        }, completion: { replies.append($0) }).value
+        #expect(replies.count == 1 && replies.first?.ok == verified)
+        return dragged
+    }
+
+    @MainActor @Test func verifiedFallbackSkipsBridgeWithoutExtendingCooldown() async {
+        var now = ContinuousClock.now
+        let worker = WorkspaceMove.Worker(now: { now })
+        let fallback = await perform(worker, bridge: { .error("timeout") })
+        #expect(fallback)
+        now += .seconds(29)
+        let direct = await perform(worker, bridge: { Issue.record("dispatched bridge during cooldown"); return nil })
+        #expect(direct)
+        now += .seconds(1)
+        let expired = await perform(worker, bridge: { nil })
+        #expect(!expired)
+    }
+
+    @MainActor @Test func missingTitleBarStillTriesBridgeAndSuccessClearsCooldown() async {
+        let worker = WorkspaceMove.Worker()
+        _ = await perform(worker, bridge: { .error("timeout") })
+        var called = false
+        let native = await perform(worker, bridge: { called = true; return nil }, point: nil)
+        #expect(called && !native)
+        let next = await perform(worker, bridge: { nil })
+        #expect(!next)
+    }
+
+    @MainActor @Test func unverifiedFallbackDoesNotSkipBridge() async {
+        let worker = WorkspaceMove.Worker()
+        let fallback = await perform(worker, bridge: { .error("timeout") }, verified: false)
+        #expect(fallback)
+        let next = await perform(worker, bridge: { nil })
+        #expect(!next)
+    }
+
+    @MainActor @Test(arguments: [true, false]) func cooldownRechecksEligibilityAfterProbe(hasPoint: Bool) async {
+        let attempt = WorkspaceMove.Attempt(bridge: { Issue.record("late bridge"); return nil }, eligible: { false },
+                                            point: { hasPoint ? .zero : nil }, prepare: { Issue.record("late prepare") },
+                                            drag: { _ in Issue.record("late drag") })
+        let outcome = await attempt.run(preferDrag: true)
+        #expect(outcome.failure != nil && !outcome.dragged)
+    }
+
     enum Scenario: CaseIterable { case bridge, staleSource, noPoint, lostFocus, gesture, interrupted }
 
     @MainActor @Test(arguments: Scenario.allCases) func onlyRetryAStableFailure(_ scenario: Scenario) async {
