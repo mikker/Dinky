@@ -7,6 +7,7 @@ An animation still running after 3 s is a violation. Invariants are checked on t
 state (what was only late is noted as "settled late"), and anything that moved between the two, with nothing
 happening, is a "spontaneous shift". Native runs continue after violations. Virtual runs stop on the first
 failed settled transition; the first five steps exercise switch, activation, move, disable and re-enable.
+Virtual runs of 50+ steps exit 2 if directional focus or layout went untested.
 
     python3 fuzz.py --seed 1 --steps 150 --dinky ~/dinky-fuzz
     python3 fuzz.py --seed 1 --steps 150 --virtual     # single display, default rules and follow-app-activation
@@ -609,6 +610,13 @@ class Intent:
                 v["follow", self.focus] = f"expected visible focus {self.focus}, got {focused}"
         elif self.here and self.here != active(before) and visible and focused not in visible:
             v["switch-focus", self.here] = f"expected focus in {visible}, got {focused}"
+        if not before["enabled"] and after["enabled"] and visible:
+            # Resume owes a handoff only if parking displaced the focused window.
+            prior = before["raw-focused"]
+            if windows.get(prior, {}).get("parking-plan"):
+                if coverage is not None: coverage["resume-successor"] += 1
+                if focused not in visible:
+                    v["resume-focus", prior] = f"reparked {prior}: expected focus in {visible}, got {focused}"
         if self.layout:
             if coverage is not None: coverage["layout"] += 1
             i, mode = self.layout
@@ -772,7 +780,14 @@ class VirtualFuzzer(Fuzzer):
             self.report(step, checked, s, idle)
             if checked: return 1
             s = idle
+        return self.finish(steps, coverage)
+
+    def finish(self, steps, coverage):
         print("checks:", dict(coverage))
+        missing = [name for name in ("focus", "layout") if not coverage[name]]
+        if missing:
+            print(f"virtual seed {self.seed}: {steps} steps, missing coverage: {', '.join(missing)}")
+            return 2 if steps >= 50 else 0
         print(f"virtual seed {self.seed}: {steps} steps, no violations")
         return 0
 

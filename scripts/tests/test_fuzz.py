@@ -150,6 +150,38 @@ class VirtualProperties(unittest.TestCase):
         before["windows"][0]["minimized"] = after["windows"][0]["minimized"] = True
         self.assertEqual({}, move.check(before, after))
 
+    def test_resume_requires_focus_only_when_parking_displaces_it(self):
+        before, after = snapshot(), snapshot()
+        before.update(enabled=False, focused=12)
+        before["raw-focused"] = 12
+        before["windows"][1].update({"live-frame": [50, 50, 600, 400], "parking-plan": None})
+        self.assertEqual({}, fuzz.check_virtual(before))
+        resume = fuzz.Intent(here=1)
+        self.assertEqual({}, resume.check(before, after))
+        after["focused"] = after["raw-focused"] = 0
+        coverage = fuzz.Counter()
+        self.assertIn(("resume-focus", 12), resume.check(before, after, coverage))
+        self.assertEqual(1, coverage["resume-successor"])
+        self.assertEqual(0, coverage["focus"])
+        for prior in (0, 999, 11):
+            before["focused"] = before["raw-focused"] = prior
+            self.assertEqual({}, resume.check(before, after))
+        before["focused"] = before["raw-focused"] = 12
+        before["windows"][0]["minimized"] = after["windows"][0]["minimized"] = True
+        self.assertEqual({}, resume.check(before, after))
+
+    def test_missing_command_coverage_distinguishes_short_replays(self):
+        runner = fuzz.VirtualFuzzer(1, "unused")
+        with patch("builtins.print") as output:
+            self.assertEqual(0, runner.finish(5, fuzz.Counter()))
+            self.assertIn("missing coverage: focus, layout", output.call_args[0][0])
+            for missing in ("focus", "layout"):
+                coverage = fuzz.Counter(focus=1, layout=1, successor=1, frames=10)
+                coverage[missing] = 0
+                self.assertEqual(2, runner.finish(50, coverage))
+                self.assertIn("missing coverage: " + missing, output.call_args[0][0])
+            self.assertEqual(0, runner.finish(150, fuzz.Counter(focus=1, layout=1)))
+
     def test_switch_to_occupied_workspace_needs_visible_focus(self):
         before, after = snapshot(), snapshot()
         before["virtual-workspaces"]["active"]["vm"] = 2
