@@ -209,3 +209,50 @@ class VirtualProperties(unittest.TestCase):
         self.assertEqual({c[1] for c in commands if c[0] == "dinky"},
                          {"workspace", "move-window-to-workspace", "focus", "layout", "enable", "debug"})
         self.assertTrue(all(c[0] in ("dinky", "open") for c in commands))
+
+    def test_post_command_trace_includes_animation_polls_and_idle(self):
+        def trace(*keys):
+            runner = fuzz.VirtualFuzzer(1, "unused")
+            states = []
+            for key in keys:
+                s = snapshot()
+                s["virtual-workspaces"]["active"]["vm"] = key
+                s["animating"] = []
+                states.append(s)
+            runner.state = Mock(side_effect=states + [s] * 6)
+            # Three animation polls, then the baseline and idle polls.
+            with patch.object(fuzz.time, "time", side_effect=[0, 0, 0, .05, .05, .8, .8]), patch.object(fuzz.time, "sleep"):
+                return runner.settle()[-1]
+
+        self.assertEqual([1, 2, 1], trace(1, 2, 1, 1))
+        self.assertEqual([1, 2, 1], trace(1, 1, 1, 2, 1))
+        self.assertEqual([1, 2], trace(1, 2, 2, 2))
+        self.assertEqual([2], trace(2, 2, 2, 2))
+
+    def test_quick_launch_checks_return_and_counts_command_time(self):
+        before = pair()
+        empty = copy.deepcopy(before)
+        empty["virtual-workspaces"].update(active={"vm": 2}, visible=[2])
+        empty["focused"] = empty["raw-focused"] = 0
+        for elapsed, expected in [(300_000_000, True), (301_000_000, False)]:
+            runner = fuzz.VirtualFuzzer(1, "dinky")
+            runner.run = Mock(return_value=True)
+            runner.state = Mock(return_value=empty)
+            with patch.object(fuzz.time, "monotonic_ns", side_effect=[100, 100 + elapsed]):
+                intent, ok = runner.quick_launch(before)
+            self.assertEqual(expected, ok)
+            self.assertEqual(not expected, "missed" in runner.history[-1])
+            self.assertEqual([("dinky", "workspace", 2), ("open", "-a", "TextEdit")],
+                             [call[0] for call in runner.run.call_args_list])
+            self.assertEqual({}, intent.check(before, before))
+            self.assertIn(("activation", 7), intent.check(before, empty))
+            self.assertIn(("switch", 0), intent.check(before, empty))
+
+    def test_quick_launch_requires_an_observed_empty_switch(self):
+        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner.run = Mock(return_value=True)
+        runner.state = Mock(return_value=pair())
+        self.assertFalse(runner.quick_launch(snapshot())[1])
+        runner.run.assert_not_called()
+        self.assertFalse(runner.quick_launch(pair())[1])
+        runner.run.assert_called_once_with("dinky", "workspace", 2)

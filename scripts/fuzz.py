@@ -13,8 +13,8 @@ Virtual runs of 50+ steps exit 2 if directional focus or layout went untested.
     python3 fuzz.py --seed 1 --steps 150 --virtual     # single display, default rules and follow-app-activation
     python3 fuzz.py --seed 1 --steps 150 --switching   # quits, closes, activations and Space switches dominate
 
-The idle wait also polls the current Space: a display that changes Space three or more times while nothing
-happens is a "loop", the follower and macOS chasing each other's activations.
+Two changes from the first post-command poll through idle count as a loop. With --virtual --quick-launch,
+first switch to an empty workspace and launch TextEdit within 300 ms, before the normal seeded steps.
 """
 from collections import Counter
 from dataclasses import dataclass
@@ -420,15 +420,23 @@ class Fuzzer:
         return True
 
     def settle(self):
-        """Waits 1.5 s for the state to settle, polling the display's Space; the state after, and the Spaces seen."""
-        seen = []
+        """Track one continuous trace, starting after the command, not at the prior workspace."""
+        spaces = []
+
+        def poll():
+            s = self.state()
+            if s is not None:
+                space = active(s) if self.virtual else s["displays"][0]["current-space"]
+                if not spaces or spaces[-1] != space: spaces.append(space)
+            return s
+
+        stuck = self.wait_for_animations(poll)
+        early = poll()
         for _ in range(6):
             time.sleep(0.25)
-            s = self.state()
-            if s is None: return None, seen
-            space = active(s) if self.virtual else s["displays"][0]["current-space"]
-            if not seen or seen[-1] != space: seen.append(space)
-        return s, seen
+            idle = poll()
+            if idle is None: break
+        return stuck, early, idle, spaces
 
     def died(self, step):
         self.found["app-died"] = 1
@@ -447,9 +455,7 @@ class Fuzzer:
             while not action(self, s):
                 start, action = len(self.history), self.rng.choices(actions, weights)[0]
             print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
-            stuck = self.wait_for_animations()
-            after = self.state()
-            idle, spaces = self.settle()
+            stuck, after, idle, spaces = self.settle()
             if after is None or idle is None:
                 self.died(step)
                 break
@@ -459,7 +465,7 @@ class Fuzzer:
             checked.update(self.shifts(after, idle))
             if stuck: checked[("i-animating", 0)] = f"windows {stuck} were still animating 3 s after the action"
             if len(spaces) >= 3:
-                checked[("h-loop", 0)] = f"the display kept changing Space while idle: {' -> '.join(map(str, spaces))}"
+                checked[("h-loop", 0)] = f"the display kept changing Space after the action: {' -> '.join(map(str, spaces))}"
             if action in self.STAYS and after["displays"][0]["current-space"] != s["displays"][0]["current-space"]:
                 checked[("g-bounce", action.__name__)] = f"{action.__name__} moved the display to Space {after['displays'][0]['current-space']}"
             if self.landing: self.note_landing(idle)
@@ -472,11 +478,11 @@ class Fuzzer:
         print(f"\nseed {self.seed}: {step} steps, " + (", ".join(f"{k} x{n}" for k, n in sorted(self.found.items())) or "no violations"))
         return 1 if self.found else 0
 
-    def wait_for_animations(self):
+    def wait_for_animations(self, poll):
         """Waits at least 0.8 s, and until dinky animates nothing, polling. The windows still animating after 3 s."""
         start, seen = time.time(), False
         while time.time() - start < 3:
-            s = self.state()
+            s = poll()
             animating = s["animating"] if s else []
             seen = seen or bool(animating)
             if not animating and time.time() - start >= 0.8:
@@ -743,7 +749,28 @@ class VirtualFuzzer(Fuzzer):
         intent.layout = i, mode
         return intent, self.cli("layout", mode, "--window-id", i)
 
-    def fuzz(self, steps):
+    def quick_launch(self, s):
+        """Time both commands, conservatively bounding the switch-to-launch interval."""
+        doc = next(w for w in self.visible(s) if w["bundle-id"] == "com.apple.TextEdit")
+        intent = Intent(here=active(s), activate=doc["pid"])
+        occupied = {w["virtual-workspace"] for w in s["windows"]}
+        target = next((n for n in s["displays"][0]["workspaces"] if n not in occupied), None)
+        if target is None:
+            self.history.append("quick launch: no empty workspace")
+            return intent, False
+        start = time.monotonic_ns()
+        if not self.cli("workspace", target): return intent, False
+        switched = self.state()
+        if not switched or active(switched) != target or self.visible(switched):
+            self.history.append(f"quick launch: did not reach empty workspace {target}")
+            return intent, False
+        ok = self.run("open", "-a", "TextEdit")
+        elapsed = time.monotonic_ns() - start
+        missed = elapsed > 300_000_000
+        self.history.append(f"switch through open: {elapsed / 1e6:.3f} ms" + (" (missed 300 ms)" if missed else ""))
+        return intent, ok and not missed
+
+    def fuzz(self, steps, quick_launch=False):
         if steps < 5: raise ValueError("virtual fuzz needs at least 5 steps")
         print(f"virtual seed {self.seed}, {steps} steps")
         s = self.state() if self.setup() else None
@@ -762,18 +789,16 @@ class VirtualFuzzer(Fuzzer):
             initial["setup", 0] = f"need {MIN_WINDOWS} visible TextEdit documents on workspace 1"
         self.report(0, initial, s, s)
         if initial: return 1
-        for step in range(1, steps + 1):
+        for step in range(0 if quick_launch else 1, steps + 1):
             start = len(self.history)
-            intent, ok = self.action(s, step, last=step == steps)
+            intent, ok = self.quick_launch(s) if step == 0 else self.action(s, step, last=step == steps)
             print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
-            stuck = self.wait_for_animations()
-            early = self.state()
-            idle, spaces = self.settle()
+            stuck, early, idle, spaces = self.settle()
             if not early or not idle:
                 self.died(step)
                 return 1
             checked = intent.check(s, idle, coverage)
-            if not ok: checked["command", 0] = "command failed"
+            if not ok: checked["command", 0] = "quick launch probe failed" if step == 0 else "command failed"
             if stuck or idle["animating"]: checked["animation", 0] = "animation stuck"
             if len(spaces) >= 3: checked["loop", 0] = f"workspace loop {spaces}"
             if idle["enabled"]: checked.update(self.shifts(early, idle))
@@ -831,7 +856,9 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--virtual", action="store_true")
     modes.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
+    parser.add_argument("--quick-launch", action="store_true", help="probe TextEdit activation within 300 ms (--virtual only)")
     args = parser.parse_args()
+    if args.quick_launch and not args.virtual: parser.error("--quick-launch requires --virtual")
     if args.steps < 1: parser.error("steps must be positive")
-    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky).fuzz(args.steps))
+    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky).fuzz(args.steps, args.quick_launch))
     sys.exit(Fuzzer(args.seed, args.dinky, args.switching).fuzz(args.steps))
