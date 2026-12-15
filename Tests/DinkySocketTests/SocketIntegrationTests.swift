@@ -9,10 +9,14 @@ struct SocketIntegrationTests {
         var path: String { directory + "/s" }
         let server: SocketServer
 
-        init(handle: @escaping (String) -> Reply) throws {
+        convenience init(handle: @escaping (String) -> Reply) throws {
+            try self.init(handleAsync: { line, finish in finish(handle(line)) })
+        }
+
+        init(handleAsync: @escaping (String, @escaping (Reply) -> Void) -> Void) throws {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
-            server = try #require(SocketServer(path: directory + "/s", handle: handle))
+            server = try #require(SocketServer(path: directory + "/s", handleAsync: handleAsync))
         }
 
         deinit {
@@ -24,6 +28,23 @@ struct SocketIntegrationTests {
     }
 
     private let script = "exec-and-forget " + (1...400).map { "echo \($0) café 🐈 日本語" }.joined(separator: "\n")
+
+    @Test func `Deferred errors reach the original client and the listener resumes`() async throws {
+        let server = try Server(handleAsync: { line, finish in
+            #expect(Thread.isMainThread)
+            if line == "slow" {
+                DispatchQueue.main.async { finish(.error("failed\nreason")) }
+            } else {
+                finish(.ok(line))
+            }
+        })
+        await Task.detached {
+            let reply = sendToApp("slow", path: server.path)
+            #expect(reply?.ok == false)
+            #expect(reply?.text == "failed\nreason")
+            #expect(sendToApp("next", path: server.path)?.text == "next")
+        }.value
+    }
 
     @Test func `Real client half-closes and receives a complete multiline reply`() async throws {
         let request = script

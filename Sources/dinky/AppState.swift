@@ -9,9 +9,8 @@ final class AppState {
     /// Runs each binding's commands in order through the dispatcher. Started by the app once
     /// Accessibility is granted.
     let hotkeys = HotkeyEngine { commands in
-        for command in commands {
-            let reply = Dispatcher.run(command)
-            if !reply.ok { fputs("\(command): \(reply.text)\n", stderr) }
+        Dispatcher.runBinding(commands) { command, error in
+            fputs("\(command): \(error)\n", stderr)
         }
     }
 

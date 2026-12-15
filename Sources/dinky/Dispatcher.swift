@@ -7,6 +7,39 @@ import DinkyPrivate
 // Runs commands from bindings, the CLI and the menu against what exists today. Main thread only.
 // Workspaces are numbered across displays; relative workspace targets stay within one display.
 enum Dispatcher {
+    /// CLI and bindings only. Complete exactly once on main, inline for synchronous commands.
+    /// Hooks and rules use run directly and must never start asynchronous work.
+    static func runExplicit(_ line: String, completion: @escaping (Reply) -> Void) {
+        do {
+            let command = try Command.parse(line)
+            completion(run(command))
+        } catch {
+            completion(.error(error.description))
+        }
+    }
+
+    /// Only suspend this binding, not subsequent key presses. Resolve each line when it runs.
+    static func runBinding(_ lines: [String],
+                           dispatch: @escaping (String, @escaping (Reply) -> Void) -> Void = runExplicit,
+                           onError: @escaping (String, String) -> Void) {
+        var remaining = lines.makeIterator()
+        func drain() {
+            // Keep synchronous sequences inline (including mode changes) without growing the stack.
+            while let line = remaining.next() {
+                var inline = true
+                var finished = false
+                dispatch(line) { reply in
+                    finished = true
+                    if !reply.ok { onError(line, reply.text) }
+                    if !inline { drain() }
+                }
+                inline = false
+                if !finished { return }
+            }
+        }
+        drain()
+    }
+
     /// `env` is added to the environment of an `exec-and-forget`, for hooks.
     static func run(_ line: String, env: [String: String] = [:]) -> Reply {
         do {

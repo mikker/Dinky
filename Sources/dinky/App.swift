@@ -35,7 +35,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         AppState.shared.loadConfig()
-        socket = SocketServer(path: socketPath, handle: handleCommand)
+        socket = SocketServer(path: socketPath, handleAsync: handleCLICommand)
         // `kill` and logout quit through NSApplication, so windows are restored on the way out.
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
@@ -300,7 +300,12 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-/// A command from the menu or the CLI. `recover` belongs to the app rather than the command vocabulary.
+/// Recovery stays synchronous and outside the command vocabulary.
+private func handleCLICommand(_ line: String, completion: @escaping (Reply) -> Void) {
+    if line == "recover" { completion(AppState.shared.recover()) }
+    else { Dispatcher.runExplicit(line, completion: completion) }
+}
+
 private func handleCommand(_ line: String) -> Reply {
     line == "recover" ? AppState.shared.recover() : Dispatcher.run(line)
 }
