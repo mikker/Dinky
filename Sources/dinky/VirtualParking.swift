@@ -1,7 +1,8 @@
 import CoreGraphics
 
-/// Pure geometry in global CG points. Parking uses full display bounds, including the Dock;
-/// restoration uses the work area instead. Keep the original frame and source UUID separately.
+/// Pure geometry in global CG points. Parking uses the visible work area (avoiding left/right
+/// Dock snap-back) and tolerates AppKit's upward Y-clamping for titled windows; restoration uses
+/// the work area as well. Keep the original frame and source UUID separately.
 struct VirtualParking: Equatable {
     let displayUUID: String
     let frame: CGRect
@@ -19,12 +20,13 @@ struct VirtualParking: Equatable {
               displays.allSatisfy({ valid($0.frame) }) else { return nil }
 
         for display in preferred(displays, source: source) {
-            let bounds = display.frame
-            guard bounds.width >= corner, bounds.height >= corner else { continue }
-            for x in [bounds.maxX - corner, bounds.minX + corner - window.width] {
-                let origin = CGPoint(x: x, y: bounds.maxY - corner)
+            guard valid(display.visibleArea) else { continue }
+            let area = display.visibleArea.intersection(display.frame)
+            guard valid(area), area.width >= corner, area.height >= corner else { continue }
+            for x in [area.maxX - corner, area.minX + corner - window.width] {
+                let origin = CGPoint(x: x, y: area.maxY - corner)
                 let target = CGRect(origin: origin, size: window.size)
-                guard valid(target), target.intersection(bounds).size == CGSize(width: corner, height: corner) else {
+                guard valid(target), target.intersection(area).size == CGSize(width: corner, height: corner) else {
                     continue
                 }
                 // Check the whole window, not just the corner: it can span a gap to a distant screen.
@@ -37,10 +39,22 @@ struct VirtualParking: Equatable {
         return nil
     }
 
-    /// Exact readback only. Replan on the current snapshot so a newly attached screen can't
-    /// silently expose a previously safe target.
+    /// Exact X and size readback, allowing AppKit's upward Y-clamping for titled windows.
+    /// Re-validates corner overlap and multi-display leaks against `actual` on the current snapshot.
     func accepts(_ actual: CGRect, displays: [Display]) -> Bool {
-        actual == frame && Self.plan(actual, source: displayUUID, displays: displays) == self
+        guard Self.valid(actual), actual.size == frame.size, actual.minX == frame.minX,
+              Set(displays.map(\.uuid)).count == displays.count,
+              displays.allSatisfy({ Self.valid($0.frame) }),
+              let display = displays.first(where: { $0.uuid == displayUUID }),
+              Self.valid(display.visibleArea) else { return false }
+        let area = display.visibleArea.intersection(display.frame)
+        guard Self.valid(area), area.width >= Self.corner, area.height >= Self.corner,
+              actual.minY <= frame.minY, actual.minY >= area.minY else { return false }
+        let overlap = actual.intersection(area)
+        guard overlap.width == Self.corner, overlap.height >= Self.corner else { return false }
+        return !displays.contains { other in
+            other.uuid != displayUUID && !actual.intersection(other.frame).isEmpty
+        }
     }
 
     /// Preserve the saved size when possible. Only restoration may shrink an oversized window.

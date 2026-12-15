@@ -113,4 +113,47 @@ struct VirtualParkingJournalTests {
         #expect(try journal.rescue(displays: [f.display]).isEmpty)
         #expect(f.writes == [.position(f.display.visibleArea.origin), .size(f.display.visibleArea.size)])
     }
+
+    @Test func confirmPersistsYClampedParkedFrameAndIgnoresInvalidObserved() throws {
+        let f = Fixture(), journal = try f.open()
+        let request = f.request
+        try journal.record([request])
+        let clamped = CGRect(x: request.plan.frame.minX, y: f.display.visibleArea.maxY - 52,
+                             width: request.plan.frame.width, height: request.plan.frame.height)
+        // Unknown ID, X-snapped frame, resized frame, and downward Y shift are ignored.
+        try journal.confirm([
+            99: clamped,
+            1: clamped.offsetBy(dx: -40, dy: 0)
+        ])
+        #expect(journal.entries[1]?.parked == request.plan.frame)
+        try journal.confirm([1: clamped.insetBy(dx: 1, dy: 0)])
+        #expect(journal.entries[1]?.parked == request.plan.frame)
+        try journal.confirm([1: request.plan.frame.offsetBy(dx: 0, dy: 2)])
+        #expect(journal.entries[1]?.parked == request.plan.frame)
+
+        // Valid Y-clamped observation persists to disk.
+        try journal.confirm([1: clamped])
+        #expect(journal.entries[1]?.parked == clamped)
+        let reopened = try f.open()
+        #expect(reopened.entries[1]?.parked == clamped)
+    }
+
+    @Test func rescueRestoresYClampedWindowWithoutConfirm() throws {
+        let f = Fixture(), journal = try f.open(), original = f.frame
+        let request = f.request
+        try journal.record([request])
+        // Simulate AppKit Y-clamping and a crash before confirm() is ever called.
+        f.frame = CGRect(x: request.plan.frame.minX, y: f.display.visibleArea.maxY - 32,
+                         width: request.plan.frame.width, height: request.plan.frame.height)
+        let reopened = try f.open()
+        #expect(reopened.entries[1]?.parked == request.plan.frame)
+        // clearVerified must not drop a still-parked Y-clamped window.
+        #expect(try reopened.clearVerified([1], displays: [f.display]).isEmpty)
+        #expect(reopened.entries.count == 1)
+        // rescue recognizes and restores the Y-clamped window.
+        #expect(try reopened.rescue(displays: [f.display]).isEmpty)
+        #expect(f.writes == [.position(original.origin)])
+        #expect(f.frame == original)
+        #expect(try f.open().entries.isEmpty)
+    }
 }

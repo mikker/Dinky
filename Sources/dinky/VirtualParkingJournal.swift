@@ -66,8 +66,15 @@ final class VirtualParkingJournal {
                   live.owner.pid == window.pid, live.owner.bundleID == window.bundleID,
                   live.owner.launched <= window.identity.firstSeen else { throw Failure.invalidRecord(id) }
             if let old = next[id] {
-                guard matches(old, live.owner), old.parked == request.plan.frame,
-                      live.frame == old.original || live.frame == old.parked else { throw Failure.invalidRecord(id) }
+                guard matches(old, live.owner),
+                      old.parked.minX == request.plan.frame.minX,
+                      old.parked.size == request.plan.frame.size,
+                      old.parked.minY <= request.plan.frame.minY,
+                      live.frame == old.original ||
+                      (live.frame.minX == old.parked.minX && live.frame.size == old.parked.size &&
+                       live.frame.minY <= old.parked.minY && live.frame.minY.isFinite) else {
+                    throw Failure.invalidRecord(id)
+                }
             } else {
                 guard live.frame == window.frame, live.frame != request.plan.frame,
                       live.frame.size == request.plan.frame.size else { throw Failure.invalidRecord(id) }
@@ -79,6 +86,20 @@ final class VirtualParkingJournal {
         for request in requests { identities[request.window.id] = request.window.identity }
     }
 
+    /// Persist verified actual parked frames (e.g. after AppKit Y-clamps a titled window's origin).
+    func confirm(_ observed: [UInt32: CGRect]) throws {
+        var next = entries
+        for (id, actual) in observed {
+            guard let entry = next[id],
+                  actual.minX == entry.parked.minX,
+                  actual.size == entry.parked.size,
+                  actual.minY.isFinite, actual.minY <= entry.parked.minY else { continue }
+            next[id] = Entry(id: entry.id, owner: entry.owner, original: entry.original,
+                             source: entry.source, parked: actual)
+        }
+        try save(next)
+    }
+
     /// Re-read WindowServer, not a cached model frame or a successful AX return code.
     /// Also handles a crash before the move, and windows the user already put back.
     @discardableResult
@@ -86,7 +107,8 @@ final class VirtualParkingJournal {
         var next = entries
         for id in ids {
             guard let entry = entries[id], let live = read(id), matches(entry, live.owner),
-                  live.frame != entry.parked, !live.frame.isEmpty,
+                  !Self.isStillParked(live: live.frame, entry: entry, displays: displays),
+                  !live.frame.isEmpty,
                   displays.contains(where: { $0.frame.contains(live.frame) }) else { continue }
             next[id] = nil
         }
@@ -103,12 +125,14 @@ final class VirtualParkingJournal {
         let deadline = DispatchTime.now() + max(0, timeout)
         let group = DispatchGroup()
         for entry in entries.values {
-            guard let live = read(entry.id), matches(entry, live.owner), live.frame == entry.parked,
+            guard let live = read(entry.id), matches(entry, live.owner),
+                  Self.isStillParked(live: live.frame, entry: entry, displays: displays),
                   let target = VirtualParking.restore(entry.original, source: entry.source, displays: displays),
                   DispatchTime.now() < deadline else { continue }
             DispatchQueue.global(qos: .userInitiated).async(group: group) { [lookup, read] in
                 guard let write = lookup(entry.owner, entry.id),
-                      let now = read(entry.id), now.owner == entry.owner, now.frame == entry.parked,
+                      let now = read(entry.id), now.owner == entry.owner,
+                      Self.isStillParked(live: now.frame, entry: entry, displays: displays),
                       DispatchTime.now() < deadline else { return }
                 // Move first: a timeout between calls must not strand a resized window offscreen
                 // at a frame the next rescue can no longer recognize.
@@ -122,6 +146,14 @@ final class VirtualParkingJournal {
         _ = group.wait(timeout: deadline)
         try clearVerified(Set(entries.keys), displays: displays)
         return Set(entries.keys)
+    }
+
+    private static func isStillParked(live: CGRect, entry: Entry, displays: [Display]) -> Bool {
+        if live == entry.parked { return true }
+        return live.minX == entry.parked.minX &&
+            live.size == entry.parked.size &&
+            live.minY.isFinite && live.minY <= entry.parked.minY &&
+            !displays.contains(where: { $0.frame.contains(live) })
     }
 
     private func matches(_ entry: Entry, _ owner: Owner) -> Bool {
