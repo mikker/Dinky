@@ -33,7 +33,6 @@ final class Coordinator {
             if enabled != oldValue { updateBorders() }
             if enabled, !oldValue {
                 enabledSince = Date()
-                if virtualWorkspaces != nil { reconcileVirtualDisplays() }
                 reconcile()
             }
         }
@@ -53,7 +52,8 @@ final class Coordinator {
     /// Injectable seams for testing virtual parking without live AX/WindowServer calls.
     var movePositions: ([FrameJob], @escaping ([WindowID: CGRect]) -> Void) -> Void
     var resizeWindows: ([FrameJob], @escaping ([WindowID: CGRect]) -> Void) -> Void
-    var refreshWindow: (WindowID) -> Void
+    var reconcileWindows: () -> Void
+    var refreshWindow: (WindowID) -> Window?
     var readLiveFrame: (WindowID) -> CGRect?
     var readFocusedWindow: () -> WindowID = { dinky_border_focused_window() }
     var focusHandler: ((WindowID) -> Void)?
@@ -133,7 +133,11 @@ final class Coordinator {
         self.windowFacts = windowFacts
         self.movePositions = { jobs, completion in applier.movePositions(jobs, completion: completion) }
         self.resizeWindows = { jobs, completion in applier.resizeWindows(jobs, completion: completion) }
-        self.refreshWindow = { id in model.refresh(id) }
+        self.reconcileWindows = { model.reconcile() }
+        self.refreshWindow = { id in
+            model.refresh(id)
+            return model.windows[id]
+        }
         self.readLiveFrame = { id in
             let info = dinky_window_info(id)
             return info.exists ? info.frame : nil
@@ -224,10 +228,7 @@ final class Coordinator {
             let before = known
             known = displays.displays
             if Set(known.map(\.uuid)) != Set(before.map(\.uuid)) { snap.formUnion(workspaces.keys) }
-            if virtualWorkspaces != nil {
-                reconcileVirtualDisplays()
-                reconcile()
-            } else if Self.onlySwitchedSpaces(from: before, to: known) {
+            if virtualWorkspaces == nil, Self.onlySwitchedSpaces(from: before, to: known) {
                 spacesShown(before: before)
             } else {
                 reconcile()
@@ -372,7 +373,8 @@ final class Coordinator {
     /// no longer exist are dropped.
     func reconcile() {
         configureWorkspaces()
-        model.reconcile()
+        if virtualWorkspaces != nil { reconcileVirtualDisplays() }
+        reconcileWindows()
         fitToDisplays()
         workspaces = workspaces.filter { display(forWorkspace: $0.key) != nil || !$0.value.windows.isEmpty }
         syncFocus()
@@ -940,6 +942,7 @@ final class Coordinator {
 
     private func applyMembership(_ m: VirtualChange.Membership, in virtual: VirtualWorkspaces) {
         let id = m.identity.id
+        if let home = virtual.display(for: m.to) { parkedWindows[id]?.sourceDisplayUUID = home.uuid }
         if lastFocusedByWorkspace[m.from] == id { lastFocusedByWorkspace[m.from] = nil }
         if let placement = placements[id], !placement.floating {
             if let oldSpace = placement.space {
@@ -1033,8 +1036,7 @@ final class Coordinator {
         let visible = virtual.visibleKeys
         var requests: [VirtualParkingJournal.Request] = []
         for id in ids {
-            refreshWindow(id)
-            guard let window = model.windows[id], window.isNormal,
+            guard let window = refreshWindow(id), window.isNormal,
                   let key = virtual.key(for: window.identity), !visible.contains(key) else { continue }
             let origin = move.flatMap { $0.identity == window.identity ? $0.from : nil } ?? key
             let source = virtual.display(for: origin)?.uuid ?? displays.display(containing: window.frame)?.uuid
@@ -1045,11 +1047,11 @@ final class Coordinator {
             }
             requests.append(.init(window: window, source: source, plan: plan))
         }
-        return park(requests, in: virtual)
+        return park(requests)
     }
 
     /// Commands park atomically; reconciliation submits independent one-window batches.
-    private func park(_ requests: [VirtualParkingJournal.Request], in virtual: VirtualWorkspaces) -> Bool {
+    private func park(_ requests: [VirtualParkingJournal.Request]) -> Bool {
         guard !requests.isEmpty else { return true }
         guard let journal = parkingJournal else { return false }
         do {
@@ -1060,24 +1062,24 @@ final class Coordinator {
         }
         let screens = displays.displays
         let observed = syncMovePositions(requests.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.plan.frame) })
+        // Own the entire batch until each move back is verified, even on rollback.
+        // The destination membership is speculative until parking succeeds.
+        for request in requests {
+            let window = request.window
+            parkedWindows[window.id] = ParkedWindow(identity: window.identity, sourceDisplayUUID: request.source,
+                                                    savedFrame: window.frame, plan: request.plan,
+                                                    floating: placements[window.id]?.floating ?? true)
+        }
         for request in requests {
             let id = request.window.id
             guard let actual = observed[id], request.plan.accepts(actual, displays: screens) else {
                 print("\(stamp()) virtual: window \(id) failed parking at \(request.plan.frame), read \(String(describing: observed[id]))")
-                let undo = requests.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.window.frame) }
-                _ = syncMovePositions(undo)
-                _ = try? journal.clearVerified(Set(undo.map(\.id)), displays: screens)
+                restoreParked(requests.map { FrameJob(pid: $0.window.pid, id: $0.window.id, frame: $0.window.frame) })
+                borders?.virtualWorkspacesChanged()
                 return false
             }
         }
         try? journal.confirm(observed)
-        for request in requests {
-            let window = request.window
-            let home = virtual.key(for: window.identity).flatMap(virtual.display(for:))
-            parkedWindows[window.id] = ParkedWindow(identity: window.identity, sourceDisplayUUID: home?.uuid ?? request.source,
-                                                    savedFrame: window.frame, plan: request.plan,
-                                                    floating: placements[window.id]?.floating ?? true)
-        }
         return true
     }
 
@@ -1117,10 +1119,10 @@ final class Coordinator {
         presentingVirtual = true
         defer { presentingVirtual = false }
         restoreParked(parkedWindows.values.compactMap { restoreJob(for: $0, source: $0.sourceDisplayUUID) })
-        if let journal = parkingJournal, !journal.entries.isEmpty {
-            _ = try? journal.rescue(displays: displays.displays)
+        if let journal = parkingJournal, !journal.entries.isEmpty,
+           let unresolved = try? journal.rescue(displays: displays.displays) {
+            parkedWindows = parkedWindows.filter { unresolved.contains($0.key) }
         }
-        parkedWindows.removeAll()
         borders?.virtualWorkspacesChanged()
     }
 
@@ -1133,6 +1135,7 @@ final class Coordinator {
         presentingVirtual = true
         defer { presentingVirtual = false }
 
+        var newlyParked: Set<WindowID> = []
         for id in parkedWindows.keys.sorted() {
             guard let parked = parkedWindows[id], model.windows[id]?.identity == parked.identity else {
                 parkedWindows[id] = nil
@@ -1142,7 +1145,7 @@ final class Coordinator {
             let source = key.flatMap(virtual.display(for:))?.uuid ?? screens.first(where: \.isMain)?.uuid
                 ?? screens.first?.uuid ?? parked.sourceDisplayUUID
             guard let job = restoreJob(for: parked, source: source) else { continue }
-            guard let key, !virtual.visibleKeys.contains(key) else {
+            guard enabled, let key, !virtual.visibleKeys.contains(key) else {
                 restoreParked([job])
                 if let key { snapWorkspace(key) }
                 continue
@@ -1159,10 +1162,22 @@ final class Coordinator {
                 updated.plan = replacement.plan
                 updated.sourceDisplayUUID = replacement.sourceDisplayUUID
                 parkedWindows[id] = updated
+                newlyParked.insert(id)
             }
         }
-        for id in hidden { _ = parkHidden([id], in: virtual) }
+        for id in hidden {
+            if parkHidden([id], in: virtual) { newlyParked.insert(id) }
+        }
         borders?.virtualWorkspacesChanged()
+
+        // Parking masks focusedWindow. Only redirect raw focus if we just hid its owner.
+        guard !newlyParked.isEmpty else { return }
+        let focused = readFocusedWindow()
+        if newlyParked.contains(focused), let parked = parkedWindows[focused],
+           let key = virtual.key(for: parked.identity), let display = virtual.display(for: key),
+           let visible = virtual.current(on: display) {
+            applyVirtualFocus(.workspace(visible), in: virtual)
+        }
     }
 
     private func syncMovePositions(_ jobs: [FrameJob]) -> [WindowID: CGRect] {

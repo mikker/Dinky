@@ -107,7 +107,13 @@ struct VirtualCoordinatorTests {
                 return (owner, frame)
             }
 
-            coordinator.refreshWindow = { _ in }
+            coordinator.reconcileWindows = {}
+            coordinator.readFocusedWindow = { 0 }
+            coordinator.refreshWindow = { [unowned self] id in
+                guard var window = self.model.windows[id], let frame = self.liveFrames[id] else { return nil }
+                window.frame = frame
+                return window
+            }
             coordinator.readLiveFrame = { [unowned self] id in self.liveFrames[id] }
             coordinator.focusHandler = { [weak self] id in self?.focusedIDs.append(id) }
             coordinator.focusDesktopHandler = { [weak self] d in self?.desktopFocusedDisplays.append(d.uuid) }
@@ -121,7 +127,8 @@ struct VirtualCoordinatorTests {
                 var observed: [WindowID: CGRect] = [:]
                 for job in jobs {
                     if self.skipObservedIDs.contains(job.id) { continue }
-                    let result = self.observedFrameOverride?(job) ?? job.frame
+                    guard let current = self.liveFrames[job.id] else { continue }
+                    let result = self.observedFrameOverride?(job) ?? CGRect(origin: job.frame.origin, size: current.size)
                     self.liveFrames[job.id] = result
                     observed[job.id] = result
                 }
@@ -484,6 +491,44 @@ struct VirtualCoordinatorTests {
         #expect(f.virtualChangeCount == 0)
     }
 
+    @Test(arguments: [true, false])
+    func refusedUndoStaysExcludedUntilReconciliation(floating: Bool) throws {
+        let setup = try Fixture()
+        let a = setup.makeWindow(id: 1, frame: CGRect(x: 50, y: 80, width: 500, height: 400))
+        let b = setup.makeWindow(id: 2, frame: CGRect(x: 650, y: 80, width: 500, height: 400))
+        let f = try Fixture(windows: [a, b])
+        let c = f.coordinator
+        for window in [a, b] { f.virtualWorkspaces.admit(window.identity, on: f.displayA) }
+        if floating { f.addFloating(a) } else { f.addTiled(a, to: 1) }
+        f.addTiled(b, to: 1)
+        c.readFocusedWindow = { a.id }
+        let before = f.virtualWorkspaces.snapshot()
+        f.observedFrameOverride = { [unowned f] job in
+            if job.id == b.id { return b.frame }
+            return job.frame == a.frame ? f.liveFrames[a.id] : nil
+        }
+        #expect(!f.run(.workspace(.number(2))).ok)
+        #expect(f.virtualWorkspaces.snapshot() == before)
+        #expect(f.virtualChangeCount == 0)
+        #expect(c.parkedWindows[a.id]?.savedFrame == a.frame)
+        #expect(f.journal.entries[a.id]?.original == a.frame)
+        #expect(!c.isParked(b.id))
+        #expect(f.journal.entries[b.id] == nil)
+        #expect(c.focusedWindow == 0)
+        #expect(c.bestFocusTarget(on: 1) == b.id)
+        c.layouts.dirty.insert(1)
+        c.flush()
+        let applied = try #require(f.appliedLayouts.last)
+        #expect(applied.layout.order == [b.id])
+        #expect(applied.pids[a.id] == nil)
+
+        f.observedFrameOverride = nil
+        c.reconcile()
+        #expect(f.liveFrames[a.id] == a.frame)
+        #expect(!c.isParked(a.id))
+        #expect(f.journal.entries.isEmpty)
+    }
+
     @Test func rollbackOnUnplannableParkingReturnsFalseWithoutMoving() throws {
         // Window smaller than parking corner (2pt) cannot be planned (`VirtualParking.plan == nil`).
         let tinyFrame = CGRect(x: 100, y: 100, width: 2, height: 2)
@@ -622,10 +667,37 @@ struct VirtualCoordinatorTests {
         #expect(f.liveFrames[w1.id] == frame)
         #expect(f.journal.entries.isEmpty)
 
-        // Re-enabling immediately re-parks hidden workspace 1's window!
+        f.coordinator.readFocusedWindow = { w1.id }
+        f.desktopFocusedDisplays.removeAll()
         f.coordinator.enabled = true
+        #expect(f.desktopFocusedDisplays == [f.displayA.uuid])
         #expect(f.coordinator.isParked(w1.id))
         #expect(f.journal.entries[w1.id] != nil)
+    }
+
+    @Test(arguments: [1, 2, 3])
+    func reEnableRedirectsOnlyNewlyParkedFocus(rawFocus: WindowID) throws {
+        let setup = try Fixture()
+        let a = setup.makeWindow(id: 1, frame: CGRect(x: 50, y: 80, width: 500, height: 400))
+        let b = setup.makeWindow(id: 2, frame: CGRect(x: 650, y: 80, width: 500, height: 400))
+        let f = try Fixture(windows: [a, b])
+        let c = f.coordinator
+        for window in [a, b] {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addFloating(window)
+        }
+        try #require(f.run(.targetWindow(b.id, .moveWindowToWorkspace(.number(2), follow: false))).ok)
+        c.enabled = false
+        c.restoreAllParkedWindows()
+        #expect(f.liveFrames[b.id] == b.frame)
+        let moved = b.frame.offsetBy(dx: -40, dy: 20)
+        f.liveFrames[b.id] = moved
+        c.readFocusedWindow = { rawFocus }
+        f.focusedIDs.removeAll()
+        c.enabled = true
+        #expect(c.parkedWindows[b.id]?.savedFrame == moved)
+        #expect(f.focusedIDs == (rawFocus == b.id ? [a.id] : []))
+        #expect(f.desktopFocusedDisplays.isEmpty)
     }
 
     @Test func unminimizingHiddenWorkspaceWindowReParksImmediately() throws {
@@ -706,6 +778,7 @@ struct VirtualCoordinatorTests {
         f.resizeBatches.removeAll()
         f.skipObservedIDs = [w1.id]
         if disabling {
+            f.coordinator.enabled = false
             f.coordinator.restoreAllParkedWindows()
         } else {
             #expect(f.run(.workspace(.number(1))).ok)
@@ -713,13 +786,19 @@ struct VirtualCoordinatorTests {
         #expect(f.resizeBatches.isEmpty)
         #expect(f.journal.entries[w1.id]?.original == bigFrame)
 
+        #expect(f.coordinator.parkedWindows[w1.id]?.savedFrame == bigFrame)
         f.skipObservedIDs = []
-        f.coordinator.reconcileVirtualDisplays()
+        if disabling {
+            f.coordinator.enabled = true
+            #expect(f.coordinator.parkedWindows[w1.id]?.savedFrame == bigFrame)
+        } else {
+            f.coordinator.reconcileVirtualDisplays()
+        }
         #expect(f.run(.workspace(.number(1))).ok)
         #expect(!f.coordinator.isParked(w1.id))
         #expect(f.resizeBatches.count == 1)
-        #expect(f.resizeBatches[0].first?.id == w1.id)
-        #expect(f.liveFrames[w1.id]?.size == f.displayA.visibleArea.size)
+        #expect(f.resizeBatches.first?.first?.id == w1.id)
+        #expect(f.liveFrames[w1.id] == f.displayA.visibleArea)
         #expect(f.journal.entries.isEmpty)
     }
 
