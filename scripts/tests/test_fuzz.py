@@ -61,6 +61,42 @@ class VirtualProperties(unittest.TestCase):
             w["live-frame"] = frame
             self.assertIn(("leak", 12), fuzz.check_virtual(s))
 
+    def test_parked_frames_survive_a_dock_resize(self):
+        # MBP VM seed 42 step 19: minimizing into the Dock grew the work area by 1pt after parking.
+        s = snapshot()
+        s["displays"][0]["visible-area"] = area = [0, 30, 1024, 681]
+        w = s["windows"][1]
+        w["parking-plan"], w["live-frame"] = [1022, 708, 1000, 600], [1022, 678, 1000, 600]
+        self.assertTrue(fuzz.parked(w["live-frame"], w["parking-plan"], area))
+        self.assertNotIn(("leak", 12), fuzz.check_virtual(s))
+        for frame in ([1022, 708, 1000, 600], [1022, 30, 1000, 600]):
+            self.assertTrue(fuzz.parked(frame, w["parking-plan"], area), frame)
+        # Shrinking the area instead can leave the planned corner below it: not accepted.
+        self.assertFalse(fuzz.parked([1022, 708, 1000, 600], [1022, 708, 1000, 600], [0, 30, 1024, 679]))
+
+    def test_parked_frames_still_catch_real_leaks(self):
+        area, plan = [0, 30, 1024, 681], [1022, 708, 1000, 600]
+        for frame in ([1022, 709, 1000, 600],      # below the plan, though 2pt still shows
+                      [1022, 29, 1000, 600],       # above the area
+                      [1021, 678, 1000, 600],      # wrong x: 3pt of width visible
+                      [1023, 678, 1000, 600],      # wrong x: 1pt of width visible
+                      [1022, 678, 999, 600],       # wrong size
+                      [1022, 678, 1000, 601],
+                      [], None):
+            self.assertFalse(fuzz.parked(frame or [], plan, area), frame)
+        self.assertFalse(fuzz.parked([1022, 678, 1000, 600], None, area))
+        # A plan that itself shows more than the corner is not accepted just because the readback matches it.
+        self.assertFalse(fuzz.parked([1000, 678, 1000, 600], [1000, 708, 1000, 600], area))
+        # Exactly at the bottom edge: zero height visible.
+        self.assertFalse(fuzz.parked([1022, 711, 1000, 600], [1022, 711, 1000, 600], area))
+        # The parked body must not reach another display.
+        self.assertFalse(fuzz.parked([1022, 678, 1000, 600], plan, area, [[1024, 0, 1920, 1080]]))
+        self.assertTrue(fuzz.parked([1022, 678, 1000, 600], plan, area, [[-1920, 0, 1920, 1080]]))
+        s = snapshot()
+        s["displays"].append({"uuid": "right", "current-space": 98, "visible-area": [1000, 25, 1920, 1080],
+                              "workspaces": []})
+        self.assertIn(("leak", 12), fuzz.check_virtual(s))
+
     def test_masked_focus_and_wrong_live_geometry(self):
         s = snapshot()
         s["raw-focused"] = 12

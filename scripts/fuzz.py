@@ -509,14 +509,27 @@ def active(s):
     return s["virtual-workspaces"]["active"].get(s["displays"][0]["uuid"])
 
 
-def parked(frame, plan, area):
-    """VirtualParking.accepts on the VM's single display. Only Y may clamp upwards."""
-    if not plan or len(frame) != 4: return False
+def intersection(a, b):
+    """CGRect.intersection for [x, y, w, h]: None when the rects do not overlap with positive area."""
+    left, top = max(a[0], b[0]), max(a[1], b[1])
+    right, bottom = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+    return [left, top, right - left, bottom - top] if right > left and bottom > top else None
+
+
+def parked(frame, plan, area, others=()):
+    """VirtualParking.accepts: the plan is checked against the current snapshot, not re-planned, so a work
+    area that moved since parking (the Dock resizing) keeps a parked window whose corner is still exact.
+    X and size exact; Y may only clamp upwards, staying within the area; exactly 2pt of width and at least
+    2pt of height visible; nothing on another display. The debug state exports no display frames, so `area`
+    stands for visibleArea ∩ frame and `others` for the other displays' frames."""
+    corner = 2
+    if not plan or len(plan) != 4 or len(frame) != 4 or len(area) != 4: return False
     x, y, w, h = frame
-    left, top, width, height = area
-    bottom = top + height - 2
-    return (w > 2 and h > 2 and x in (left + width - 2, left + 2 - w)
-            and top <= y <= bottom and plan == [x, bottom, w, h])
+    if not (w > 0 and h > 0 and area[2] >= corner and area[3] >= corner): return False
+    if [x, w, h] != [plan[0], plan[2], plan[3]] or not area[1] <= y <= plan[1]: return False
+    corner_hit = intersection(frame, area)
+    if not corner_hit or corner_hit[2] != corner or corner_hit[3] < corner: return False
+    return not any(intersection(frame, other) for other in others)
 
 
 def available(w):
@@ -581,7 +594,7 @@ def check_virtual(s, coverage=None):
         if not s["enabled"] or key == here:
             if plan or not live or not overlap(live, area) or w["live-space"] != d["current-space"]:
                 v["offscreen", i] = f"window {i} not restored: {live}, plan {plan}, native Space {w['live-space']}"
-        elif not parked(live, plan, area):
+        elif not parked(live, plan, area, [o["visible-area"] for o in s["displays"][1:]]):
             v["leak", i] = f"window {i} on hidden workspace {key}: live {live}, plan {plan}, area {area}"
     return v
 
