@@ -39,6 +39,9 @@ final class HotkeyEngine: @unchecked Sendable {
     private var tapThread: Thread?
     private var _onAppSwitcherCommit: (() -> Void)?
     private var _onLeftMouseUp: ((CGPoint) -> Void)?
+    // Tap-thread only. System Events sends the keys separately, so identify the
+    // helper by its mouse-down rather than by the keyboard event's source PID.
+    private var spaceDragHeld = false
     private var switcher = AppSwitcherTracker()
 
     var currentMode: String { lock.withLock { reportedMode } }
@@ -111,6 +114,7 @@ final class HotkeyEngine: @unchecked Sendable {
         if lock.withLock({ tap != nil }) { return true }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
             | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
             | CGEventMask(1 << CGEventType.leftMouseUp.rawValue)
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: hotkeyCallback,
@@ -140,9 +144,13 @@ final class HotkeyEngine: @unchecked Sendable {
     }
 
     /// Reads `sides` and matches against `modes` under a single lock so a concurrent `load()` cannot split them.
-    func match(_ event: CGEvent) -> (commands: [String], predicted: Bool)? {
+    func match(_ event: CGEvent, duringSpaceDrag: Bool = false) -> (commands: [String], predicted: Bool)? {
         lock.withLock {
             guard let press = KeyPress(event, sides: sides) else { return nil }
+            if duringSpaceDrag, press.modifiers == .ctrl,
+               press.code == KeyCombo.keyCodes["left"] || press.code == KeyCombo.keyCodes["right"] {
+                return nil
+            }
             return matchLocked(press)
         }
     }
@@ -172,8 +180,9 @@ final class HotkeyEngine: @unchecked Sendable {
         }
     }
 
-    fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            spaceDragHeld = false
             switcher.reset()
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -182,13 +191,19 @@ final class HotkeyEngine: @unchecked Sendable {
             if switcher.handleFlagsChanged(flags: event.flags) { onAppSwitcherCommit?() }
             return Unmanaged.passUnretained(event)
         }
+        if type == .leftMouseDown {
+            // "DINKDRAG", paired with scripts/drag-space.m.
+            spaceDragHeld = event.getIntegerValueField(.eventSourceUserData) == 0x44494E4B44524147
+            return Unmanaged.passUnretained(event)
+        }
         if type == .leftMouseUp {
+            spaceDragHeld = false
             switcher.reset()
             onLeftMouseUp?(event.location)
             return Unmanaged.passUnretained(event)
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-        if let matched = match(event) {
+        if let matched = match(event, duringSpaceDrag: spaceDragHeld) {
             DispatchQueue.main.async { self.dispatch(matched.commands, predicted: matched.predicted) }
             return nil
         }

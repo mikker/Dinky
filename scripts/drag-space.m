@@ -516,6 +516,8 @@ int main(int argc, const char *argv[])
             fprintf(stderr, "Error: failed to create mouse events.\n");
             return 1;
         }
+        // "DINKDRAG": let HotkeyEngine pass native Space shortcuts during this hold.
+        CGEventSetIntegerValueField(downEvent, kCGEventSourceUserData, 0x44494E4B44524147);
         CGEventSetIntegerValueField(downEvent, kCGMouseEventClickState, 1);
         CGEventSetIntegerValueField(upEvent, kCGMouseEventClickState, 1);
 

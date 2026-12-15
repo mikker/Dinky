@@ -123,6 +123,8 @@ This standalone experiment moves one window **and follows it**. It compiles on d
 
 Use two ordinary desktops on the same display. Check that Control‑Left and Control‑Right switch between them (System Settings → Keyboard → Keyboard Shortcuts → Mission Control). The terminal needs Accessibility and Automation → System Events in Privacy & Security.
 
+Keep Dinky enabled with the updated event tap. The helper tags its left mouse-down so Dinky passes plain Control‑Left and Control‑Right to macOS until mouse-up, even in another binding mode. This includes physical keystrokes during that hold: System Events doesn't carry the mouse tag on its keys. Ordinary drags and shortcuts with extra modifiers still use your bindings. An older Dinky or a remapper that strips the tag may intercept the shortcut.
+
 Open two disposable TextEdit windows on the left desktop. Start with:
 
 ```bash
