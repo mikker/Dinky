@@ -1,4 +1,5 @@
 import AppKit
+import DinkyLayout
 import DinkyPrivate
 
 // Follows app activation (Cmd-Tab, Dock click) to the display and Space of the app's window when the
@@ -243,25 +244,93 @@ private func spaceChanged() {
     clearPendingFollow()
 }
 
-// Parking doesn't change native Spaces. Only consume explicit gestures, once: raising the
-// restored window or focusing Finder on an empty workspace can itself activate an app.
-private func installVirtualActivationFollower() {
-    NSWorkspace.shared.notificationCenter.addObserver(
-        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { note in
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              consumeDirectSwitchCommit(at: uptime(), bundleID: app.bundleIdentifier),
-              AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
-              let coordinator = AppState.shared.coordinator else { return }
-        let pid = app.processIdentifier
-        coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier,
-                                            main: { mainWindowID(of: pid) },
-                                            ordered: { normalWindows(of: pid, [.optionAll]) })
+// NSWorkspace doesn't distinguish a launcher from macOS choosing a replacement app.
+// Invalidate even a queued activation when a switch or close arrives out of order.
+struct VirtualActivationGate {
+    private var generation = 0
+    private var quietUntil: UInt64 = 0
+
+    mutating func interrupt(at now: UInt64) {
+        generation += 1
+        quietUntil = now + arrivalWindow
+    }
+
+    mutating func activated(direct: Bool, at now: UInt64, sinceEnable: TimeInterval) -> Int? {
+        generation += 1
+        guard direct || (now >= quietUntil && sinceEnable >= Double(arrivalWindow) / 1e9) else { return nil }
+        return generation
+    }
+
+    func accepts(_ ticket: Int, sameSession: Bool, activePID: pid_t, focused: WindowID,
+                 windows: [WindowID: Window], parked: (WindowID) -> Window.Identity?) -> Bool {
+        guard ticket == generation, sameSession, let target = windows[focused],
+              target.pid == activePID, target.isNormal, !target.isMinimized,
+              parked(focused) == target.identity else { return false }
+        // A launcher can open a sibling here before keyboard focus catches up.
+        return !windows.values.contains {
+            $0.pid == activePID && $0.isNormal && !$0.isMinimized && parked($0.id) != $0.identity
+        }
     }
 }
 
-// An explicit workspace command supersedes any gesture still waiting for its activation.
+private var virtualGate = VirtualActivationGate()
+
+private func installVirtualActivationFollower() {
+    let center = NSWorkspace.shared.notificationCenter
+    for name in [NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didHideApplicationNotification] {
+        center.addObserver(forName: name, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.activationPolicy == .regular else { return }
+            virtualGate.interrupt(at: uptime())
+        }
+    }
+    // App.start installs the follower immediately before creating the coordinator.
+    DispatchQueue.main.async {
+        AppState.shared.coordinator?.model.observe { event in
+            if event.change == .removed, event.window?.isNormal == true {
+                virtualGate.interrupt(at: uptime())
+            }
+        }
+    }
+    center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let coordinator = AppState.shared.coordinator else { return }
+        let now = uptime()
+        let direct = consumeDirectSwitchCommit(at: now, bundleID: app.bundleIdentifier)
+        let enabledSince = coordinator.enabledSince
+        let follow = coordinator.config.followAppActivation
+        guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow),
+              AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+              follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
+        let pid = app.processIdentifier
+        func present() {
+            let before = coordinator.visibleWorkspaceKeys
+            coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier,
+                                                main: { mainWindowID(of: pid) },
+                                                ordered: { normalWindows(of: pid, [.optionAll]) })
+            // Activation follows present directly, bypassing the workspace command hook.
+            if coordinator.visibleWorkspaceKeys != before { virtualGate.interrupt(at: uptime()) }
+        }
+        if direct { return present() }
+
+        // Allow a newly opened document to take focus here. Without a gesture, never
+        // infer intent from main-window or stacking order, only actual keyboard focus.
+        let overview = MissionControl.shared.generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
+            guard AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+                  MissionControl.shared.generation == overview else { return }
+            let focused = coordinator.readFocusedWindow()
+            guard virtualGate.accepts(ticket, sameSession: coordinator.enabledSince == enabledSince,
+                                      activePID: pid, focused: focused, windows: coordinator.model.windows,
+                                      parked: { coordinator.parkedWindows[$0]?.identity }) else { return }
+            present()
+        }
+    }
+}
+
+// An explicit workspace command supersedes any gesture or delayed activation.
 func discardDirectSwitchCommit() {
+    virtualGate.interrupt(at: uptime())
     directSwitchLock.withLock { directSwitchGate = DirectSwitchGate() }
 }
 
