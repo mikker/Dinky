@@ -21,7 +21,7 @@ struct VirtualCommandTests {
         spaces.admit(member, on: other)
     }
 
-    func run(_ action: Command, rule: UInt32? = nil, present: VirtualCommand.Present? = { _, _ in true }) -> Reply {
+    func run(_ action: Command, rule: UInt32? = nil, present: VirtualCommand.Present? = { _ in true }) -> Reply {
         VirtualCommand.run(action, window: rule, spaces: spaces, displays: { [main, other] },
                            focusedDisplay: { main }, focusedWindow: { 0 },
                            identity: { $0 == member.id ? member : nil }, present: present) ?? .error("not routed")
@@ -49,12 +49,10 @@ struct VirtualCommandTests {
 
     @Test func explicitMoveSkipsDragAndUsesWindowOrigin() throws {
         let command = try Command.parse("move-window-to-workspace next --window-id 5 --follow")
-        let before = spaces.snapshot()
         var replies: [Bool] = []
         Dispatcher.routeExplicit(command, on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0), virtual: true,
                                  run: { action in
-            run(action) { change, snapshot in
-                #expect(snapshot == before)
+            run(action) { change in
                 #expect(change.membership == .init(identity: member, from: 2, to: 6))
                 #expect(change.focus == .window(member))
                 #expect(spaces.visibleKeys == [1, 6])
@@ -67,7 +65,7 @@ struct VirtualCommandTests {
     }
 
     @Test func ruleOverrideUsesFocusedDisplayAndDoesNotFollow() {
-        let reply = run(.moveWindowToWorkspace(.next, follow: false), rule: 5) { change, _ in
+        let reply = run(.moveWindowToWorkspace(.next, follow: false), rule: 5) { change in
             #expect(change.focus == .stay)
             return true
         }
@@ -80,7 +78,7 @@ struct VirtualCommandTests {
         let before = spaces.snapshot()
         #expect(!run(.workspace(.number(4)), present: nil).ok)
         #expect(!run(.targetWindow(8, .moveWindowToWorkspace(.next, follow: true))).ok)
-        let reply = run(.moveWindowToWorkspace(.number(5), follow: true), rule: 5) { _, _ in
+        let reply = run(.moveWindowToWorkspace(.number(5), follow: true), rule: 5) { _ in
             #expect(spaces.key(for: member) == 5)
             return false
         }

@@ -152,7 +152,7 @@ final class VirtualParkingJournal {
             }
             guard let live = read(id, entry.owner), matches(entry, live.owner),
                   !Self.isStillParked(live: live.frame, entry: entry, displays: displays),
-                  Self.isMeaningfullyOnScreen(live.frame, displays: displays) else { continue }
+                  VirtualParking.isMeaningfullyOnScreen(live.frame, displays: displays) else { continue }
             next[id] = nil
         }
         let cleared = Set(entries.keys).subtracting(next.keys)
@@ -194,44 +194,28 @@ final class VirtualParkingJournal {
                       DispatchTime.now() < deadline else { return }
                 // Move first: a timeout between calls must not strand a resized window offscreen
                 // at a frame the next rescue can no longer recognize.
-                write(.position(target.origin))
-                let moveDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
-                var moved = read(entry.id, entry.owner)
-                while DispatchTime.now() < moveDeadline {
-                    if let current = moved, current.owner == entry.owner,
-                       !Self.isStillParked(live: current.frame, entry: entry, displays: displays) {
-                        break
+                func waitForRestore(requireVisible: Bool) -> Bool {
+                    let until = min(deadline, DispatchTime.now() + .milliseconds(250))
+                    while true {
+                        if let current = read(entry.id, entry.owner), current.owner == entry.owner,
+                           !Self.isStillParked(live: current.frame, entry: entry, displays: displays),
+                           !requireVisible || VirtualParking.isMeaningfullyOnScreen(current.frame, displays: displays) {
+                            return true
+                        }
+                        guard DispatchTime.now() < until else { return false }
+                        Thread.sleep(forTimeInterval: 0.02)
                     }
-                    Thread.sleep(forTimeInterval: 0.02)
-                    moved = read(entry.id, entry.owner)
                 }
-                guard target.size != now.frame.size, let moved, moved.owner == entry.owner,
-                      !Self.isStillParked(live: moved.frame, entry: entry, displays: displays),
+                write(.position(target.origin))
+                guard waitForRestore(requireVisible: false), target.size != now.frame.size,
                       DispatchTime.now() < deadline else { return }
                 write(.size(target.size))
-                let sizeDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
-                var resized = read(entry.id, entry.owner)
-                while DispatchTime.now() < sizeDeadline {
-                    if let current = resized, current.owner == entry.owner,
-                       !Self.isStillParked(live: current.frame, entry: entry, displays: displays),
-                       Self.isMeaningfullyOnScreen(current.frame, displays: displays) {
-                        break
-                    }
-                    Thread.sleep(forTimeInterval: 0.02)
-                    resized = read(entry.id, entry.owner)
-                }
+                _ = waitForRestore(requireVisible: true)
             }
         }
         _ = group.wait(timeout: deadline)
         try clearVerified(Set(entries.keys), displays: displays)
         return Set(entries.keys)
-    }
-
-    private static func isMeaningfullyOnScreen(_ frame: CGRect, displays: [Display]) -> Bool {
-        !frame.isEmpty && displays.contains { display in
-            let hit = display.frame.intersection(frame)
-            return hit.width > 2 && hit.height > 2
-        }
     }
 
     // Exclusion only, never authorization to move. A failed startup rescue has no
@@ -247,7 +231,7 @@ final class VirtualParkingJournal {
         return live.minX == entry.parked.minX &&
             live.size == entry.parked.size &&
             live.minY.isFinite && live.minY <= entry.parked.minY &&
-            !isMeaningfullyOnScreen(live, displays: displays)
+            !VirtualParking.isMeaningfullyOnScreen(live, displays: displays)
     }
 
     private func matches(_ entry: Entry, _ owner: Owner) -> Bool {

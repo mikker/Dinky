@@ -57,6 +57,13 @@ struct VirtualParking: Equatable {
         }
     }
 
+    static func isMeaningfullyOnScreen(_ frame: CGRect, displays: [Display]) -> Bool {
+        !frame.isEmpty && displays.contains { display in
+            let hit = display.frame.intersection(frame)
+            return hit.width > corner && hit.height > corner
+        }
+    }
+
     /// Preserve the saved size when possible. Only restoration may shrink an oversized window.
     static func restore(_ saved: CGRect, source: String, displays: [Display]) -> CGRect? {
         guard valid(saved) else { return nil }

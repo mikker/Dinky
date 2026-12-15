@@ -4,7 +4,7 @@ import DinkyCommands
 enum VirtualCommand {
     /// Called with the new state installed. On false the presenter must unwind its own effects;
     /// the dispatcher restores logical state. Finish before publishing hooks or accepting another command.
-    typealias Present = (VirtualChange, VirtualWorkspaces.Snapshot) -> Bool
+    typealias Present = (VirtualChange) -> Bool
 
     /// Nil only for commands outside workspace routing. A failed workspace command never falls back.
     static func run(_ command: Command, window: UInt32?, spaces: VirtualWorkspaces,
@@ -79,7 +79,7 @@ enum VirtualCommand {
 
     static func commit(_ change: VirtualChange, before: VirtualWorkspaces.Snapshot, spaces: VirtualWorkspaces,
                        present: Present) -> Bool {
-        guard present(change, before) else {
+        guard present(change) else {
             spaces.restore(before)
             return false
         }
