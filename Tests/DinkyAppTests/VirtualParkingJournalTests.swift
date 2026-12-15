@@ -156,4 +156,98 @@ struct VirtualParkingJournalTests {
         #expect(f.frame == original)
         #expect(try f.open().entries.isEmpty)
     }
+
+    @Test func clearVerifiedClearsEdgeStraddlingWindowButNotParkingCorner() throws {
+        let f = Fixture(), journal = try f.open()
+        try journal.record([f.request])
+        // Still at the 2x2 parking corner: must not clear.
+        f.frame = f.request.plan.frame
+        #expect(try journal.clearVerified([1], displays: [f.display]).isEmpty)
+        #expect(journal.entries.count == 1)
+
+        // Straddling the right edge (e.g. scrolling column or grid-snapped Terminal overhanging by 150pt):
+        // intersection with display is 350x300 (> 2x2), so clearVerified must clear it.
+        f.frame = CGRect(x: 650, y: 100, width: 500, height: 300)
+        #expect(!f.display.frame.contains(f.frame))
+        #expect(try journal.clearVerified([1], displays: [f.display]) == [1])
+        #expect(try f.open().entries.isEmpty)
+    }
+
+    @Test func pruneGoneClearVerifiedAndRescueDropDeadWindows() throws {
+        let f = Fixture()
+        var alive = true
+        let journal = try Journal(
+            model: WindowModel(windows: [f.window]),
+            url: f.url,
+            read: { [f] _ in alive ? (f.owner, f.frame) : nil },
+            lookup: { _, _ in nil }
+        )
+        try journal.record([f.request])
+        f.frame = f.request.plan.frame
+
+        // While alive, pruneGone does nothing.
+        #expect(try journal.pruneGone([1]).isEmpty)
+        #expect(journal.entries.count == 1)
+
+        // Once closed/terminated (read == nil), pruneGone drops the entry from disk.
+        alive = false
+        #expect(try journal.pruneGone([1]) == [1])
+        #expect(try f.open().entries.isEmpty)
+
+        // Re-record while alive, then verify clearVerified and rescue also prune dead entries.
+        alive = true
+        f.frame = CGRect(x: 100, y: 100, width: 500, height: 300)
+        try journal.record([f.request])
+        f.frame = f.request.plan.frame
+        alive = false
+        #expect(try journal.clearVerified([1], displays: [f.display]) == [1])
+        #expect(journal.entries.isEmpty)
+
+        alive = true
+        f.frame = CGRect(x: 100, y: 100, width: 500, height: 300)
+        try journal.record([f.request])
+        f.frame = f.request.plan.frame
+        alive = false
+        #expect(try journal.rescue(displays: [f.display]).isEmpty)
+        #expect(journal.entries.isEmpty)
+    }
+
+    @Test func rescuePollsUntilWindowServerReflectsDelayedMove() throws {
+        let f = Fixture(), original = f.frame
+        var pendingOrigin: CGPoint?
+        var readsAfterWrite = 0
+        let lock = NSLock()
+        let journal = try Journal(
+            model: WindowModel(windows: [f.window]),
+            url: f.url,
+            read: { [f] _ in
+                lock.withLock {
+                    if let target = pendingOrigin {
+                        readsAfterWrite += 1
+                        if readsAfterWrite >= 3 {
+                            f.frame.origin = target
+                            pendingOrigin = nil
+                        }
+                    }
+                    return (f.owner, f.frame)
+                }
+            },
+            lookup: { [f] _, _ in
+                return { change in
+                    lock.withLock {
+                        f.writes.append(change)
+                        if case let .position(origin) = change {
+                            pendingOrigin = origin
+                            readsAfterWrite = 0
+                        }
+                    }
+                }
+            }
+        )
+        try journal.record([f.request])
+        f.frame = f.request.plan.frame
+        #expect(try journal.rescue(displays: [f.display]).isEmpty)
+        #expect(f.frame == original)
+        #expect(try f.open().entries.isEmpty)
+    }
 }

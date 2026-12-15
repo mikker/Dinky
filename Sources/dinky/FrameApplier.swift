@@ -146,6 +146,22 @@ final class FrameApplier {
         }, completion: completion)
     }
 
+    /// Only AXSize, applied after an oversized parked window has moved onscreen.
+    func resizeWindows(_ jobs: [FrameJob], completion: @escaping ([WindowID: CGRect]) -> Void) {
+        guard let permit else {
+            DispatchQueue.global().async { completion([:]) }
+            return
+        }
+        scheduler.movePositions(jobs, move: { [self] job, live in
+            withElement(pid: job.pid, id: job.id) { element -> (Bool, AXError) in
+                guard live(), writes.allows(permit) else { return (false, .success) }
+                var size = job.frame.size
+                let error = AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+                return (error == .success, error)
+            } ?? false
+        }, completion: completion)
+    }
+
     /// Focuses a window through its cached AX element on a per-app queue off the main thread, then activates
     /// its app if another app was frontmost. Rapid focus requests coalesce: superseded entries exit before
     /// each AX call, and a hung app cannot stall focusing any other app.

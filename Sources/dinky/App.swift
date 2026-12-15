@@ -65,6 +65,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AppState.shared.numbers.start()
         AppState.shared.numbers.observe { [weak self] _ in self?.refresh() }
         AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
+        AppState.shared.onVirtualWorkspaceChange = { [weak self] in self?.refresh() }
         // Nothing publishes the enabled state, the config error or other tilers starting and quitting. Listing
         // every process costs more than the rest of a refresh together, so tilers are looked for less often.
         let refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }

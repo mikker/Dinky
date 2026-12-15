@@ -122,6 +122,14 @@ extension Coordinator {
         if let space = placement.space { edit(space) { $0.remove(id) } }
         heldTabs[id] = nil
         placements[id] = Placement(floating: floating, space: nil)
+        if isParked(id) {
+            setParkedFloating(id, floating)
+            if !floating, let space = key(of: window) {
+                edit(space) { $0.insert(id) }
+                placements[id]?.space = space
+            }
+            return true
+        }
         track(window)
         flush()
         return true

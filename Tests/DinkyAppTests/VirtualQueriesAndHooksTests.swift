@@ -90,6 +90,22 @@ struct VirtualQueriesAndHooksTests {
         #expect(listWorkspaces(try parseWorkspaceQuery("--all --empty yes"), in: source) == "2\n4")
         #expect(listWorkspaces(try parseWorkspaceQuery("--all --empty no"), in: source) == "1\n3")
 
+        // Minimized or non-normal windows do not count as occupying a workspace.
+        var minimized = makeWindow(id: 13, app: "Minimized")
+        minimized.isMinimized = true
+        minimized.isVisible = false
+        _ = try virtual.show(4)
+        virtual.admit(minimized.identity, on: main) // workspace 4
+        _ = try virtual.show(1)
+        let withMinimized = QuerySource(
+            displays: [main],
+            focused: main,
+            virtual: virtual,
+            modelWindows: [w1.id: w1, w2.id: w2, minimized.id: minimized]
+        )
+        #expect(listWorkspaces(try parseWorkspaceQuery("--all --empty yes"), in: withMinimized) == "2\n4")
+        #expect(listWorkspaces(try parseWorkspaceQuery("--all --empty no"), in: withMinimized) == "1\n3")
+
         let formatted = listWorkspaces(
             try parseWorkspaceQuery("--all --format %{workspace}:%{workspace-is-visible}:%{workspace-is-focused}:%{monitor-id}:%{monitor-name}:%{workspace-layout}"),
             in: source

@@ -23,10 +23,12 @@ struct RefocusWindow: Equatable {
     let pid: Int32
     let space: UInt64
     let display: String?
+    var parked: Bool = false
 }
 
-/// A removal can redirect the app's key window to its other display. Only that automatic continuation may be
-/// replaced: another app, another window here, unknown AX focus, or newer input belongs to macOS/the user.
+/// A removal can redirect the app's key window to its other display or to a parked virtual workspace on the
+/// same display. Only that automatic continuation may be replaced: another app, another window here, unknown
+/// AX focus, or newer input belongs to macOS/the user.
 struct FocusRepair: Equatable {
     let leaving: RefocusWindow
     let removed: Bool
@@ -35,6 +37,7 @@ struct FocusRepair: Equatable {
     func allows(keyboard: RefocusWindow?, input current: RefocusInput) -> Bool {
         guard input == current, !input.dragged, let keyboard else { return false }
         if keyboard.id == 0 || keyboard.id == leaving.id { return true }
+        if keyboard.parked { return true }
         // A late minimize notification cannot distinguish an automatic redirect from the user's click.
         return removed && leaving.pid > 0 && keyboard.pid == leaving.pid && keyboard.space != 0 && keyboard.space != leaving.space
             && keyboard.display != nil && leaving.display != nil && keyboard.display != leaving.display

@@ -45,12 +45,14 @@ struct VirtualCoordinatorTests {
         var liveFrames: [WindowID: CGRect] = [:]
         var owners: [WindowID: VirtualParkingJournal.Owner] = [:]
         var moveBatches: [[FrameJob]] = []
+        var resizeBatches: [[FrameJob]] = []
         var appliedLayouts: [(key: UInt64, layout: Layout, pids: [WindowID: pid_t])] = []
         var focusedIDs: [WindowID] = []
         var desktopFocusedDisplays: [String] = []
         var virtualChangeCount = 0
         /// Optional override to simulate AX clamp or failure on specific window moves.
         var observedFrameOverride: ((FrameJob) -> CGRect?)?
+        var skipObservedIDs: Set<WindowID> = []
 
         init(displays: [Display]? = nil, windows: [Window] = [], workspaceCount: Int = 4,
              workspaceDisplays: [Int: [MonitorPattern]] = [:]) throws {
@@ -118,9 +120,22 @@ struct VirtualCoordinatorTests {
                 self.moveBatches.append(jobs)
                 var observed: [WindowID: CGRect] = [:]
                 for job in jobs {
+                    if self.skipObservedIDs.contains(job.id) { continue }
                     let result = self.observedFrameOverride?(job) ?? job.frame
                     self.liveFrames[job.id] = result
                     observed[job.id] = result
+                }
+                completion(observed)
+            }
+            coordinator.resizeWindows = { [weak self] jobs, completion in
+                guard let self else { completion([:]); return }
+                self.resizeBatches.append(jobs)
+                var observed: [WindowID: CGRect] = [:]
+                for job in jobs {
+                    var current = self.liveFrames[job.id] ?? job.frame
+                    current.size = job.frame.size
+                    self.liveFrames[job.id] = current
+                    observed[job.id] = current
                 }
                 completion(observed)
             }
@@ -495,5 +510,189 @@ struct VirtualCoordinatorTests {
         } else {
             #expect(f.displayA.frame.contains(f.liveFrames[wB.id]!))
         }
+    }
+
+    @Test func reEnableAndDisplayDisconnectReParkUnparkedHiddenWindows() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 70, pid: 80, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+
+        // Switch 1 -> 2 so w1 is parked on hidden workspace 1.
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+
+        // Disable restores all parked windows (parkedWindows is now empty).
+        f.coordinator.enabled = false
+        f.coordinator.restoreAllParkedWindows()
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(f.liveFrames[w1.id] == frame)
+        #expect(f.journal.entries.isEmpty)
+
+        // Re-enabling immediately re-parks hidden workspace 1's window!
+        f.coordinator.enabled = true
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.journal.entries[w1.id] != nil)
+    }
+
+    @Test func unminimizingHiddenWorkspaceWindowReParksImmediately() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 71, pid: 81, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true, isMinimized: false)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        _ = try f.virtualWorkspaces.move(w1.identity, to: 2, follow: false)
+        f.addFloating(w1)
+        // Workspace 2 is hidden, w1 was minimized so not parked yet.
+        #expect(!f.coordinator.isParked(w1.id))
+
+        // Unminimized window becomes normal and arrives in track(_:): must be parked immediately.
+        f.coordinator.track(w1)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.journal.entries[w1.id] != nil)
+    }
+
+    @Test func movingParkedTiledWindowToVisibleWorkspaceUnparksAndClearsJournal() throws {
+        let frame = CGRect(x: 0, y: 24, width: 1200, height: 776)
+        let w1 = Window(identity: .init(id: 72, pid: 82, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addTiled(w1, to: 1)
+
+        // Park w1 on workspace 1 by switching to workspace 2.
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.journal.entries[w1.id] != nil)
+
+        // Move parked w1 directly onto currently visible workspace 2 via --window-id.
+        let reply = f.run(.targetWindow(w1.id, .moveWindowToWorkspace(.number(2), follow: false)))
+        #expect(reply.ok)
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(f.coordinator.placements[w1.id]?.space == 2)
+        #expect(f.coordinator.workspaces[2]?.windows == [w1.id])
+        #expect(f.journal.entries.isEmpty)
+    }
+
+    @Test func failedUnparkKeepsWindowParkedAndDoesNotFocusIt() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 73, pid: 83, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+
+        // Simulate hung app timing out on unpark (no observed frame returned).
+        f.skipObservedIDs = [w1.id]
+        f.focusedIDs.removeAll()
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.focusedIDs.isEmpty)
+        #expect(f.journal.entries[w1.id] != nil)
+    }
+
+    @Test func oversizedFloatingRestoreAppliesAXSizeAfterMovingOnscreen() throws {
+        let bigFrame = CGRect(x: 100, y: 100, width: 1500, height: 1000)
+        let w1 = Window(identity: .init(id: 74, pid: 84, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "Big", bundleID: "com.big", frame: bigFrame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+
+        f.resizeBatches.removeAll()
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(!f.coordinator.isParked(w1.id))
+        #expect(f.resizeBatches.count == 1)
+        #expect(f.resizeBatches[0].first?.id == w1.id)
+        #expect(f.liveFrames[w1.id]?.size == f.displayA.visibleArea.size)
+        #expect(f.journal.entries.isEmpty)
+    }
+
+    @Test func setFloatingOnParkedWindowUpdatesParkedStateAndTreeWithoutFlushing() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 75, pid: 85, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.parkedWindows[w1.id]?.floating == true)
+
+        f.appliedLayouts.removeAll()
+        // Toggle parked floating window -> tiled.
+        #expect(f.coordinator.setFloating(w1.id, false))
+        #expect(f.coordinator.parkedWindows[w1.id]?.floating == false)
+        #expect(f.coordinator.placements[w1.id]?.floating == false)
+        #expect(f.coordinator.placements[w1.id]?.space == 1)
+        #expect(f.coordinator.workspaces[1]?.windows == [w1.id])
+        #expect(f.appliedLayouts.isEmpty)
+
+        // Toggle parked tiled window -> floating.
+        #expect(f.coordinator.setFloating(w1.id, true))
+        #expect(f.coordinator.parkedWindows[w1.id]?.floating == true)
+        #expect(f.coordinator.placements[w1.id]?.floating == true)
+        #expect(f.coordinator.placements[w1.id]?.space == nil)
+        #expect(f.coordinator.workspaces[1]?.windows.isEmpty == true)
+        #expect(f.appliedLayouts.isEmpty)
+    }
+
+    @Test func focusedWindowReturnsZeroWhenParked() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let w1 = Window(identity: .init(id: 76, pid: 86, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                        appName: "A", bundleID: "com.a", frame: frame,
+                        level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [w1], workspaceCount: 4)
+        f.virtualWorkspaces.admit(w1.identity, on: f.displayA)
+        f.addFloating(w1)
+        f.coordinator.readFocusedWindow = { w1.id }
+
+        #expect(f.coordinator.focusedWindow == w1.id)
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(w1.id))
+        #expect(f.coordinator.focusedWindow == 0)
+    }
+
+    @Test func hasSiblingOnFocusedWorkspaceUsesVirtualKeyAndExcludesParked() throws {
+        let frame = CGRect(x: 100, y: 120, width: 500, height: 400)
+        let existing = Window(identity: .init(id: 77, pid: 87, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                              appName: "IDE", bundleID: "com.ide", frame: frame,
+                              level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let newcomer = Window(identity: .init(id: 78, pid: 87, firstSeen: Date(timeIntervalSinceReferenceDate: 101)),
+                              appName: "IDE", bundleID: "com.ide", frame: frame,
+                              level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        let f = try Fixture(windows: [existing, newcomer], workspaceCount: 4)
+        f.virtualWorkspaces.admit(existing.identity, on: f.displayA)
+        f.addTiled(existing, to: 1)
+
+        // On workspace 1 (visible), existing is a sibling on the focused virtual workspace.
+        #expect(f.coordinator.hasSiblingOnFocusedWorkspace(of: newcomer))
+
+        // Switch to workspace 2: existing is now parked on hidden workspace 1, so NOT a sibling on focused workspace 2.
+        #expect(f.run(.workspace(.number(2))).ok)
+        #expect(f.coordinator.isParked(existing.id))
+        #expect(!f.coordinator.hasSiblingOnFocusedWorkspace(of: newcomer))
+    }
+
+    @Test func focusRepairAllowsParkedRedirectOnSameDisplay() {
+        let input = RefocusInput(counts: [1, 2, 3, 4, 5, 6, 7, 8])
+        let leaving = RefocusWindow(id: 9, pid: 42, space: 1, display: "disp-a")
+        let repair = FocusRepair(leaving: leaving, removed: true, input: input)
+        let parkedRedirect = RefocusWindow(id: 3, pid: 42, space: 2, display: "disp-a", parked: true)
+        #expect(repair.allows(keyboard: parkedRedirect, input: input))
     }
 }

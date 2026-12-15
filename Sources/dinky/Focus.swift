@@ -141,10 +141,12 @@ func focusDesktop(of display: Display) {
            virtual.current(on: display) == key {
             return
         }
-        let finderVisible = coordinator?.model.windows.values.contains { w in
-            w.pid == finder.processIdentifier && w.isNormal && coordinator?.isParked(w.id) != true
-        } ?? false
-        guard !finderVisible else {
+        // Any normal Finder window (including parked ones, since they share the physical Space)
+        // would be brought forward by activating Finder.
+        let hasFinderWindow = coordinator?.model.windows.values.contains { w in
+            w.pid == finder.processIdentifier && w.isNormal
+        } ?? !normalWindows(of: finder.processIdentifier, [.optionOnScreenOnly]).isEmpty
+        guard !hasFinderWindow else {
             print("\(stamp()) focus: left the keyboard with \(app), activating Finder would show its window")
             fflush(stdout)
             return

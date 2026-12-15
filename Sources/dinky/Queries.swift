@@ -42,7 +42,12 @@ func windowList(restrictedTo ids: Set<NSNumber>? = nil) -> [WindowInfo] {
 /// The window a command acts on: the coordinator's focused window (the front app's frontmost document window
 /// on a visible Space), falling back to the front app's AX key window, which can still be one on another Space.
 func focusedWindowID() -> WindowID {
-    if let id = AppState.shared.coordinator?.effectiveFocusedWindow, id != 0 { return id }
+    if let coordinator = AppState.shared.coordinator {
+        let id = coordinator.effectiveFocusedWindow
+        if id != 0 { return id }
+        let front = frontWindowID()
+        return coordinator.isParked(front) ? 0 : front
+    }
     return frontWindowID()
 }
 
@@ -50,7 +55,7 @@ func listWorkspaces(_ query: WorkspaceQuery, in source: QuerySource = .live()) -
     if let virtual = source.virtual {
         let occupied: Set<UInt64>? = query.empty == nil
             ? nil
-            : Set(source.modelWindows.values.compactMap { virtual.key(for: $0.identity) })
+            : Set(source.modelWindows.values.filter { $0.isNormal && !$0.isMinimized }.compactMap { virtual.key(for: $0.identity) })
         var entries: [(number: Int, displayIndex: Int)] = []
         for (i, display) in source.displays.enumerated() where source.matches(query.monitors, i) {
             for n in virtual.workspaces(on: display) {

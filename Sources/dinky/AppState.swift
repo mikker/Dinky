@@ -168,6 +168,7 @@ final class AppState {
                 if let virtualWorkspaces {
                     virtualWorkspaces.configure(displays: displays.displays, config: config)
                     coordinator?.reconcileVirtualDisplays()
+                    hooks.virtualWorkspaceDidChange()
                 } else {
                     swipeFocus.update(config: config.swipe)
                 }

@@ -34,17 +34,24 @@ final class VirtualParkingJournal {
     private let model: WindowModel
     private let read: Read
     private let lookup: Lookup
+    private let isGone: (Entry) -> Bool
     private(set) var entries: [UInt32: Entry] = [:]
     // firstSeen is meaningful only within this model's lifetime.
     private var identities: [UInt32: Window.Identity] = [:]
 
     /// Only a missing file means an empty journal. On any other error refuse to park.
     init(model: WindowModel, url: URL = Recovery.url.deletingLastPathComponent()
-        .appendingPathComponent("virtual-parking.json"), read: @escaping Read = liveWindow,
-         lookup: @escaping Lookup = writer) throws {
+        .appendingPathComponent("virtual-parking.json"), read: Read? = nil,
+         lookup: @escaping Lookup = writer, isGone: ((Entry) -> Bool)? = nil) throws {
         self.model = model
         self.url = url
-        self.read = read
+        if let read {
+            self.read = read
+            self.isGone = isGone ?? { read($0.id) == nil }
+        } else {
+            self.read = Self.liveWindow
+            self.isGone = isGone ?? Self.windowIsGone
+        }
         self.lookup = lookup
         let data: Data
         do { data = try Data(contentsOf: url) }
@@ -100,16 +107,34 @@ final class VirtualParkingJournal {
         try save(next)
     }
 
+    /// Drops journal entries for windows that no longer exist or whose owning process terminated.
+    @discardableResult
+    func pruneGone(_ ids: Set<UInt32>) throws -> Set<UInt32> {
+        var next = entries
+        for id in ids {
+            guard let entry = entries[id], isGone(entry) else { continue }
+            next[id] = nil
+        }
+        let pruned = Set(entries.keys).subtracting(next.keys)
+        try save(next)
+        for id in pruned { identities[id] = nil }
+        return pruned
+    }
+
     /// Re-read WindowServer, not a cached model frame or a successful AX return code.
-    /// Also handles a crash before the move, and windows the user already put back.
+    /// Also handles a crash before the move, dead/closed windows, and windows the user already put back.
     @discardableResult
     func clearVerified(_ ids: Set<UInt32>, displays: [Display]) throws -> Set<UInt32> {
         var next = entries
         for id in ids {
-            guard let entry = entries[id], let live = read(id), matches(entry, live.owner),
+            guard let entry = entries[id] else { continue }
+            if isGone(entry) {
+                next[id] = nil
+                continue
+            }
+            guard let live = read(id), matches(entry, live.owner),
                   !Self.isStillParked(live: live.frame, entry: entry, displays: displays),
-                  !live.frame.isEmpty,
-                  displays.contains(where: { $0.frame.contains(live.frame) }) else { continue }
+                  Self.isMeaningfullyOnScreen(live.frame, displays: displays) else { continue }
             next[id] = nil
         }
         let cleared = Set(entries.keys).subtracting(next.keys)
@@ -125,7 +150,8 @@ final class VirtualParkingJournal {
         let deadline = DispatchTime.now() + max(0, timeout)
         let group = DispatchGroup()
         for entry in entries.values {
-            guard let live = read(entry.id), matches(entry, live.owner),
+            guard !isGone(entry),
+                  let live = read(entry.id), matches(entry, live.owner),
                   Self.isStillParked(live: live.frame, entry: entry, displays: displays),
                   let target = VirtualParking.restore(entry.original, source: entry.source, displays: displays),
                   DispatchTime.now() < deadline else { continue }
@@ -137,10 +163,31 @@ final class VirtualParkingJournal {
                 // Move first: a timeout between calls must not strand a resized window offscreen
                 // at a frame the next rescue can no longer recognize.
                 write(.position(target.origin))
-                guard target.size != now.frame.size, let moved = read(entry.id), moved.owner == entry.owner,
-                      moved.frame == CGRect(origin: target.origin, size: now.frame.size),
+                let moveDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
+                var moved = read(entry.id)
+                while DispatchTime.now() < moveDeadline {
+                    if let current = moved, current.owner == entry.owner,
+                       !Self.isStillParked(live: current.frame, entry: entry, displays: displays) {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.02)
+                    moved = read(entry.id)
+                }
+                guard target.size != now.frame.size, let moved, moved.owner == entry.owner,
+                      !Self.isStillParked(live: moved.frame, entry: entry, displays: displays),
                       DispatchTime.now() < deadline else { return }
                 write(.size(target.size))
+                let sizeDeadline = min(deadline, DispatchTime.now() + .milliseconds(250))
+                var resized = read(entry.id)
+                while DispatchTime.now() < sizeDeadline {
+                    if let current = resized, current.owner == entry.owner,
+                       !Self.isStillParked(live: current.frame, entry: entry, displays: displays),
+                       Self.isMeaningfullyOnScreen(current.frame, displays: displays) {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.02)
+                    resized = read(entry.id)
+                }
             }
         }
         _ = group.wait(timeout: deadline)
@@ -148,12 +195,19 @@ final class VirtualParkingJournal {
         return Set(entries.keys)
     }
 
+    private static func isMeaningfullyOnScreen(_ frame: CGRect, displays: [Display]) -> Bool {
+        !frame.isEmpty && displays.contains { display in
+            let hit = display.frame.intersection(frame)
+            return hit.width > 2 && hit.height > 2
+        }
+    }
+
     private static func isStillParked(live: CGRect, entry: Entry, displays: [Display]) -> Bool {
         if live == entry.parked { return true }
         return live.minX == entry.parked.minX &&
             live.size == entry.parked.size &&
             live.minY.isFinite && live.minY <= entry.parked.minY &&
-            !displays.contains(where: { $0.frame.contains(live) })
+            !isMeaningfullyOnScreen(live, displays: displays)
     }
 
     private func matches(_ entry: Entry, _ owner: Owner) -> Bool {
@@ -168,6 +222,12 @@ final class VirtualParkingJournal {
         let data = try JSONEncoder().encode(next.values.sorted { $0.id < $1.id })
         try data.write(to: url, options: .atomic)
         entries = next
+    }
+
+    private static func windowIsGone(_ entry: Entry) -> Bool {
+        let info = dinky_window_info(entry.id)
+        guard info.exists else { return true }
+        return NSRunningApplication(processIdentifier: entry.owner.pid)?.launchDate != entry.owner.launched
     }
 
     private static func liveWindow(_ id: UInt32) -> (owner: Owner, frame: CGRect)? {
