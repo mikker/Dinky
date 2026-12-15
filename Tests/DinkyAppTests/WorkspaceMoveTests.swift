@@ -63,9 +63,11 @@ struct WorkspaceMoveTests {
         let generation = gate.generation
         let release = DispatchSemaphore(value: 0)
         let (entered, signal) = AsyncStream<Void>.makeStream()
+        // Holds the worker until the test has seen the deadline answer. The release comes from the main actor,
+        // which other suites' tests share: under load it can be busy for seconds, so it is awaited, not timed.
         func block() {
             signal.yield(())
-            #expect(release.wait(timeout: .now() + 5) == .success)
+            release.wait()
         }
         let attempt = WorkspaceMove.Attempt(eligible: { true }, point: {
             if stall == .point { block() }
