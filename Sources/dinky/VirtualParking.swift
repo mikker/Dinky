@@ -39,10 +39,11 @@ struct VirtualParking: Equatable {
         return nil
     }
 
-    /// Exact X and size readback, allowing AppKit's upward Y-clamping for titled windows.
-    /// Re-validates corner overlap and multi-display leaks against `actual` on the current snapshot.
+    /// Exact X readback, allowing AppKit's upward Y-clamping for titled windows, at any size: parking only moves
+    /// the window, and its app, or a resize still landing, may change its size meanwhile. What must hold is
+    /// what shows, so corner overlap and multi-display leaks are checked against `actual` on the current snapshot.
     func accepts(_ actual: CGRect, displays: [Display]) -> Bool {
-        guard Self.valid(actual), actual.size == frame.size, actual.minX == frame.minX,
+        guard Self.valid(actual), actual.minX == frame.minX,
               Set(displays.map(\.uuid)).count == displays.count,
               displays.allSatisfy({ Self.valid($0.frame) }),
               let display = displays.first(where: { $0.uuid == displayUUID }),
@@ -55,6 +56,11 @@ struct VirtualParking: Equatable {
         return !displays.contains { other in
             other.uuid != displayUUID && !actual.intersection(other.frame).isEmpty
         }
+    }
+
+    /// The same spot, at the size the window was found parked at.
+    func resized(to size: CGSize) -> VirtualParking {
+        VirtualParking(displayUUID: displayUUID, frame: CGRect(origin: frame.origin, size: size))
     }
 
     static func isMeaningfullyOnScreen(_ frame: CGRect, displays: [Display]) -> Bool {

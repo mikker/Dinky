@@ -206,6 +206,26 @@ struct FrameSchedulerTests {
         #expect(scheduler.waitUntilIdle([3], timeout: 0))  // no queue, nothing to wait for
     }
 
+    /// MBP VM: a switch cancelled a layout resize its app had taken but not yet committed. The queue stopped
+    /// settling at the first checkpoint, so the wait returned and parking read the old size.
+    @Test func `Waiting until idle outlasts a cancelled write still settling`() {
+        let lock = NSLock()
+        let old = CGRect(x: 0, y: 0, width: 456, height: 600), target = CGRect(x: 0, y: 0, width: 944, height: 600)
+        var committed: TimeInterval?  // the app shows the new size 60ms after the write
+        let wrote = DispatchSemaphore(value: 0)
+        let scheduler = FrameScheduler(settle: 0.2, alive: { _ in true }, read: { _ in
+            lock.withLock { committed.map { ProcessInfo.processInfo.systemUptime >= $0 } == true ? target : old }
+        }, write: { _ in
+            lock.withLock { committed = ProcessInfo.processInfo.systemUptime + 0.06 }
+            wrote.signal()
+        })
+        scheduler.submit([FrameJob(pid: 1, id: 10, frame: target)])
+        #expect(wrote.wait(timeout: .now() + 2) == .success)
+        scheduler.cancel()
+        #expect(scheduler.waitUntilIdle([1], timeout: 2))
+        #expect(lock.withLock { committed.map { ProcessInfo.processInfo.systemUptime >= $0 } } == true)
+    }
+
     @Test func `Cancel stops the second try`() {
         var writes = 0
         let wrote = DispatchSemaphore(value: 0)

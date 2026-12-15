@@ -222,6 +222,36 @@ struct VirtualParkingJournalTests {
         #expect(reopened.entries[1]?.parked == clamped)
     }
 
+    /// Parking only moves a window, so it goes home at the size it was found parked at, and stays recognized
+    /// as parked when its app changes its size while it waits.
+    @Test func confirmAdoptsTheParkedSizeAndRescueIgnoresLaterSizeChanges() throws {
+        let f = Fixture(), journal = try f.open(), original = f.frame
+        let request = f.request
+        try journal.record([request])
+        let parked = CGRect(x: request.plan.frame.minX, y: f.display.visibleArea.maxY - 32,
+                            width: original.width, height: original.height + 2)
+        try journal.confirm([1: parked])
+        let home = CGRect(origin: original.origin, size: parked.size)
+        #expect(journal.entries[1]?.parked == parked)
+        #expect(journal.entries[1]?.original == home)
+        f.frame = parked.insetBy(dx: 0, dy: 1).offsetBy(dx: 0, dy: -1)  // the app takes the 2pt back
+        #expect(f.frame.minX == parked.minX && f.frame.size != parked.size)
+        let reopened = try f.open()
+        #expect(reopened.awaitingRescue(f.window, displays: [f.display]))
+        #expect(try reopened.clearVerified([1], displays: [f.display]).isEmpty)
+        #expect(try reopened.rescue(displays: [f.display]).isEmpty)
+        #expect(f.writes == [.position(home.origin), .size(home.size)])
+        #expect(f.frame == home)
+    }
+
+    @Test func rescueRecognizesAWindowWhoseSizeChangedBeforeConfirm() throws {
+        let f = Fixture(), journal = try f.open(), original = f.frame
+        try journal.record([f.request])
+        f.frame = CGRect(origin: f.request.plan.frame.origin, size: CGSize(width: 944, height: 300))
+        #expect(try journal.rescue(displays: [f.display]).isEmpty)
+        #expect(f.writes == [.position(original.origin), .size(original.size)])
+    }
+
     @Test func rescueRestoresYClampedWindowWithoutConfirm() throws {
         let f = Fixture(), journal = try f.open(), original = f.frame
         let request = f.request

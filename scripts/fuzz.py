@@ -519,14 +519,14 @@ def intersection(a, b):
 def parked(frame, plan, area, others=()):
     """VirtualParking.accepts: the plan is checked against the current snapshot, not re-planned, so a work
     area that moved since parking (the Dock resizing) keeps a parked window whose corner is still exact.
-    X and size exact; Y may only clamp upwards, staying within the area; exactly 2pt of width and at least
+    X exact at any size (parking only moves the window); Y may only clamp upwards, staying within the area; exactly 2pt of width and at least
     2pt of height visible; nothing on another display. The debug state exports no display frames, so `area`
     stands for visibleArea ∩ frame and `others` for the other displays' frames."""
     corner = 2
     if not plan or len(plan) != 4 or len(frame) != 4 or len(area) != 4: return False
     x, y, w, h = frame
     if not (w > 0 and h > 0 and area[2] >= corner and area[3] >= corner): return False
-    if [x, w, h] != [plan[0], plan[2], plan[3]] or not area[1] <= y <= plan[1]: return False
+    if x != plan[0] or not area[1] <= y <= plan[1]: return False
     corner_hit = intersection(frame, area)
     if not corner_hit or corner_hit[2] != corner or corner_hit[3] < corner: return False
     return not any(intersection(frame, other) for other in others)

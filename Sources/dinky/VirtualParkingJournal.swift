@@ -99,7 +99,7 @@ final class VirtualParkingJournal {
                       live.frame == old.original ||
                       (live.frame == request.attemptedRestore && live.frame == window.frame &&
                        live.frame.size == old.parked.size) ||
-                      (live.frame.minX == old.parked.minX && live.frame.size == old.parked.size &&
+                      (live.frame.minX == old.parked.minX &&
                        live.frame.minY <= old.parked.minY && live.frame.minY.isFinite) else {
                     throw Failure.invalidRecord(id)
                 }
@@ -114,15 +114,16 @@ final class VirtualParkingJournal {
         for request in requests { identities[request.window.id] = request.window.identity }
     }
 
-    /// Persist verified actual parked frames (e.g. after AppKit Y-clamps a titled window's origin).
+    /// Persist verified actual parked frames (e.g. after AppKit Y-clamps a titled window's origin). Parking
+    /// only moves a window: the size it was parked at is the size it goes home at.
     func confirm(_ observed: [UInt32: CGRect]) throws {
         var next = entries
         for (id, actual) in observed {
             guard let entry = next[id],
-                  actual.minX == entry.parked.minX,
-                  actual.size == entry.parked.size,
+                  actual.minX == entry.parked.minX, actual.width > 0, actual.height > 0,
                   actual.minY.isFinite, actual.minY <= entry.parked.minY else { continue }
-            next[id] = Entry(id: entry.id, owner: entry.owner, original: entry.original,
+            next[id] = Entry(id: entry.id, owner: entry.owner,
+                             original: CGRect(origin: entry.original.origin, size: actual.size),
                              source: entry.source, parked: actual)
         }
         try save(next)
@@ -229,10 +230,10 @@ final class VirtualParkingJournal {
         return Self.isStillParked(live: window.frame, entry: entry, displays: displays)
     }
 
+    /// Recognized by where it was put, not its size, which stays its app's to change while parked.
     private static func isStillParked(live: CGRect, entry: Entry, displays: [Display]) -> Bool {
         if live == entry.parked { return true }
         return live.minX == entry.parked.minX &&
-            live.size == entry.parked.size &&
             live.minY.isFinite && live.minY <= entry.parked.minY &&
             !VirtualParking.isMeaningfullyOnScreen(live, displays: displays)
     }

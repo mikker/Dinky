@@ -121,6 +121,30 @@ struct VirtualParkingTests {
         #expect(!plan.accepts(plan.frame, displays: []))
     }
 
+    /// Parking only moves a window: its app, or a resize still landing, may give it another size meanwhile.
+    /// What must hold is that exactly the corner shows, and nothing on another display.
+    @Test func acceptsAnySizeThatStillShowsExactlyTheCorner() throws {
+        let main = display("main")
+        let plan = try #require(VirtualParking.plan(window, source: "main", displays: [main]))
+        for size in [CGSize(width: 1200, height: 400), CGSize(width: 300, height: 200), CGSize(width: 600, height: 402)] {
+            #expect(plan.accepts(CGRect(origin: plan.frame.origin, size: size), displays: [main]), "\(size)")
+            #expect(plan.accepts(CGRect(x: plan.frame.minX, y: plan.frame.minY - 30, width: size.width,
+                                        height: size.height), displays: [main]), "\(size)")
+        }
+        #expect(!plan.accepts(CGRect(origin: plan.frame.origin, size: CGSize(width: 1, height: 400)), displays: [main]))
+        // Parked left of the main display, the window's width decides how much shows: none of it may differ.
+        let right = display("right", x: 1000)
+        let left = try #require(VirtualParking.plan(window, source: "main", displays: [main, right]))
+        #expect(left.frame.maxX == 2)
+        #expect(left.accepts(left.frame, displays: [main, right]))
+        for width in [window.width + 1, window.width - 1, window.width + 2] {
+            #expect(!left.accepts(CGRect(origin: left.frame.origin, size: CGSize(width: width, height: 400)),
+                                  displays: [main, right]), "\(width)")
+        }
+        #expect(left.accepts(CGRect(origin: left.frame.origin, size: CGSize(width: window.width, height: 402)),
+                             displays: [main, right]))
+    }
+
     @Test func failsClosedWithoutAnExclusiveCorner() {
         let main = display("main")
         #expect(VirtualParking.plan(window, source: "main", displays: [main, display("mirror")]) == nil)

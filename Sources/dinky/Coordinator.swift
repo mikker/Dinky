@@ -16,7 +16,7 @@ struct Placement {
 struct ParkedWindow: Equatable {
     let identity: Window.Identity
     var sourceDisplayUUID: String
-    let savedFrame: CGRect
+    var savedFrame: CGRect
     var plan: VirtualParking
     var floating: Bool
     var pendingRestore: CGRect?
@@ -1139,6 +1139,15 @@ final class Coordinator {
                 borders?.virtualWorkspacesChanged()
                 return false
             }
+        }
+        // The move set only the origin. The size the window was planned at came from another read, and its app,
+        // or a resize still landing, may have changed it since: it is parked, and goes home, at the size it has.
+        for request in requests {
+            let id = request.window.id
+            guard let size = observed[id]?.size, var parked = parkedWindows[id] else { continue }
+            parked.plan = parked.plan.resized(to: size)
+            parked.savedFrame.size = size
+            parkedWindows[id] = parked
         }
         try? journal.confirm(observed)
         return true

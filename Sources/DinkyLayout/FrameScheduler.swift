@@ -290,7 +290,7 @@ public final class FrameScheduler: @unchecked Sendable {
     }
 
     /// Waits, up to `timeout`, for the queues of `pids` to finish everything already on them: a write that
-    /// was under way when `cancel` ran, the reads it settles on, a timed-out position batch. Frames read after
+    /// was under way when `cancel` ran and its full settle, a timed-out position batch. Frames read after
     /// this returns `true` are the ones those queues left behind. Returns `false` if one is still busy.
     public func waitUntilIdle(_ pids: Set<Int32>, timeout: TimeInterval) -> Bool {
         let group = DispatchGroup()
@@ -363,7 +363,7 @@ public final class FrameScheduler: @unchecked Sendable {
         }
         let written = results.indices.filter { results[$0].written }
         guard !written.isEmpty else { return results }
-        settleAndRead(&results, indices: written, isRetry: false, live: live)
+        settleAndRead(&results, indices: written, isRetry: false)
 
         // Only windows that answered and landed elsewhere; an unreadable (possibly hung) one is not worth a second try.
         let misses = written.filter { i in results[i].got.map { !$0.isClose(to: results[i].target, within: 2) } ?? false }
@@ -374,7 +374,7 @@ public final class FrameScheduler: @unchecked Sendable {
         }
         let retried = misses.filter { results[$0].retried }
         guard !retried.isEmpty else { return results }
-        settleAndRead(&results, indices: retried, isRetry: true, live: live)
+        settleAndRead(&results, indices: retried, isRetry: true)
         for i in retried {
             guard live(results[i].job) else { continue }
             recordMinimum(results[i], stepSizes: stepSizes[results[i].job.id] ?? [])
@@ -383,8 +383,9 @@ public final class FrameScheduler: @unchecked Sendable {
     }
 
     /// Progressive settle (15%, 45%, 100%). Clean windows confirm on two consecutive matches; retries and
-    /// windows with refusal history wait the full `settle`.
-    private func settleAndRead(_ results: inout [FrameResult], indices: [Int], isRetry: Bool, live: (FrameJob) -> Bool) {
+    /// windows with refusal history wait the full `settle`. A write cancelled after it was made settles the same
+    /// way: it is still landing, and whoever waits for this queue must read the frame it leaves.
+    private func settleAndRead(_ results: inout [FrameResult], indices: [Int], isRetry: Bool) {
         guard settle > 0 else {
             for i in indices { results[i].got = read(results[i].job) }
             return
@@ -408,10 +409,6 @@ public final class FrameScheduler: @unchecked Sendable {
             let isLast = stepIndex == checkpoints.count - 1
             var stillWaiting: [Int] = []
             for i in pending {
-                guard live(results[i].job) else {
-                    results[i].got = read(results[i].job)
-                    continue
-                }
                 if !isLast, requireFullSettle.contains(i) {
                     stillWaiting.append(i)
                     continue

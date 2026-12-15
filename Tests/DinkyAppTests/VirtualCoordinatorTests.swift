@@ -328,6 +328,45 @@ struct VirtualCoordinatorTests {
         #expect(f.journal.entries.isEmpty)
     }
 
+    /// MBP VM, rapid switches: the window's size changed after parking planned it, so the move read back another
+    /// size: a resize landing late, either way, or an app adjusting its own size by 2pt. Only the origin was
+    /// written, and the corner shows exactly, so the window is parked, and goes home, at the size it has.
+    @Test(arguments: [(CGSize(width: 456, height: 601), CGSize(width: 944, height: 601)),
+                      (CGSize(width: 944, height: 600), CGSize(width: 456, height: 600)),
+                      (CGSize(width: 914, height: 600), CGSize(width: 914, height: 602))])
+    func parkingAdoptsTheSizeItReadsBack(planned: CGSize, landed: CGSize) throws {
+        let probe = try Fixture()
+        let w = probe.makeWindow(id: 1, frame: CGRect(origin: CGPoint(x: 60, y: 90), size: planned))
+        let other = probe.makeWindow(id: 2, pid: 43, frame: CGRect(x: 300, y: 200, width: 400, height: 300))
+        let f = try Fixture(windows: [w, other])
+        for window in [w, other] {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addTiled(window, to: 1)
+        }
+        // Lands with the parking move, after the plan, as AppKit clamps a titled window's Y.
+        var landing: CGSize? = landed
+        f.observedFrameOverride = { job in
+            guard job.id == w.id, let size = landing else { return nil }
+            landing = nil
+            return CGRect(origin: CGPoint(x: job.frame.minX, y: job.frame.minY - 30), size: size)
+        }
+        try #require(f.run(.workspace(.number(2))).ok)
+        let parked = try #require(f.coordinator.parkedWindows[w.id])
+        let live = try #require(f.liveFrames[w.id])
+        let home = CGRect(origin: w.frame.origin, size: landed)
+        #expect(live.size == landed)
+        #expect(parked.plan.frame.size == landed)
+        #expect(parked.plan.accepts(live, displays: f.currentDisplays))
+        #expect(parked.savedFrame == home)
+        #expect(f.journal.entries[w.id]?.original == home)
+        #expect(f.journal.entries[w.id]?.parked == live)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 2)
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(!f.coordinator.isParked(w.id))
+        #expect(f.liveFrames[w.id].map { VirtualParking.isMeaningfullyOnScreen($0, displays: f.currentDisplays) } == true)
+        #expect(f.journal.entries.isEmpty)
+    }
+
     @Test func followingMovesPresentBeforeTheFirstRestoreIsConfirmed() throws {
         let probe = try Fixture()
         let a = probe.makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))

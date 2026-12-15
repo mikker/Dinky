@@ -57,9 +57,12 @@ class VirtualProperties(unittest.TestCase):
         w["live-frame"] = [-998, 25, 1000, 700]
         self.assertEqual({}, fuzz.check_virtual(s))
         for frame in ([], [0, 25, 1000, 700], [-997, 723, 1000, 700], [-998, 724, 1000, 700],
-                      [-998, 24, 1000, 700], [-998, 723, 1000, 690]):
+                      [-998, 24, 1000, 700], [-998, 723, 1001, 700], [-998, 723, 999, 700]):
             w["live-frame"] = frame
             self.assertIn(("leak", 12), fuzz.check_virtual(s))
+        # Another height still shows exactly the corner.
+        w["live-frame"] = [-998, 723, 1000, 690]
+        self.assertEqual({}, fuzz.check_virtual(s))
 
     def test_parked_frames_survive_a_dock_resize(self):
         # MBP VM seed 42 step 19: minimizing into the Dock grew the work area by 1pt after parking.
@@ -80,11 +83,18 @@ class VirtualProperties(unittest.TestCase):
                       [1022, 29, 1000, 600],       # above the area
                       [1021, 678, 1000, 600],      # wrong x: 3pt of width visible
                       [1023, 678, 1000, 600],      # wrong x: 1pt of width visible
-                      [1022, 678, 999, 600],       # wrong size
-                      [1022, 678, 1000, 601],
+                      [1022, 678, 1, 600],         # too narrow: 1pt of width visible
                       [], None):
             self.assertFalse(fuzz.parked(frame or [], plan, area), frame)
         self.assertFalse(fuzz.parked([1022, 678, 1000, 600], None, area))
+        # Parking only moves a window: at any size, exactly the corner showing is parked (MBP VM rapid switches).
+        for frame in ([1022, 678, 944, 600], [1022, 678, 456, 600], [1022, 678, 1000, 602]):
+            self.assertTrue(fuzz.parked(frame, plan, area), frame)
+        # Parked left of the area, a width change shows more or less than the corner.
+        left = [-998, 708, 1000, 600]
+        self.assertTrue(fuzz.parked(left, left, area))
+        for frame in ([-998, 708, 1001, 600], [-998, 708, 999, 600]):
+            self.assertFalse(fuzz.parked(frame, left, area), frame)
         # A plan that itself shows more than the corner is not accepted just because the readback matches it.
         self.assertFalse(fuzz.parked([1000, 678, 1000, 600], [1000, 708, 1000, 600], area))
         # Exactly at the bottom edge: zero height visible.
