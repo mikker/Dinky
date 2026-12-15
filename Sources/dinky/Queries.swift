@@ -46,52 +46,106 @@ func focusedWindowID() -> WindowID {
     return frontWindowID()
 }
 
-func listWorkspaces(_ query: WorkspaceQuery) -> String {
-    let now = QueryState()
-    let occupied: Set<UInt64>? = query.empty == nil ? nil : Set(now.windows().map(\.space))
+func listWorkspaces(_ query: WorkspaceQuery, in source: QuerySource = .live()) -> String {
+    if let virtual = source.virtual {
+        let occupied: Set<UInt64>? = query.empty == nil
+            ? nil
+            : Set(source.modelWindows.values.compactMap { virtual.key(for: $0.identity) })
+        var entries: [(number: Int, displayIndex: Int)] = []
+        for (i, display) in source.displays.enumerated() where source.matches(query.monitors, i) {
+            for n in virtual.workspaces(on: display) {
+                entries.append((n, i))
+            }
+        }
+        entries.sort { $0.number < $1.number }
+        var rows: [[String: String]] = []
+        for (n, i) in entries {
+            let key = UInt64(n)
+            let visible = virtual.visibleKeys.contains(key)
+            if let only = query.visible, only != visible { continue }
+            if let only = query.empty, only == (occupied?.contains(key) ?? false) { continue }
+            rows.append(row(source.monitorValues(i).merging(source.virtualWorkspaceValues(n, on: source.displays[i], visible: visible)) { a, _ in a },
+                            WorkspaceQuery.variables))
+        }
+        return query.format.render(rows)
+    }
+    let occupied: Set<UInt64>? = query.empty == nil ? nil : Set(source.readWindows(nil).map(\.space))
     var rows: [[String: String]] = []
-    for (n, sid) in now.numbers.sorted(by: { $0.key < $1.key }) {
-        guard let i = now.displays.firstIndex(where: { $0.userSpaces.contains(sid) }), now.matches(query.monitors, i) else { continue }
-        let visible = sid == now.displays[i].currentSpaceID
+    for (n, sid) in source.numbers.sorted(by: { $0.key < $1.key }) {
+        guard let i = source.displays.firstIndex(where: { $0.userSpaces.contains(sid) }), source.matches(query.monitors, i) else { continue }
+        let visible = sid == source.displays[i].currentSpaceID
         if let only = query.visible, only != visible { continue }
         if let only = query.empty, only == (occupied?.contains(sid) ?? false) { continue }
-        rows.append(row(now.monitorValues(i).merging(now.workspaceValues(n, space: sid, on: now.displays[i])) { a, _ in a },
+        rows.append(row(source.monitorValues(i).merging(source.workspaceValues(n, space: sid, on: source.displays[i])) { a, _ in a },
                         WorkspaceQuery.variables))
     }
     return query.format.render(rows)
 }
 
 /// Windows sorted by display, workspace, then id. Windows on no Space (minimized ones) are left out.
-func listWindows(_ query: WindowQuery) -> Reply {
-    let now = QueryState()
-    let coordinator = AppState.shared.coordinator
-    let focused = query.focused ? focusedWindowID() : nil
+func listWindows(_ query: WindowQuery, in source: QuerySource = .live()) -> Reply {
+    let focused = query.focused ? source.focusedWindow() : nil
     // Each title is an AX call, so only made when the format shows them.
     let titles = query.format.uses("window-title")
     var rows: [(display: Int, workspace: Int, id: UInt32, values: [String: String])] = []
-    for (window, sid) in now.windows(focused: focused) {
-        guard let i = now.displays.firstIndex(where: { $0.spaces.contains(sid) }) else { continue }
-        let display = now.displays[i], n = now.numbers.first { $0.value == sid }?.key
-        if let focused { guard window.id == focused else { continue } } else if !now.matches(query.monitors, i) { continue }
+    for (window, sid) in source.readWindows(focused) {
+        let i: Int
+        let display: Display
+        let n: Int?
+        let visible: Bool
+        let workspaceValues: [String: String]
+        let isNativeFullscreen: Bool
+
+        if let virtual = source.virtual {
+            if let modelWindow = source.modelWindows[window.id], let key = virtual.key(for: modelWindow.identity) {
+                guard let home = virtual.display(for: key),
+                      let index = source.displays.firstIndex(where: { $0.uuid == home.uuid }) else { continue }
+                i = index
+                display = source.displays[index]
+                let number = Int(key)
+                n = number
+                visible = virtual.visibleKeys.contains(key)
+                workspaceValues = source.virtualWorkspaceValues(number, on: display, visible: visible)
+                isNativeFullscreen = sid != 0 && display.spaces.contains(sid) && !display.userSpaces.contains(sid)
+            } else {
+                guard let index = source.displays.firstIndex(where: { $0.spaces.contains(sid) }) else { continue }
+                i = index
+                display = source.displays[index]
+                n = nil
+                visible = sid == display.currentSpaceID
+                workspaceValues = [:]
+                isNativeFullscreen = !display.userSpaces.contains(sid)
+            }
+        } else {
+            guard let index = source.displays.firstIndex(where: { $0.spaces.contains(sid) }) else { continue }
+            i = index
+            display = source.displays[index]
+            n = source.numbers.first { $0.value == sid }?.key
+            visible = sid == display.currentSpaceID
+            workspaceValues = n.map { source.workspaceValues($0, space: sid, on: display) } ?? [:]
+            isNativeFullscreen = !display.userSpaces.contains(sid)
+        }
+
+        if let focused { guard window.id == focused else { continue } } else if !source.matches(query.monitors, i) { continue }
         guard query.workspaces.isEmpty || query.workspaces.contains(where: { spec in
             switch spec {
-            case .focused: display.uuid == now.focused?.uuid && sid == display.currentSpaceID
-            case .visible: sid == display.currentSpaceID
+            case .focused: display.uuid == source.focused?.uuid && visible
+            case .visible: visible
             case .number(let k): n == k
             }
         }) else { continue }
-        let app = NSRunningApplication(processIdentifier: window.pid)
-        if let bundleID = query.appBundleID, app?.bundleIdentifier != bundleID { continue }
+        let app = source.appInfo(window.pid, window.app)
+        if let bundleID = query.appBundleID, app.bundleID != bundleID { continue }
         // Nothing is tiled on a native full-screen Space.
-        let layout = !display.userSpaces.contains(sid) ? "fullscreen" : coordinator?.layoutName(of: window.id) ?? "floating"
-        let title = titles ? coordinator?.applier.title(pid: window.pid, id: window.id) : nil
-        var values = now.monitorValues(i).merging(n.map { now.workspaceValues($0, space: sid, on: display) } ?? [:]) { a, _ in a }
+        let layout = isNativeFullscreen ? "fullscreen" : source.layoutOfWindow(window.id)
+        let title = titles ? source.titleOfWindow(window.pid, window.id) : nil
+        var values = source.monitorValues(i).merging(workspaceValues) { a, _ in a }
         values.merge([
             "window-id": "\(window.id)", "window-title": title ?? "",
-            "window-identifier": coordinator?.windowFacts.identifier(for: window.id) ?? "",
+            "window-identifier": source.identifierOfWindow(window.id),
             "window-layout": layout, "window-parent-container-layout": layout,
             "window-is-floating": "\(layout == "floating")", "window-is-fullscreen": "\(layout == "fullscreen")",
-            "app-name": app?.localizedName ?? window.app, "app-bundle-id": app?.bundleIdentifier ?? "",
+            "app-name": app.name, "app-bundle-id": app.bundleID,
             "app-pid": "\(window.pid)",
         ]) { a, _ in a }
         rows.append((i, n ?? Int.max, window.id, row(values, WindowQuery.variables)))
@@ -101,11 +155,10 @@ func listWindows(_ query: WindowQuery) -> Reply {
     return .ok(query.format.render(rows.map(\.values)))
 }
 
-func listMonitors(_ query: MonitorQuery) -> String {
-    let now = QueryState()
-    let rows = now.displays.indices.filter { i in
-        query.focused.map { $0 == (now.displays[i].uuid == now.focused?.uuid) } ?? true
-    }.map { row(now.monitorValues($0), MonitorQuery.variables) }
+func listMonitors(_ query: MonitorQuery, in source: QuerySource = .live()) -> String {
+    let rows = source.displays.indices.filter { i in
+        query.focused.map { $0 == (source.displays[i].uuid == source.focused?.uuid) } ?? true
+    }.map { row(source.monitorValues($0), MonitorQuery.variables) }
     return query.format.render(rows)
 }
 
@@ -116,26 +169,81 @@ private func row(_ values: [String: String], _ variables: [String]) -> [String: 
     return values
 }
 
-/// What the queries read, taken fresh once per query.
-private final class QueryState {
+/// What the queries read, taken fresh once per query. Injectable so tests can run queries without WindowServer.
+struct QuerySource {
     let displays: [Display]
     let focused: Display?
-    /// Workspace number to Space.
+    /// Native workspace number to Space ID. Empty in virtual mode.
     let numbers: [Int: UInt64]
+    let virtual: VirtualWorkspaces?
+    let modelWindows: [UInt32: Window]
+    let focusedWindow: () -> WindowID
+    /// Only read descriptions and Space IDs for windows the query can return.
+    let readWindows: (WindowID?) -> [(window: WindowInfo, space: UInt64)]
+    let layoutOfWindow: (WindowID) -> String
+    let layoutOfWorkspace: (UInt64) -> String?
+    let titleOfWindow: (pid_t, WindowID) -> String?
+    let identifierOfWindow: (WindowID) -> String
+    let appInfo: (pid_t, String) -> (name: String, bundleID: String)
+    let displayName: (Display) -> String
 
-    init() {
-        let model = AppState.shared.displays
-        model.reconcile()
-        displays = model.displays
-        focused = model.focusedDisplay()
-        numbers = AppState.shared.numbers.binding
+    init(
+        displays: [Display],
+        focused: Display?,
+        numbers: [Int: UInt64] = [:],
+        virtual: VirtualWorkspaces? = nil,
+        modelWindows: [UInt32: Window] = [:],
+        focusedWindow: @escaping () -> WindowID = { 0 },
+        readWindows: @escaping (WindowID?) -> [(window: WindowInfo, space: UInt64)] = { _ in [] },
+        layoutOfWindow: @escaping (WindowID) -> String = { _ in "floating" },
+        layoutOfWorkspace: @escaping (UInt64) -> String? = { _ in nil },
+        titleOfWindow: @escaping (pid_t, WindowID) -> String? = { _, _ in nil },
+        identifierOfWindow: @escaping (WindowID) -> String = { _ in "" },
+        appInfo: @escaping (pid_t, String) -> (name: String, bundleID: String) = { _, fallback in (fallback, "") },
+        displayName: @escaping (Display) -> String = { $0.name }
+    ) {
+        self.displays = displays
+        self.focused = focused
+        self.numbers = numbers
+        self.virtual = virtual
+        self.modelWindows = modelWindows
+        self.focusedWindow = focusedWindow
+        self.readWindows = readWindows
+        self.layoutOfWindow = layoutOfWindow
+        self.layoutOfWorkspace = layoutOfWorkspace
+        self.titleOfWindow = titleOfWindow
+        self.identifierOfWindow = identifierOfWindow
+        self.appInfo = appInfo
+        self.displayName = displayName
     }
 
-    /// Only read descriptions and Space IDs for windows the query can return.
-    func windows(focused id: WindowID? = nil) -> [(window: WindowInfo, space: UInt64)] {
-        let ids: Set<NSNumber>? = id.map { [NSNumber(value: $0)] }
-
-        return windowList(restrictedTo: ids).map { ($0, dinky_window_space_id($0.id)) }
+    static func live() -> QuerySource {
+        let state = AppState.shared
+        let model = state.displays
+        model.reconcile()
+        let coordinator = state.coordinator
+        let virtual = state.virtualWorkspaces
+        return QuerySource(
+            displays: model.displays,
+            focused: model.focusedDisplay(),
+            numbers: virtual == nil ? state.numbers.binding : [:],
+            virtual: virtual,
+            modelWindows: coordinator?.model.windows ?? [:],
+            focusedWindow: focusedWindowID,
+            readWindows: { id in
+                let ids: Set<NSNumber>? = id.map { [NSNumber(value: $0)] }
+                return windowList(restrictedTo: ids).map { ($0, dinky_window_space_id($0.id)) }
+            },
+            layoutOfWindow: { coordinator?.layoutName(of: $0) ?? "floating" },
+            layoutOfWorkspace: { coordinator?.layoutName(ofWorkspace: $0) },
+            titleOfWindow: { pid, id in coordinator?.applier.title(pid: pid, id: id) },
+            identifierOfWindow: { coordinator?.windowFacts.identifier(for: $0) ?? "" },
+            appInfo: { pid, fallback in
+                let app = NSRunningApplication(processIdentifier: pid)
+                return (app?.localizedName ?? fallback, app?.bundleIdentifier ?? "")
+            },
+            displayName: { $0.name }
+        )
     }
 
     func matches(_ monitors: [MonitorSpec], _ index: Int) -> Bool {
@@ -150,14 +258,21 @@ private final class QueryState {
 
     func monitorValues(_ index: Int) -> [String: String] {
         let display = displays[index]
-        return ["monitor-id": "\(index + 1)", "monitor-name": display.name, "monitor-is-main": "\(display.isMain)"]
+        return ["monitor-id": "\(index + 1)", "monitor-name": displayName(display), "monitor-is-main": "\(display.isMain)"]
     }
 
-    /// Values for workspace `n`, on `space` of `display`.
+    /// Values for native workspace `n`, on `space` of `display`.
     func workspaceValues(_ n: Int, space: UInt64, on display: Display) -> [String: String] {
         let visible = space == display.currentSpaceID
         return ["workspace": "\(n)", "workspace-is-visible": "\(visible)",
                 "workspace-is-focused": "\(visible && display.uuid == focused?.uuid)",
-                "workspace-layout": AppState.shared.coordinator?.layoutName(ofWorkspace: space) ?? ""]
+                "workspace-layout": layoutOfWorkspace(space) ?? ""]
+    }
+
+    /// Values for logical virtual workspace `n` homed on `display`.
+    func virtualWorkspaceValues(_ n: Int, on display: Display, visible: Bool) -> [String: String] {
+        return ["workspace": "\(n)", "workspace-is-visible": "\(visible)",
+                "workspace-is-focused": "\(visible && display.uuid == focused?.uuid)",
+                "workspace-layout": layoutOfWorkspace(UInt64(n)) ?? ""]
     }
 }

@@ -19,12 +19,17 @@ final class Hooks {
     func start() {
         let state = AppState.shared
         workspaceHooks = WorkspaceHooks(model: state.displays, numbers: state.numbers,
-                                        switcher: SpaceSwitcher.shared) { [weak self] new, old, i in
+                                        switcher: SpaceSwitcher.shared,
+                                        virtual: state.virtualWorkspaces) { [weak self] new, old, i in
             self?.runWorkspaceHooks(AppState.shared.config.hooks.workspaceChanged, workspace: new, previous: old, display: i)
         }
         connected = Set(state.displays.displays.map(\.uuid))
-        state.numbers.onArranged = { [weak self] in self?.arranged() }
-        SpaceSwitcher.shared.onTarget = { [weak self] uuid, target in self?.switchTargeted(uuid, target) }
+        if state.virtualWorkspaces == nil {
+            state.numbers.onArranged = { [weak self] in self?.arranged() }
+            SpaceSwitcher.shared.onTarget = { [weak self] uuid, target in self?.switchTargeted(uuid, target) }
+        } else {
+            state.displays.observeAfterUpdates { [weak self] _ in self?.virtualDisplaysDidChange() }
+        }
         focusedDisplay = FocusedDisplayHookState(current: state.displays.focusedDisplay()?.uuid)
         state.coordinator?.onFocusChange = { [weak self] in
             self?.focusChanged()
@@ -35,6 +40,17 @@ final class Hooks {
             run(AppState.shared.config.hooks.modeChanged, env: ["DINKY_MODE": mode, "DINKY_PREV_MODE": previous])
         }
         run(state.config.hooks.startup)
+    }
+
+    /// Publishes logical workspace-changed hooks after a virtual workspace transition.
+    func virtualWorkspaceDidChange() {
+        workspaceHooks?.virtualWorkspaceDidChange()
+    }
+
+    /// Publishes display-changed and logical workspace-changed hooks after a display change in virtual mode.
+    func virtualDisplaysDidChange() {
+        arranged()
+        workspaceHooks?.virtualDisplaysDidChange()
     }
 
     /// Reports displays that came or went once the workspaces have moved to the displays now present, which

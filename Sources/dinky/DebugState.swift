@@ -7,10 +7,13 @@ import DinkyPrivate
 // `live-space` are read from WindowServer now; `frame` and `space` are what the model last saw. `hidden` is
 // whether the window's app is hidden now.
 extension Coordinator {
-    func debugState() -> String {
-        let displays = AppState.shared.displays
+    func debugState(
+        displays: DisplayModel = AppState.shared.displays,
+        numbers: [Int: UInt64] = AppState.shared.numbers.binding,
+        virtual: VirtualWorkspaces? = AppState.shared.virtualWorkspaces,
+        liveWindow: ((UInt32) -> (frame: [CGFloat], space: UInt64))? = nil
+    ) -> String {
         displays.reconcile()
-        let numbers = AppState.shared.numbers.binding
         var hidden: [pid_t: Bool] = [:]
         func isHidden(_ pid: pid_t) -> Bool {
             if let known = hidden[pid] { return known }
@@ -18,18 +21,22 @@ extension Coordinator {
             hidden[pid] = value
             return value
         }
-        let state: [String: Any] = [
+        func displayUUID(for key: UInt64) -> String {
+            if let virtual { return virtual.display(for: key)?.uuid ?? "" }
+            return displays.display(containingSpace: key)?.uuid ?? ""
+        }
+        var state: [String: Any] = [
             "enabled": enabled,
             "focused": focusedWindow,
             "displays": displays.displays.map { d in
                 ["uuid": d.uuid, "current-space": d.currentSpaceID, "spaces": d.spaces, "user-spaces": d.userSpaces,
                  "visible-area": debugFrame(d.visibleArea)] as [String: Any]
             },
-            "workspaces": Dictionary(uniqueKeysWithValues: numbers.map { ("\($0.key)", $0.value) }),
+            "workspaces": Dictionary(uniqueKeysWithValues: (virtual == nil ? numbers : [:]).map { ("\($0.key)", $0.value) }),
             "trees": workspaces.map { key, workspace in
                 let layout = workspace.layout()
                 return [
-                    "display": displays.display(containingSpace: key)?.uuid ?? "", "space": key,
+                    "display": displayUUID(for: key), "space": key,
                     "mode": workspace.root.mode == .accordion ? "accordion" : "tiles",
                     "windows": workspace.windows,
                     "focused": workspace.focused ?? 0,
@@ -39,23 +46,52 @@ extension Coordinator {
             },
             "placements": placements.map { id, placement in
                 ["id": id, "floating": placement.floating,
-                 "display": placement.space.flatMap { displays.display(containingSpace: $0)?.uuid } ?? "",
+                 "display": placement.space.map(displayUUID(for:)) ?? "",
                  "space": placement.space ?? 0] as [String: Any]
             },
             "animating": animatingWindows.sorted(),
             "dragging": dragging ?? 0,
             "minimum-sizes": Dictionary(uniqueKeysWithValues: applier.minimumSizes.map { ("\($0.key)", [$0.value.width, $0.value.height]) }),
             "windows": model.windows.values.sorted { $0.id < $1.id }.map { w in
-                let live = dinky_window_info(w.id)
-                return [
+                let liveFrame: [CGFloat]
+                let liveSpace: UInt64
+                if let liveWindow {
+                    (liveFrame, liveSpace) = liveWindow(w.id)
+                } else {
+                    let live = dinky_window_info(w.id)
+                    liveFrame = live.exists ? debugFrame(live.frame) : []
+                    liveSpace = dinky_window_space_id(w.id)
+                }
+                var entry: [String: Any] = [
                     "id": w.id, "pid": w.pid, "app": w.appName ?? "", "bundle-id": w.bundleID ?? "",
                     "window-identifier": windowFacts.facts(for: w)?.identifier.map { $0 as Any } ?? NSNull(),
                     "frame": debugFrame(w.frame), "space": w.spaceID, "normal": w.isNormal, "minimized": w.isMinimized,
                     "hidden": isHidden(w.pid),
-                    "live-frame": live.exists ? debugFrame(live.frame) : [], "live-space": dinky_window_space_id(w.id),
-                ] as [String: Any]
+                    "live-frame": liveFrame, "live-space": liveSpace,
+                ]
+                if let virtual {
+                    entry["virtual-workspace"] = virtual.key(for: w.identity).map { Int($0) as Any } ?? NSNull()
+                }
+                return entry
             },
         ]
+        if let virtual {
+            var active: [String: UInt64] = [:]
+            var previous: [String: UInt64] = [:]
+            var homes: [String: String] = [:]
+            for display in displays.displays {
+                if let key = virtual.current(on: display) { active[display.uuid] = key }
+                if let key = virtual.previous(on: display) { previous[display.uuid] = key }
+                for n in virtual.workspaces(on: display) { homes["\(n)"] = display.uuid }
+            }
+            state["virtual-mode"] = true
+            state["virtual-workspaces"] = [
+                "visible": virtual.visibleKeys.sorted(),
+                "active": active,
+                "previous": previous,
+                "homes": homes,
+            ] as [String: Any]
+        }
         let data = try! JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }
