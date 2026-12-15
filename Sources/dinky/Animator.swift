@@ -35,6 +35,7 @@ final class Animator: NSObject {
     init(applier: FrameApplier) {
         self.applier = applier
         super.init()
+        applier.animator = self
         // The link is made for one screen; with that screen gone it never fires again.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
                                                queue: .main) { [weak self] _ in self?.screensChanged() }

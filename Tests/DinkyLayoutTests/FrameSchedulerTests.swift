@@ -561,3 +561,70 @@ struct FrameSchedulerStepTests {
         #expect(lock.withLock { bounceReads } == 5)
     }
 }
+
+struct PositionMoveTests {
+    @Test func reportsClampsWithoutRetryOrSizeLearningAndOmitsFailures() {
+        let actual = CGRect(x: 5, y: 8, width: 600, height: 400)
+        var moves: [WindowID] = [], reads: [WindowID] = []
+        let scheduler = FrameScheduler(settle: 0, alive: { _ in true }, read: { job in
+            reads.append(job.id)
+            return job.id == 2 ? nil : actual
+        }, write: { _ in Issue.record("Unexpected frame write") })
+        for width: CGFloat in [100, 200] {
+            let done = DispatchSemaphore(value: 0)
+            scheduler.movePositions([job(1, 1, 5, width: width), job(1, 2, 50), job(1, 3, 60), job(1, 4, 90)],
+                                    move: { job, _ in moves.append(job.id); return job.id != 3 }) { frames in
+                #expect(frames == [1: actual, 4: actual])
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 2) == .success)
+        }
+        #expect(moves == [1, 2, 3, 4, 1, 2, 3, 4])
+        #expect(reads == [1, 2, 4, 1, 2, 4])
+        #expect(scheduler.minimumSizes.isEmpty)
+    }
+
+    @Test func deadlineKeepsOtherAppsReadbacksAndDropsMovesBehindAnEarlierWrite() {
+        let held = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        let scheduler = FrameScheduler(settle: 0, alive: { _ in true }, read: { $0.frame },
+                                       write: { _ in entered.signal(); held.wait() })
+        scheduler.step([job(1, 1, 10)])
+        #expect(entered.wait(timeout: .now() + 2) == .success)
+        let other = job(2, 3, 20)
+        scheduler.movePositions([job(1, 2, 50), other], timeout: 0.25, move: { job, _ in
+            #expect(job == other)
+            return true
+        }) { frames in
+            #expect(frames == [3: other.frame])
+            done.signal()
+        }
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        held.signal()
+        _ = submitAndWait(scheduler, [job(1, 4, 0)])
+        #expect(done.wait(timeout: .now()) == .timedOut)
+    }
+
+    @Test func cancellationCompletesDuringLookupAndBlocksTheWrite() {
+        let held = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        let scheduler = FrameScheduler(settle: 0, alive: { _ in true }, read: { $0.frame },
+                                       write: { _ in Issue.record("Unexpected frame write") })
+        scheduler.movePositions([job(1, 1, 10), job(1, 2, 20)], timeout: 30, move: { job, live in
+            #expect(job.id == 1)
+            entered.signal()
+            held.wait()
+            #expect(!live())
+            return false
+        }) { frames in
+            #expect(frames.isEmpty)
+            done.signal()
+        }
+        #expect(entered.wait(timeout: .now() + 2) == .success)
+        scheduler.cancel()
+        #expect(done.wait(timeout: .now() + 2) == .success)
+        held.signal()
+        _ = submitAndWait(scheduler, [job(1, 3, 0)])
+        #expect(done.wait(timeout: .now()) == .timedOut)
+    }
+}

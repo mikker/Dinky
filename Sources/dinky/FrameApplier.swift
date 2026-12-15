@@ -14,6 +14,7 @@ final class FrameApplier {
     /// How long one AX call to an app may block before giving up, so a hung app only stalls its own queue.
     static let timeout: Float = 1
 
+    weak var animator: Animator?
     private var scheduler: FrameScheduler!
     private let lock = NSLock()
     private var elements: [Key: AXUIElement] = [:]
@@ -42,15 +43,15 @@ final class FrameApplier {
             read: { [unowned self] job in withElement(pid: job.pid, id: job.id, frame) ?? nil },
             write: { _ in },
             writeWithCurrent: { [unowned self] job, previous in
-                guard let permit = writes.permit else { return }
+                guard let permit = job.permit, writes.allows(permit) else { return }
                 withElement(pid: job.pid, id: job.id) { write(job.frame, previous: previous, to: $0, permit: permit) }
             },
             stepWrite: { [unowned self] job in
-                guard let permit = writes.permit else { return }
+                guard let permit = job.permit, writes.allows(permit) else { return }
                 withElement(pid: job.pid, id: job.id) { stepWrite(job.frame, to: $0, permit: permit) }
             },
             move: { [unowned self] job in
-                guard let permit = writes.permit else { return }
+                guard let permit = job.permit, writes.allows(permit) else { return }
                 withElement(pid: job.pid, id: job.id) { move(job.frame.origin, to: $0, permit: permit) }
             }
         )
@@ -114,9 +115,35 @@ final class FrameApplier {
     func updateLayoutState(enabled: Bool, overview: Bool) {
         let state: FrameWrites.State = !enabled ? .restoration : overview ? .overview : .layout
         if writes.transition(to: state) {
-            scheduler.cancel()
-            lock.withLock { focusGeneration &+= 1 }
+            cancelQueuedWork()
         }
+    }
+
+    /// Main thread. Stop the old workspace without changing layout/restoration admission.
+    func invalidateLayoutWork() {
+        writes.invalidate()
+        cancelQueuedWork()
+        animator?.cancel()
+    }
+
+    private func cancelQueuedWork() {
+        scheduler.cancel()
+        lock.withLock { focusGeneration &+= 1 }
+    }
+
+    /// Only AXPosition. Returns observed frames (including clamps), not requested targets.
+    func movePositions(_ jobs: [FrameJob], completion: @escaping ([WindowID: CGRect]) -> Void) {
+        guard let permit else {
+            DispatchQueue.global().async { completion([:]) }
+            return
+        }
+        scheduler.movePositions(jobs, move: { [self] job, live in
+            withElement(pid: job.pid, id: job.id) { element -> (Bool, AXError) in
+                guard live(), writes.allows(permit) else { return (false, .success) }
+                let error = move(job.frame.origin, to: element, permit: permit)
+                return (error == .success, error)
+            } ?? false
+        }, completion: completion)
     }
 
     /// Focuses a window through its cached AX element on a per-app queue off the main thread, then activates
@@ -155,8 +182,8 @@ final class FrameApplier {
 
     /// Writes one step of an animation: no readback, no retry, no raising.
     func step(_ jobs: [FrameJob]) {
-        guard writes.permit != nil else { return }
-        scheduler.step(jobs)
+        guard let permit else { return }
+        scheduler.step(jobs.map { FrameJob(pid: $0.pid, id: $0.id, frame: $0.frame, permit: permit) })
     }
 
     /// Write every frame in `layout`, then raise overlapping windows into the layout's order if they are not,
@@ -169,7 +196,7 @@ final class FrameApplier {
                progress: @escaping FrameScheduler.Completion = { _ in }, completion: @escaping ([FrameResult]) -> Void) {
         guard let permit = writes.permit else { completion([]); return }
         let jobs = layout.order.compactMap { id in
-            pids[id].map { FrameJob(pid: $0, id: id, frame: layout.frames[id]!) }
+            pids[id].map { FrameJob(pid: $0, id: id, frame: layout.frames[id]!, permit: permit) }
         }
         let pass = passes.begin(layout.order)
         scheduler.submit(jobs, progress: progress) { [unowned self] results in
@@ -273,7 +300,7 @@ final class FrameApplier {
                 let error = AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimized)
                 if error == .invalidUIElement { return error }
                 let isMinimized = error == .success ? (minimized as? NSNumber)?.boolValue : nil
-                guard Self.mayRaise(minimized: isMinimized) else { return .success }
+                guard Self.mayRaise(minimized: isMinimized), self.writes.allows(permit) else { return .success }
                 return AXUIElementPerformAction(element, kAXRaiseAction as CFString)
             }
         }

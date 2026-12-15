@@ -7,7 +7,11 @@ public struct FrameJob: Equatable, Sendable {
     public var id: WindowID
     public var frame: CGRect
 
-    public init(pid: Int32, id: WindowID, frame: CGRect) {
+    /// Captured at enqueue time: an admitted write must never acquire a newer layout's permit.
+    package var permit: Int?
+
+    public init(pid: Int32, id: WindowID, frame: CGRect, permit: Int? = nil) {
+        self.permit = permit
         self.pid = pid
         self.id = id
         self.frame = frame
@@ -59,6 +63,7 @@ public final class FrameScheduler: @unchecked Sendable {
     private var candidates: [WindowID: Refusal] = [:]
     /// Bumped by `cancel`; writes queued under an older generation are dropped.
     private var generation = 0
+    private var positions: [ObjectIdentifier: Positions] = [:]
 
     /// `prepare` runs once per process before its first write; `read`, `write` and `move` (position only)
     /// run on that process's queue. `beforeBatch` refreshes app state before every full layout pass and at
@@ -114,6 +119,93 @@ public final class FrameScheduler: @unchecked Sendable {
                 app.batches.append(batch)
                 schedule(app)
             }
+        }
+    }
+
+    /// One position write per window, then one settled read. Never fall back to a frame write.
+    /// `move` checks `live` after any blocking lookup, immediately before setting the position.
+    /// Completion runs once off-main with only successful readbacks, even if an app never answers.
+    public func movePositions(_ jobs: [FrameJob], timeout: TimeInterval = 2,
+                              move: @escaping (FrameJob, () -> Bool) -> Bool,
+                              completion: @escaping ([WindowID: CGRect]) -> Void) {
+        var seen: Set<WindowID> = []
+        let latest = jobs.reversed().filter { seen.insert($0.id).inserted }.reversed()
+        let groups = Dictionary(grouping: latest, by: \.pid)
+        let batch = Positions(waiting: groups.count, deadline: .now() + timeout, completion: completion)
+        lock.withLock {
+            positions[ObjectIdentifier(batch)] = batch
+            guard !groups.isEmpty else { return finish(batch) }
+            for (pid, jobs) in groups {
+                let app = app(pid)
+                app.positionCount += 1
+                app.revision += 1
+                let revision = app.revision
+                let ids = Set(jobs.map(\.id))
+                for id in ids { app.latest[id] = revision }
+                app.pending.removeAll { ids.contains($0.id) }
+                app.steps.removeAll { ids.contains($0.id) }
+                app.queue.async {
+                    self.runPositions(jobs, app: app, revision: revision, batch: batch, move: move)
+                }
+            }
+        }
+        DispatchQueue.global().asyncAfter(deadline: batch.deadline) { [weak batch] in
+            guard let batch else { return }
+            self.lock.withLock { self.finish(batch) }
+        }
+    }
+
+    private func runPositions(_ jobs: [FrameJob], app: App, revision: Int, batch: Positions,
+                              move: (FrameJob, () -> Bool) -> Bool) {
+        // Under the scheduler lock. A timed-out lookup must not start a late write.
+        func current(_ job: FrameJob) -> Bool {
+            positions[ObjectIdentifier(batch)] != nil && DispatchTime.now() < batch.deadline && app.latest[job.id] == revision
+        }
+        let needsPrepare = lock.withLock {
+            guard jobs.contains(where: current), !app.prepared || app.forgotten else { return false }
+            app.prepared = true
+            return true
+        }
+        if needsPrepare { prepare(app.pid) }
+        var moved: [FrameJob] = []
+        for job in jobs {
+            func live() -> Bool { lock.withLock { current(job) } }
+            guard live() else { continue }
+            app.written[job.id] = nil
+            app.stepSizes[job.id] = nil
+            if move(job, live) { moved.append(job) }
+        }
+        if !moved.isEmpty && settle > 0 { Thread.sleep(forTimeInterval: settle) }
+        for job in moved {
+            guard lock.withLock({ current(job) }), let frame = read(job) else { continue }
+            lock.withLock { if current(job) { batch.frames[job.id] = frame } }
+        }
+        let quit = !alive(app.pid)
+        lock.withLock {
+            if quit { app.forgotten = true }
+            app.positionCount -= 1
+            dropIfDone(app)
+            batch.waiting -= 1
+            if batch.waiting == 0 { finish(batch) }
+        }
+    }
+
+    /// Completion, deadline and cancellation race to remove the same batch. Under the lock.
+    private func finish(_ batch: Positions) {
+        guard positions.removeValue(forKey: ObjectIdentifier(batch)) != nil else { return }
+        DispatchQueue.global().async { batch.completion(batch.frames) }
+    }
+
+    private final class Positions {
+        var waiting: Int
+        var frames: [WindowID: CGRect] = [:]
+        let deadline: DispatchTime
+        let completion: ([WindowID: CGRect]) -> Void
+
+        init(waiting: Int, deadline: DispatchTime, completion: @escaping ([WindowID: CGRect]) -> Void) {
+            self.waiting = waiting
+            self.deadline = deadline
+            self.completion = completion
         }
     }
 
@@ -176,7 +268,8 @@ public final class FrameScheduler: @unchecked Sendable {
 
     /// Drops a forgotten process's queue once nothing is waiting on it. Under the lock.
     private func dropIfDone(_ app: App) {
-        if app.forgotten, apps[app.pid] === app, !app.scheduled, app.pending.isEmpty, app.steps.isEmpty, app.batches.isEmpty {
+        if app.forgotten, apps[app.pid] === app, !app.scheduled, app.positionCount == 0,
+           app.pending.isEmpty, app.steps.isEmpty, app.batches.isEmpty {
             apps[app.pid] = nil
         }
     }
@@ -191,6 +284,7 @@ public final class FrameScheduler: @unchecked Sendable {
     public func cancel() {
         lock.withLock {
             generation += 1
+            for batch in positions.values { finish(batch) }
             for app in apps.values { app.pending = []; app.steps = [] }
         }
     }
@@ -389,6 +483,7 @@ public final class FrameScheduler: @unchecked Sendable {
         /// lazily can still be at one of them when the full write reads back. Queue only.
         var stepSizes: [WindowID: Set<CGSize>] = [:]
         var scheduled = false
+        var positionCount = 0
         var prepared = false
         /// Whether `beforeBatch` has already refreshed app state for the current uninterrupted animation burst. Queue only.
         var stepsPrepared = false

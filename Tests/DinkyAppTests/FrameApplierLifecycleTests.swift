@@ -3,6 +3,19 @@ import Testing
 @testable import dinky
 
 struct FrameApplierLifecycleTests {
+    @MainActor @Test func invalidatingInLayoutModeReplacesThePermitAndKeepsOverviewClosed() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let applier = FrameApplier(supportURL: support)
+        let initial = try #require(applier.permit)
+        applier.invalidateLayoutWork()
+        #expect(!applier.allows(initial))
+        #expect(applier.allows(try #require(applier.permit)))
+        applier.updateLayoutState(enabled: true, overview: true)
+        applier.invalidateLayoutWork()
+        #expect(applier.permit == nil)
+    }
+
     /// Construct the production writer, but never look up an AX element, submit a PID, or touch user storage.
     @Test func disableOrQuitInOverviewAdmitsRestorationButNotStaleLayoutWork() throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
