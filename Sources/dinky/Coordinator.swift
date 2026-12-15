@@ -53,6 +53,8 @@ final class Coordinator {
     /// Injectable seams for testing virtual parking without live AX/WindowServer calls.
     var movePositions: ([FrameJob], @escaping ([WindowID: CGRect]) -> Void) -> Void
     var resizeWindows: ([FrameJob], @escaping ([WindowID: CGRect]) -> Void) -> Void
+    /// Waits for frame work already admitted for these apps to finish; false if one is still busy.
+    var awaitFrameWork: (Set<pid_t>) -> Bool
     var reconcileWindows: () -> Void
     var refreshWindow: (WindowID) -> Window?
     var readLiveFrame: (WindowID) -> CGRect?
@@ -134,6 +136,7 @@ final class Coordinator {
         self.windowFacts = windowFacts
         self.movePositions = { jobs, completion in applier.movePositions(jobs, completion: completion) }
         self.resizeWindows = { jobs, completion in applier.resizeWindows(jobs, completion: completion) }
+        self.awaitFrameWork = { pids in applier.waitForFrameWork(pids: pids) }
         self.reconcileWindows = { model.reconcile() }
         self.refreshWindow = { id in
             model.refresh(id)
@@ -1066,6 +1069,12 @@ final class Coordinator {
                             moving move: VirtualChange.Membership? = nil) -> Bool {
         let screens = displays.displays
         let visible = virtual.visibleKeys
+        // A layout write admitted before the switch can still be resizing these windows on their apps' queues,
+        // where the parking move would queue behind it and read back its size. Plan from what it leaves.
+        let pids = Set(ids.compactMap { model.windows[$0]?.pid })
+        if !awaitFrameWork(pids) {
+            print("\(stamp()) virtual: frame work for pids \(pids.sorted()) still running, parking against current frames")
+        }
         var requests: [VirtualParkingJournal.Request] = []
         for id in ids {
             if let parked = parkedWindows[id], let attempted = parked.pendingRestore {

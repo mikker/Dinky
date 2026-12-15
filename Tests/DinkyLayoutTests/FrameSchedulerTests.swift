@@ -191,6 +191,21 @@ struct FrameSchedulerTests {
         #expect(submitAndWait(scheduler, [job(1, 11, 2)]).map(\.matched) == [true])
     }
 
+    @Test func `Waiting until idle outlasts a write already under way when cancelled`() {
+        let fake = FakeWindows(); let hold = DispatchSemaphore(value: 0)
+        fake.holds[10] = hold
+        let scheduler = fake.scheduler()
+        scheduler.submit([job(1, 10, 7)])
+        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        scheduler.cancel()
+        #expect(scheduler.waitUntilIdle([1], timeout: 0.1) == false)
+        #expect(fake.writes(to: 10).isEmpty)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { hold.signal() }
+        #expect(scheduler.waitUntilIdle([1, 2], timeout: 2))
+        #expect(fake.writes(to: 10).map(\.minX) == [7])  // landed before the wait returned
+        #expect(scheduler.waitUntilIdle([3], timeout: 0))  // no queue, nothing to wait for
+    }
+
     @Test func `Cancel stops the second try`() {
         var writes = 0
         let wrote = DispatchSemaphore(value: 0)

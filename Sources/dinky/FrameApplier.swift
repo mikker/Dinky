@@ -126,6 +126,14 @@ final class FrameApplier {
         animator?.cancel()
     }
 
+    /// Blocks until frame work already admitted for these apps has finished, so their windows' frames are the
+    /// ones it left. Call after `invalidateLayoutWork`, which keeps that work to at most one call in progress
+    /// and a settle. A hung app gives up after a little more than one AX timeout.
+    @discardableResult
+    func waitForFrameWork(pids: Set<pid_t>) -> Bool {
+        scheduler.waitUntilIdle(pids, timeout: TimeInterval(Self.timeout) + 0.5)
+    }
+
     private func cancelQueuedWork() {
         scheduler.cancel()
         lock.withLock { focusGeneration &+= 1 }

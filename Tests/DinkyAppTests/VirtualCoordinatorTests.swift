@@ -54,6 +54,17 @@ struct VirtualCoordinatorTests {
         var observedFrameOverride: ((FrameJob) -> CGRect?)?
         var omitReadback: ((FrameJob) -> Bool)?
         var skipObservedIDs: Set<WindowID> = []
+        /// Sizes a layout write admitted earlier is still giving windows on their apps' serial queues. Each lands
+        /// on whatever reaches that app's queue next: a wait for frame work, or a move or resize queued behind it.
+        var inFlightSizes: [WindowID: CGSize] = [:]
+
+        func landInFlight(pids: Set<pid_t>) {
+            for (id, size) in inFlightSizes {
+                guard let pid = model.windows[id]?.pid, pids.contains(pid) else { continue }
+                liveFrames[id]?.size = size
+                inFlightSizes[id] = nil
+            }
+        }
 
         init(displays: [Display]? = nil, windows: [Window] = [], workspaceCount: Int = 4,
              workspaceDisplays: [Int: [MonitorPattern]] = [:]) throws {
@@ -122,8 +133,13 @@ struct VirtualCoordinatorTests {
             coordinator.applyLayoutHandler = { [weak self] key, layout, pids in
                 self?.appliedLayouts.append((key: key, layout: layout, pids: pids))
             }
+            coordinator.awaitFrameWork = { [unowned self] pids in
+                self.landInFlight(pids: pids)
+                return true
+            }
             coordinator.movePositions = { [weak self] jobs, completion in
                 guard let self else { completion([:]); return }
+                self.landInFlight(pids: Set(jobs.map(\.pid)))
                 self.moveBatches.append(jobs)
                 var observed: [WindowID: CGRect] = [:]
                 for job in jobs {
@@ -137,6 +153,7 @@ struct VirtualCoordinatorTests {
             }
             coordinator.resizeWindows = { [weak self] jobs, completion in
                 guard let self else { completion([:]); return }
+                self.landInFlight(pids: Set(jobs.map(\.pid)))
                 self.resizeBatches.append(jobs)
                 var observed: [WindowID: CGRect] = [:]
                 for job in jobs {
@@ -281,6 +298,33 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.parkedWindows[1]?.savedFrame == w.frame)
         #expect(f.journal.entries[1]?.original == w.frame)
         #expect(f.run(.workspace(.number(1))).ok)
+        #expect(f.journal.entries.isEmpty)
+    }
+
+    /// Fuzz seeds 1337 and 2024: a switch's layout resize was still running when the next switch parked the
+    /// window, so parking planned the old size and read back the new one, failed, and rolled the switch back.
+    @Test(arguments: [(CGSize(width: 456, height: 284), CGSize(width: 456, height: 600)),
+                      (CGSize(width: 914, height: 600), CGSize(width: 456, height: 284))])
+    func parkingPlansTheSizeAnInFlightResizeLeaves(from: CGSize, to: CGSize) throws {
+        let probe = try Fixture()
+        let w = probe.makeWindow(id: 1, frame: CGRect(origin: CGPoint(x: 60, y: 90), size: from))
+        let other = probe.makeWindow(id: 2, pid: 43, frame: CGRect(x: 300, y: 200, width: 400, height: 300))
+        let f = try Fixture(windows: [w, other])
+        for window in [w, other] {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addTiled(window, to: 1)
+        }
+        f.inFlightSizes[w.id] = to
+        try #require(f.run(.workspace(.number(2))).ok)
+        let settled = CGRect(origin: w.frame.origin, size: to)
+        let parked = try #require(f.coordinator.parkedWindows[w.id])
+        #expect(parked.plan.frame.size == to)
+        #expect(parked.savedFrame == settled)
+        #expect(f.journal.entries[w.id]?.original == settled)
+        #expect(f.liveFrames[w.id].map { parked.plan.accepts($0, displays: f.currentDisplays) } == true)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 2)
+        #expect(f.run(.workspace(.number(1))).ok)
+        #expect(!f.coordinator.isParked(w.id))
         #expect(f.journal.entries.isEmpty)
     }
 

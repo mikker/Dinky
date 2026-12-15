@@ -289,6 +289,21 @@ public final class FrameScheduler: @unchecked Sendable {
         }
     }
 
+    /// Waits, up to `timeout`, for the queues of `pids` to finish everything already on them: a write that
+    /// was under way when `cancel` ran, the reads it settles on, a timed-out position batch. Frames read after
+    /// this returns `true` are the ones those queues left behind. Returns `false` if one is still busy.
+    public func waitUntilIdle(_ pids: Set<Int32>, timeout: TimeInterval) -> Bool {
+        let group = DispatchGroup()
+        lock.withLock {
+            for pid in pids {
+                guard let app = apps[pid] else { continue }
+                group.enter()
+                app.queue.async { group.leave() }
+            }
+        }
+        return group.wait(timeout: .now() + timeout) == .success
+    }
+
     /// Take everything pending for one process and write it, steps first. Runs on the process's queue.
     private func drain(_ app: App) {
         let (steps, jobs, batches, needsPrepare, generation, revisions) = lock.withLock {
