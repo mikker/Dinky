@@ -79,6 +79,11 @@ extension Config {
     # window-identifier = '^DocumentSettingsWindow$' # AXIdentifier, not a numeric window ID
     # enabled = false
 
+    [menu-bar]
+    workspaces = 'current'          # current | non-empty | all
+    # [menu-bar.labels]
+    # 10 = 'T'                      # optional short menu bar labels by workspace number
+
     [focus-follows-mouse]
     enabled = false
     delay-ms = 100                  # how long the pointer rests on a window before it takes focus

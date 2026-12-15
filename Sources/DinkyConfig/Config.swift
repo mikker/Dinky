@@ -36,6 +36,7 @@ public struct Config: Equatable {
     /// `[display.<pattern>]` overrides, in file order.
     public var displays: [DisplayOverride] = []
     public var borders = Borders()
+    public var menuBar = MenuBar()
     public var focusFollowsMouse = FocusFollowsMouse()
     public var swipe = Swipe()
     public var animations = Animations()
@@ -78,11 +79,12 @@ public struct Config: Equatable {
         return try parse(toml)
     }
 
-    /// Only changed border settings bypass window updates; an unchanged reload still retries arrangement.
+    /// Only changed border or menu bar settings bypass window updates; an unchanged reload still retries arrangement.
     public func requiresWindowUpdate(comparedTo previous: Config) -> Bool {
-        guard borders != previous.borders else { return true }
+        guard borders != previous.borders || menuBar != previous.menuBar else { return true }
         var nonDecoration = self
         nonDecoration.borders = previous.borders
+        nonDecoration.menuBar = previous.menuBar
         return nonDecoration != previous
     }
 
@@ -173,6 +175,7 @@ public struct Config: Equatable {
             }
         }
         borders = try t.table("borders").map(Borders.init) ?? borders
+        menuBar = try t.table("menu-bar").map { try MenuBar($0, workspaces: workspaces) } ?? menuBar
         focusFollowsMouse = try t.table("focus-follows-mouse").map(FocusFollowsMouse.init) ?? focusFollowsMouse
         swipe = try t.table("swipe").map(Swipe.init) ?? swipe
         animations = try t.table("animations").map(Animations.init) ?? animations
@@ -445,6 +448,46 @@ public struct Borders: Equatable {
     /// Whether windows of the app with this bundle ID get a border.
     public func decorates(bundleID: String?) -> Bool {
         !(bundleID.map(excludeApps.contains) ?? false)
+    }
+}
+
+/// Which workspaces the menu bar item shows.
+public enum MenuBarWorkspaces: String, CaseIterable {
+    case current
+    case nonEmpty = "non-empty"
+    case all
+}
+
+/// `[menu-bar]`: how the menu bar item displays workspaces.
+public struct MenuBar: Equatable {
+    /// `current` shows the focused workspace number as text; `non-empty` shows every occupied workspace
+    /// plus the focused one as badges; `all` shows every configured workspace.
+    public var workspaces = MenuBarWorkspaces.current
+    /// Optional short labels for workspace numbers in the menu bar, e.g. `10 = 'T'`.
+    public var labels: [Int: String] = [:]
+
+    public init() {}
+
+    public func label(for workspace: Int) -> String {
+        labels[workspace] ?? "\(workspace)"
+    }
+
+    init(_ t: Table, workspaces workspaceCount: Int) throws {
+        workspaces = try t.choice("workspaces") ?? workspaces
+        if let labelTable = try t.table("labels") {
+            for key in labelTable.keys {
+                guard let n = Int(key), String(n) == key, (1...workspaceCount).contains(n) else {
+                    throw ConfigError(path: labelTable.path(key), "'\(key)' is not a workspace number from 1 to \(workspaceCount)")
+                }
+                let value = try labelTable.string(key)!
+                guard !value.isEmpty else {
+                    throw ConfigError(path: labelTable.path(key), "label can't be empty")
+                }
+                labels[n] = value
+            }
+            try labelTable.done()
+        }
+        try t.done()
     }
 }
 
