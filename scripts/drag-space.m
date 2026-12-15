@@ -1,33 +1,15 @@
-// Standalone experimental CLI for issue #96.
-// NOT integrated into Dinky. Compiles on demand via scripts/drag-space.sh.
-//
-// Sequence proved in VM:
-//   1. User aims cursor at a known blank area of the target window's title bar during countdown.
-//   2. Validate permissions (Accessibility + System Events Automation), buttons/modifiers, and target.
-//   3. Post simulated leftMouseDown at cursor (no nudge, no cursor warp).
-//   4. Trigger Space switch via System Events key code 124 (right) / 123 (left) using control down.
-//   5. Wait boundedly for Space switch, always post leftMouseUp, then verify target window's live Space.
+// Standalone experimental CLI for issue #96 (not integrated into Dinky).
+// VM-proved sequence: leftMouseDown on blank title bar (no warp/nudge), System Events
+// Control+Left/Right (key code 123/124), release after Space switch, verify arrival.
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
-#include <errno.h>
 #include <math.h>
 #include <signal.h>
-#include <spawn.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/wait.h>
 #include <time.h>
-#include <unistd.h>
 
-extern char **environ;
-
-// Minimal SkyLight declarations for read-only hit-testing and Space verification (matches Sources/DinkyPrivate/skylight.h).
 extern int SLSMainConnectionID(void);
 extern CFArrayRef SLSCopyManagedDisplaySpaces(int cid);
 extern uint64_t SLSManagedDisplayGetCurrentSpace(int cid, CFStringRef uuid);
@@ -35,798 +17,493 @@ extern CFArrayRef SLSCopySpacesForWindows(int cid, int selector, CFArrayRef wind
 extern CGError SLSFindWindowAndOwner(int cid, int zero, int one, int zero2,
                                      CGPoint *point, CGPoint *windowPoint, uint32_t *wid, int *ownerCid);
 
-typedef enum {
+typedef NS_ENUM(NSInteger, DragDirection) {
     DragDirectionNone = 0,
-    DragDirectionLeft = 1,
-    DragDirectionRight = 2,
-} DragDirection;
+    DragDirectionLeft,
+    DragDirectionRight,
+};
 
 typedef struct {
     DragDirection direction;
-    double countdownSeconds;
-    double titlebarHeight;
-    bool dryRun;
-    bool showHelp;
+    BOOL dryRun;
+    BOOL showHelp;
 } DragConfig;
 
 typedef struct {
-    uint32_t windowID;
+    uint32_t wid;
+    pid_t pid;
     int layer;
     CGRect bounds;
-    char ownerName[256];
-} WindowCandidate;
+} TargetWindow;
 
-static const double kDefaultCountdownSeconds = 3.0;
-static const double kMaxCountdownSeconds = 30.0;
-static const double kDefaultTitlebarHeight = 56.0;
-static const double kMinTitlebarHeight = 20.0;
-static const double kMaxTitlebarHeight = 120.0;
+static const double kMinWidth = 160.0;
+static const double kMinHeight = 60.0;
+static const double kLeftInset = 80.0;   // clear of traffic-light window controls
+static const double kRightInset = 12.0;
+static const double kTopInset = 4.0;
+static const double kTitlebarMaxY = 36.0;
 
-static bool parse_double_in_range(const char *raw, double minVal, double maxVal, double *outVal)
+static NSString *parseArgs(NSArray<NSString *> *args, DragConfig *cfg)
 {
-    if (!raw || raw[0] == '\0') return false;
-    errno = 0;
-    char *end = NULL;
-    double value = strtod(raw, &end);
-    if (errno != 0 || end == raw || *end != '\0' || !isfinite(value)) return false;
-    if (value < minVal || value > maxVal) return false;
-    *outVal = value;
-    return true;
-}
-
-static bool parse_args(int argc, char *const argv[], DragConfig *cfg, char *errBuf, size_t errCap)
-{
-    cfg->direction = DragDirectionNone;
-    cfg->countdownSeconds = kDefaultCountdownSeconds;
-    cfg->titlebarHeight = kDefaultTitlebarHeight;
-    cfg->dryRun = false;
-    cfg->showHelp = false;
-
-    for (int i = 1; i < argc; i++) {
-        const char *arg = argv[i];
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
-            cfg->showHelp = true;
-            return true;
-        } else if (strcmp(arg, "--dry-run") == 0) {
-            cfg->dryRun = true;
-        } else if (strcmp(arg, "--countdown") == 0) {
-            if (i + 1 >= argc) {
-                snprintf(errBuf, errCap, "missing value for --countdown");
-                return false;
-            }
-            if (!parse_double_in_range(argv[++i], 0.0, kMaxCountdownSeconds, &cfg->countdownSeconds)) {
-                snprintf(errBuf, errCap, "invalid --countdown value (expected 0..%.0f): %s", kMaxCountdownSeconds, argv[i]);
-                return false;
-            }
-        } else if (strcmp(arg, "--titlebar-height") == 0) {
-            if (i + 1 >= argc) {
-                snprintf(errBuf, errCap, "missing value for --titlebar-height");
-                return false;
-            }
-            if (!parse_double_in_range(argv[++i], kMinTitlebarHeight, kMaxTitlebarHeight, &cfg->titlebarHeight)) {
-                snprintf(errBuf, errCap, "invalid --titlebar-height value (expected %.0f..%.0f): %s",
-                         kMinTitlebarHeight, kMaxTitlebarHeight, argv[i]);
-                return false;
-            }
-        } else if (arg[0] == '-') {
-            snprintf(errBuf, errCap, "unknown option: %s", arg);
-            return false;
-        } else if (strcmp(arg, "left") == 0 || strcmp(arg, "right") == 0) {
+    *cfg = (DragConfig){0};
+    for (NSUInteger i = 1; i < args.count; i++) {
+        NSString *arg = args[i];
+        if ([arg isEqualToString:@"-h"] || [arg isEqualToString:@"--help"]) {
+            cfg->showHelp = YES;
+            return nil;
+        } else if ([arg isEqualToString:@"--dry-run"]) {
+            cfg->dryRun = YES;
+        } else if ([arg isEqualToString:@"left"] || [arg isEqualToString:@"right"]) {
             if (cfg->direction != DragDirectionNone) {
-                snprintf(errBuf, errCap, "direction specified more than once: %s", arg);
-                return false;
+                return [NSString stringWithFormat:@"direction specified more than once: %@", arg];
             }
-            cfg->direction = (strcmp(arg, "left") == 0) ? DragDirectionLeft : DragDirectionRight;
+            cfg->direction = [arg isEqualToString:@"left"] ? DragDirectionLeft : DragDirectionRight;
+        } else if ([arg hasPrefix:@"-"]) {
+            return [NSString stringWithFormat:@"unknown option: %@", arg];
         } else {
-            snprintf(errBuf, errCap, "invalid direction (expected 'left' or 'right'): %s", arg);
-            return false;
+            return [NSString stringWithFormat:@"invalid direction (expected 'left' or 'right'): %@", arg];
         }
     }
-
     if (cfg->direction == DragDirectionNone) {
-        snprintf(errBuf, errCap, "missing direction (expected 'left' or 'right')");
-        return false;
+        return @"missing direction (expected 'left' or 'right')";
     }
-    return true;
+    return nil;
 }
 
-static CGEventFlags active_modifier_mask(CGEventFlags flags)
+static CGEventFlags heldModifiers(CGEventFlags flags)
 {
-    const CGEventFlags guarded =
-        kCGEventFlagMaskShift |
-        kCGEventFlagMaskControl |
-        kCGEventFlagMaskAlternate |
-        kCGEventFlagMaskCommand;
-    return flags & guarded;
+    return flags & (kCGEventFlagMaskShift | kCGEventFlagMaskControl |
+                    kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand);
 }
 
-static void format_modifier_mask(CGEventFlags mask, char *buf, size_t cap)
+static BOOL isAllowedTitlebarRole(NSString *role)
 {
-    buf[0] = '\0';
-    struct {
-        CGEventFlags bit;
-        const char *name;
-    } items[] = {
-        {kCGEventFlagMaskShift, "Shift"},
-        {kCGEventFlagMaskControl, "Control"},
-        {kCGEventFlagMaskAlternate, "Option"},
-        {kCGEventFlagMaskCommand, "Command"},
-    };
-    bool first = true;
-    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
-        if ((mask & items[i].bit) == 0) continue;
-        size_t len = strlen(buf);
-        snprintf(buf + len, cap - len, "%s%s", first ? "" : "+", items[i].name);
-        first = false;
-    }
+    if (!role) return NO;
+    return [role isEqualToString:@"AXWindow"] ||
+           [role isEqualToString:@"AXToolbar"] ||
+           [role isEqualToString:@"AXGroup"] ||
+           [role isEqualToString:@"AXStaticText"];
 }
 
-static bool is_disallowed_owner(const char *ownerName)
+static NSString *validateTarget(TargetWindow target, NSString *owner, CGPoint cursor)
 {
-    if (!ownerName || ownerName[0] == '\0') return true;
-    static const char *const kBlocked[] = {
-        "Dock",
-        "Window Server",
-        "WindowServer",
-        "Control Center",
-        "Notification Center",
-    };
-    for (size_t i = 0; i < sizeof(kBlocked) / sizeof(kBlocked[0]); i++) {
-        if (strcmp(ownerName, kBlocked[i]) == 0) return true;
+    if (target.wid == 0) return @"no window under cursor";
+    if (target.layer != 0) {
+        return [NSString stringWithFormat:@"non-normal window (layer %d, owner '%@')", target.layer, owner ?: @""];
     }
-    return false;
+    NSSet<NSString *> *blocked = [NSSet setWithArray:@[
+        @"", @"Dock", @"Window Server", @"WindowServer", @"Control Center", @"Notification Center"
+    ]];
+    if (!owner || [blocked containsObject:owner]) {
+        return [NSString stringWithFormat:@"system UI window ('%@')", owner ?: @""];
+    }
+    if (target.bounds.size.width < kMinWidth || target.bounds.size.height < kMinHeight) {
+        return [NSString stringWithFormat:@"window too small (%.0fx%.0f)",
+                target.bounds.size.width, target.bounds.size.height];
+    }
+    double relX = cursor.x - target.bounds.origin.x;
+    double relY = cursor.y - target.bounds.origin.y;
+    if (relX < kLeftInset || relX > target.bounds.size.width - kRightInset) {
+        return [NSString stringWithFormat:@"cursor outside safe blank titlebar x-band (%.1fpt)", relX];
+    }
+    if (relY < kTopInset || relY > kTitlebarMaxY) {
+        return [NSString stringWithFormat:@"cursor outside titlebar y-band (%.1fpt; allowed %.0f..%.0fpt)",
+                relY, kTopInset, kTitlebarMaxY];
+    }
+    return nil;
 }
 
-static bool validate_titlebar_candidate(const WindowCandidate *cand, CGPoint cursor, double maxTitlebarHeight,
-                                        char *errBuf, size_t errCap)
+static uint64_t soleSpaceID(NSArray<NSNumber *> *spaces)
 {
-    if (!cand || cand->windowID == 0) {
-        snprintf(errBuf, errCap, "no visible window found under cursor");
-        return false;
-    }
-    if (cand->layer != 0) {
-        snprintf(errBuf, errCap,
-                 "cursor is over a non-normal window (layer %d, owner '%s', wid=%u); aim at a normal window title bar",
-                 cand->layer, cand->ownerName, cand->windowID);
-        return false;
-    }
-    if (is_disallowed_owner(cand->ownerName)) {
-        snprintf(errBuf, errCap, "cursor is over system UI ('%s', wid=%u); aim at an application window title bar",
-                 cand->ownerName, cand->windowID);
-        return false;
-    }
-    if (cand->bounds.size.width < 100.0 || cand->bounds.size.height < 60.0) {
-        snprintf(errBuf, errCap,
-                 "target window is too small (%.0fx%.0f, owner '%s', wid=%u)",
-                 cand->bounds.size.width, cand->bounds.size.height, cand->ownerName, cand->windowID);
-        return false;
-    }
-
-    double relX = cursor.x - cand->bounds.origin.x;
-    double relY = cursor.y - cand->bounds.origin.y;
-    if (relX < 6.0 || relX > cand->bounds.size.width - 6.0) {
-        snprintf(errBuf, errCap,
-                 "cursor is too close to the horizontal edge of '%s' (x offset %.1f in width %.0f)",
-                 cand->ownerName, relX, cand->bounds.size.width);
-        return false;
-    }
-    if (relY < 2.0 || relY > maxTitlebarHeight) {
-        snprintf(errBuf, errCap,
-                 "cursor is not near the title bar of '%s' (y offset %.1fpt from top; allowed 2..%.0fpt)",
-                 cand->ownerName, relY, maxTitlebarHeight);
-        return false;
-    }
-    return true;
+    if (spaces.count != 1) return 0;
+    return spaces[0].unsignedLongLongValue;
 }
 
-static bool is_disallowed_ax_role(const char *role)
+static BOOL verifiedArrival(uint64_t beforeDisplaySpace, uint64_t afterDisplaySpace,
+                            NSArray<NSNumber *> *afterWindowSpaces)
 {
-    if (!role) return false;
-    return strcmp(role, "AXButton") == 0 || strcmp(role, "AXMenuBarItem") == 0;
-}
-
-static bool verify_window_space_changed(uint64_t beforeWindowSpace, uint64_t afterWindowSpace)
-{
-    return beforeWindowSpace != 0 && afterWindowSpace != 0 && afterWindowSpace != beforeWindowSpace;
+    uint64_t afterWin = soleSpaceID(afterWindowSpaces);
+    return beforeDisplaySpace != 0 &&
+           afterDisplaySpace != 0 &&
+           afterDisplaySpace != beforeDisplaySpace &&
+           afterWin == afterDisplaySpace;
 }
 
 #ifndef DRAG_SPACE_UNIT_TEST
 
-static const int kPollStepMs = 20;
+static const int kCountdownMs = 3000;
+static const int kPollMs = 20;
 static const int kPreflightTimeoutMs = 5000;
-static const int kMouseDownSettleMs = 100;
-static const int kKeystrokeTimeoutMs = 2500;
-static const int kSwitchHoldTimeoutMs = 1200;
-static const int kPostSwitchHoldSettleMs = 150;
+static const int kDownSettleMs = 100;
+static const int kKeyTimeoutMs = 2500;
+static const int kHoldTimeoutMs = 1200;
+static const int kPostSwitchSettleMs = 150;
 static const int kVerifyTimeoutMs = 1000;
 
-static volatile sig_atomic_t g_interrupted_signal = 0;
+static volatile sig_atomic_t g_signal = 0;
 
-static void handle_termination_signal(int sig)
+static void onSignal(int sig)
 {
-    if (g_interrupted_signal == 0) {
-        g_interrupted_signal = sig;
+    if (g_signal == 0) g_signal = sig;
+}
+
+static void installSignals(void)
+{
+    signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa = {0};
+    sa.sa_handler = onSignal;
+    sigemptyset(&sa.sa_mask);
+    int sigs[] = {SIGINT, SIGTERM, SIGHUP, SIGTSTP};
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        sigaction(sigs[i], &sa, NULL);
     }
 }
 
-static void install_signal_handlers(void)
-{
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = handle_termination_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0; // No SA_RESTART so blocking syscalls return promptly on signal.
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGHUP, &sa, NULL);
-}
-
-static void print_usage(FILE *out)
-{
-    fputs(
-        "Usage: drag-space <left|right> [options]\n"
-        "\n"
-        "Standalone experimental CLI for issue #96 (not integrated into Dinky).\n"
-        "Aim your cursor at a blank area of the target window's title bar during the\n"
-        "countdown. No cursor warping is performed.\n"
-        "\n"
-        "Options:\n"
-        "  --countdown <seconds>    Aiming countdown before mouse down (default: 3.0, range: 0..30)\n"
-        "  --titlebar-height <pt>   Max distance from window top for title bar (default: 56, range: 20..120)\n"
-        "  --dry-run                Validate permissions and target without posting mouse/key events\n"
-        "  -h, --help               Show this help and exit\n",
-        out
-    );
-}
-
-static void sleep_ms(int ms)
-{
-    if (ms <= 0) return;
-    struct timespec req = {
-        .tv_sec = ms / 1000,
-        .tv_nsec = (long)(ms % 1000) * 1000000L,
-    };
-    nanosleep(&req, NULL);
-}
-
-static int64_t monotonic_now_ms(void)
+static int64_t nowMs(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-static bool sleep_interruptible_ms(int totalMs)
+static void sleepMs(int ms)
 {
-    int64_t deadline = monotonic_now_ms() + totalMs;
-    while (monotonic_now_ms() < deadline) {
-        if (g_interrupted_signal != 0) return false;
-        int64_t remaining = deadline - monotonic_now_ms();
-        int step = (remaining < kPollStepMs) ? (int)remaining : kPollStepMs;
-        if (step <= 0) break;
-        sleep_ms(step);
-    }
-    return g_interrupted_signal == 0;
+    if (ms <= 0) return;
+    struct timespec req = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L};
+    nanosleep(&req, NULL);
 }
 
-// Runs `/usr/bin/osascript -e <script>` with a strict bounded timeout and signal cancellation.
-// Kills the child process immediately on timeout or signal to avoid delayed keystrokes.
-static bool run_osascript_bounded(const char *script, int timeoutMs, char *errBuf, size_t errCap)
+static BOOL sleepInterruptible(int totalMs)
 {
-    int pipefd[2] = {-1, -1};
-    if (pipe(pipefd) != 0) {
-        snprintf(errBuf, errCap, "pipe() failed: %s", strerror(errno));
-        return false;
+    int64_t deadline = nowMs() + totalMs;
+    while (nowMs() < deadline) {
+        if (g_signal != 0) return NO;
+        int64_t rem = deadline - nowMs();
+        sleepMs((int)(rem < kPollMs ? rem : kPollMs));
     }
-
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addclose(&actions, pipefd[0]);
-    posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDERR_FILENO);
-    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addclose(&actions, pipefd[1]);
-
-    char *const argv[] = {"/usr/bin/osascript", "-e", (char *)script, NULL};
-    pid_t pid = 0;
-    int spawnErr = posix_spawn(&pid, "/usr/bin/osascript", &actions, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(pipefd[1]);
-
-    if (spawnErr != 0) {
-        close(pipefd[0]);
-        snprintf(errBuf, errCap, "failed to spawn osascript: %s", strerror(spawnErr));
-        return false;
-    }
-
-    int status = 0;
-    bool finished = false;
-    bool timedOut = false;
-    bool interrupted = false;
-    int64_t deadline = monotonic_now_ms() + timeoutMs;
-
-    while (true) {
-        pid_t waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid) {
-            finished = true;
-            break;
-        }
-        if (waited < 0 && errno != EINTR) {
-            break;
-        }
-        if (g_interrupted_signal != 0) {
-            interrupted = true;
-            break;
-        }
-        if (monotonic_now_ms() >= deadline) {
-            timedOut = true;
-            break;
-        }
-        sleep_ms(kPollStepMs);
-    }
-
-    if (!finished) {
-        kill(pid, SIGTERM);
-        int64_t killDeadline = monotonic_now_ms() + 200;
-        while (monotonic_now_ms() < killDeadline) {
-            if (waitpid(pid, &status, WNOHANG) == pid) {
-                finished = true;
-                break;
-            }
-            sleep_ms(10);
-        }
-        if (!finished) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-        }
-    }
-
-    char stderrText[512];
-    ssize_t n = read(pipefd[0], stderrText, sizeof(stderrText) - 1);
-    close(pipefd[0]);
-    if (n > 0) {
-        stderrText[n] = '\0';
-        while (n > 0 && (stderrText[n - 1] == '\n' || stderrText[n - 1] == '\r')) {
-            stderrText[--n] = '\0';
-        }
-    } else {
-        stderrText[0] = '\0';
-    }
-
-    if (interrupted) {
-        snprintf(errBuf, errCap, "interrupted while running osascript (signal %d)", (int)g_interrupted_signal);
-        return false;
-    }
-    if (timedOut) {
-        snprintf(errBuf, errCap, "osascript timed out after %dms%s%s",
-                 timeoutMs, stderrText[0] ? ": " : "", stderrText);
-        return false;
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        snprintf(errBuf, errCap, "osascript failed (exit %d)%s%s",
-                 code, stderrText[0] ? ": " : "", stderrText);
-        return false;
-    }
-    return true;
+    return g_signal == 0;
 }
 
-static bool preflight_permissions(char *errBuf, size_t errCap)
+static BOOL runOsascript(NSString *script, int timeoutMs, NSString **outErr)
 {
-    if (!AXIsProcessTrusted()) {
-        snprintf(errBuf, errCap,
-                 "Accessibility permission is missing. Grant Accessibility to your terminal in "
-                 "System Settings -> Privacy & Security -> Accessibility.");
-        return false;
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    task.arguments = @[@"-e", script];
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+
+    NSError *launchErr = nil;
+    if (![task launchAndReturnError:&launchErr]) {
+        if (outErr) *outErr = launchErr.localizedDescription ?: @"failed to launch osascript";
+        return NO;
     }
-    if (!CGPreflightPostEventAccess()) {
-        snprintf(errBuf, errCap,
-                 "Event posting permission is missing. Grant Accessibility to your terminal in "
-                 "System Settings -> Privacy & Security -> Accessibility.");
-        return false;
+
+    int64_t deadline = nowMs() + timeoutMs;
+    BOOL timedOut = NO;
+    while (task.isRunning) {
+        if (g_signal != 0) break;
+        if (nowMs() >= deadline) { timedOut = YES; break; }
+        sleepMs(kPollMs);
     }
-    // Preflight Automation permission for System Events BEFORE posting any mouse-down event.
-    char osaErr[512] = {0};
-    if (!run_osascript_bounded("tell application \"System Events\" to count of processes",
-                               kPreflightTimeoutMs, osaErr, sizeof(osaErr))) {
-        snprintf(errBuf, errCap,
-                 "System Events Automation preflight failed (%s). Grant Automation for System Events in "
-                 "System Settings -> Privacy & Security -> Automation.",
-                 osaErr);
-        return false;
+
+    if (task.isRunning) {
+        [task terminate];
+        int64_t killBy = nowMs() + 200;
+        while (task.isRunning && nowMs() < killBy) sleepMs(10);
+        if (task.isRunning) kill(task.processIdentifier, SIGKILL);
+        [task waitUntilExit];
+        if (outErr) {
+            *outErr = timedOut ? [NSString stringWithFormat:@"osascript timed out after %dms", timeoutMs]
+                               : [NSString stringWithFormat:@"interrupted (signal %d)", (int)g_signal];
+        }
+        return NO;
     }
-    return true;
+
+    if (task.terminationReason != NSTaskTerminationReasonExit || task.terminationStatus != 0) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"osascript exited %d", task.terminationStatus];
+        return NO;
+    }
+    return YES;
 }
 
-static bool guard_inputs_idle(char *errBuf, size_t errCap)
+static BOOL currentCursor(CGPoint *outPt)
+{
+    CGEventRef e = CGEventCreate(NULL);
+    if (!e) return NO;
+    *outPt = CGEventGetLocation(e);
+    CFRelease(e);
+    return YES;
+}
+
+static NSString *checkInputsIdle(void)
 {
     if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
         CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight) ||
         CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) {
-        snprintf(errBuf, errCap, "a mouse button is currently pressed; release all mouse buttons and retry");
-        return false;
+        return @"mouse button currently pressed";
     }
-
-    CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
-    CGEventFlags held = active_modifier_mask(flags);
-    if (held != 0) {
-        char names[128];
-        format_modifier_mask(held, names, sizeof(names));
-        snprintf(errBuf, errCap, "modifier key(s) currently held (%s); release modifiers and retry", names);
-        return false;
+    if (heldModifiers(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)) != 0) {
+        return @"modifier key currently held";
     }
-    return true;
+    return nil;
 }
 
-static bool current_cursor_location(CGPoint *outPoint)
+static uint32_t hitWindowID(CGPoint pt)
 {
-    CGEventRef probe = CGEventCreate(NULL);
-    if (!probe) return false;
-    *outPoint = CGEventGetLocation(probe);
-    CFRelease(probe);
-    return true;
+    CGPoint hit = pt, winPt = CGPointZero;
+    uint32_t wid = 0;
+    int ownerCid = 0;
+    if (SLSFindWindowAndOwner(SLSMainConnectionID(), 0, 1, 0, &hit, &winPt, &wid, &ownerCid) != kCGErrorSuccess) {
+        return 0;
+    }
+    return wid;
 }
 
-static bool populate_candidate_from_info(NSDictionary *info, WindowCandidate *outCand)
+static BOOL lookupWindow(CGPoint pt, TargetWindow *outTarget, NSString **outOwner)
 {
-    if (!info) return false;
-    NSNumber *alphaNum = info[(id)kCGWindowAlpha];
-    double alpha = alphaNum ? alphaNum.doubleValue : 1.0;
-    if (alpha <= 0.01) return false;
+    *outTarget = (TargetWindow){0};
+    uint32_t wid = hitWindowID(pt);
+    if (wid == 0) return NO;
+
+    NSArray *arr = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid));
+    NSDictionary *info = arr.firstObject;
+    if (!info) return NO;
+    double alpha = info[(id)kCGWindowAlpha] ? [info[(id)kCGWindowAlpha] doubleValue] : 1.0;
+    if (alpha <= 0.01) return NO;
 
     CGRect bounds = CGRectZero;
-    NSDictionary *boundsDict = info[(id)kCGWindowBounds];
-    if (!boundsDict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds)) {
-        return false;
-    }
-    if (bounds.size.width < 1.0 || bounds.size.height < 1.0) return false;
+    NSDictionary *bdict = info[(id)kCGWindowBounds];
+    if (!bdict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) return NO;
+    if (!CGRectContainsPoint(bounds, pt)) return NO;
 
-    outCand->windowID = [info[(id)kCGWindowNumber] unsignedIntValue];
-    outCand->layer = [info[(id)kCGWindowLayer] intValue];
-    outCand->bounds = bounds;
-    NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
-    strlcpy(outCand->ownerName, owner.UTF8String, sizeof(outCand->ownerName));
-    return outCand->windowID != 0;
+    *outTarget = (TargetWindow){
+        .wid = wid,
+        .pid = [info[(id)kCGWindowOwnerPID] intValue],
+        .layer = [info[(id)kCGWindowLayer] intValue],
+        .bounds = bounds,
+    };
+    if (outOwner) *outOwner = info[(id)kCGWindowOwnerName] ?: @"";
+    return YES;
 }
 
-static bool find_topmost_window_at(CGPoint point, WindowCandidate *outCand)
+static NSString *checkAXTitlebar(CGPoint pt, pid_t expectedPID)
 {
-    memset(outCand, 0, sizeof(*outCand));
-
-    // Prefer WindowServer's real click hit-test so click-through overlays (e.g. Dinky borders) are skipped.
-    int cid = SLSMainConnectionID();
-    CGPoint hitPoint = point;
-    CGPoint windowPoint = CGPointZero;
-    uint32_t hitWid = 0;
-    int ownerCid = 0;
-    if (SLSFindWindowAndOwner(cid, 0, 1, 0, &hitPoint, &windowPoint, &hitWid, &ownerCid) == kCGErrorSuccess &&
-        hitWid != 0) {
-        CFArrayRef one = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, hitWid);
-        if (one) {
-            bool ok = false;
-            if (CFArrayGetCount(one) > 0) {
-                NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(one, 0);
-                ok = populate_candidate_from_info(info, outCand) && CGRectContainsPoint(outCand->bounds, point);
-            }
-            CFRelease(one);
-            if (ok) return true;
-        }
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return @"AX system-wide element unavailable";
+    AXUIElementRef el = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(sys, (float)pt.x, (float)pt.y, &el);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !el) {
+        return [NSString stringWithFormat:@"AX hit-test failed (%d)", (int)err];
     }
 
-    CFArrayRef list = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID
-    );
-    if (!list) return false;
-
-    bool found = false;
-    CFIndex count = CFArrayGetCount(list);
-    for (CFIndex i = 0; i < count; i++) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
-        WindowCandidate cand = {0};
-        if (!populate_candidate_from_info(info, &cand)) continue;
-        if (!CGRectContainsPoint(cand.bounds, point)) continue;
-        *outCand = cand;
-        found = true;
-        break;
+    pid_t axPid = 0;
+    if (AXUIElementGetPid(el, &axPid) != kAXErrorSuccess || axPid != expectedPID) {
+        CFRelease(el);
+        return @"AX element owner does not match target window";
     }
 
-    CFRelease(list);
-    return found;
-}
-
-static bool check_ax_element_not_button(CGPoint point, char *errBuf, size_t errCap)
-{
-    AXUIElementRef systemWide = AXUIElementCreateSystemWide();
-    if (!systemWide) return true;
-
-    AXUIElementRef element = NULL;
-    AXError err = AXUIElementCopyElementAtPosition(systemWide, (float)point.x, (float)point.y, &element);
-    CFRelease(systemWide);
-    if (err != kAXErrorSuccess || !element) return true;
-
-    bool ok = true;
     CFTypeRef roleVal = NULL;
-    if (AXUIElementCopyAttributeValue(element, kAXRoleAttribute, &roleVal) == kAXErrorSuccess && roleVal) {
-        if (CFGetTypeID(roleVal) == CFStringGetTypeID()) {
-            NSString *role = (__bridge NSString *)roleVal;
-            if (is_disallowed_ax_role(role.UTF8String)) {
-                snprintf(errBuf, errCap,
-                         "cursor is over an interactive UI element (%s); aim at a blank area of the title bar",
-                         role.UTF8String);
-                ok = false;
-            }
-        }
-        CFRelease(roleVal);
+    err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleVal);
+    CFRelease(el);
+    if (err != kAXErrorSuccess || !roleVal || CFGetTypeID(roleVal) != CFStringGetTypeID()) {
+        if (roleVal) CFRelease(roleVal);
+        return @"AX role lookup failed";
     }
-    CFRelease(element);
-    return ok;
+
+    NSString *role = CFBridgingRelease(roleVal);
+    if (!isAllowedTitlebarRole(role)) {
+        return [NSString stringWithFormat:@"cursor over unsafe AX element '%@'", role];
+    }
+    return nil;
 }
 
-static NSString *display_uuid_for_point(CGPoint point, CGDirectDisplayID *outDisplayID)
+static NSString *displayUUIDAt(CGPoint pt, CGDirectDisplayID *outID)
 {
     CGDirectDisplayID did = 0;
     uint32_t count = 0;
-    if (CGGetDisplaysWithPoint(point, 1, &did, &count) != kCGErrorSuccess || count == 0) {
-        did = CGMainDisplayID();
-    }
-    if (outDisplayID) *outDisplayID = did;
+    if (CGGetDisplaysWithPoint(pt, 1, &did, &count) != kCGErrorSuccess || count == 0) return nil;
+    if (outID) *outID = did;
     CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(did);
     if (!uuid) return nil;
-    NSString *str = CFBridgingRelease(CFUUIDCreateString(NULL, uuid));
+    NSString *s = CFBridgingRelease(CFUUIDCreateString(NULL, uuid));
     CFRelease(uuid);
-    return str;
+    return s;
 }
 
-static uint64_t live_window_space_id(uint32_t wid)
+static NSArray<NSNumber *> *windowSpaces(uint32_t wid)
 {
-    int cid = SLSMainConnectionID();
-    NSArray *windows = @[@(wid)];
-    NSArray *spaces = CFBridgingRelease(SLSCopySpacesForWindows(cid, 0x7, (__bridge CFArrayRef)windows));
-    if (!spaces.count) return 0;
-    return [spaces[0] unsignedLongLongValue];
+    return CFBridgingRelease(SLSCopySpacesForWindows(SLSMainConnectionID(), 0x7, (__bridge CFArrayRef)@[@(wid)])) ?: @[];
 }
 
-static uint64_t current_display_space_id(NSString *displayUUID, CGDirectDisplayID displayID)
+static uint64_t displaySpaceID(NSString *uuid, CGDirectDisplayID did)
 {
     int cid = SLSMainConnectionID();
     NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(cid));
     for (NSDictionary *entry in managed) {
-        NSString *identifier = entry[@"Display Identifier"];
-        if (!identifier) continue;
-        bool matches = (displayUUID && [identifier caseInsensitiveCompare:displayUUID] == NSOrderedSame) ||
-                       ([identifier isEqualToString:@"Main"] && displayID == CGMainDisplayID());
-        if (matches) {
-            return SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)identifier);
+        NSString *ident = entry[@"Display Identifier"];
+        if (!ident) continue;
+        if ((uuid && [ident caseInsensitiveCompare:uuid] == NSOrderedSame) ||
+            ([ident isEqualToString:@"Main"] && did == CGMainDisplayID())) {
+            return SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)ident);
         }
     }
     return 0;
 }
 
-static bool post_left_mouse_event(CGEventType type, CGPoint point, CGEventSourceRef source)
+static void printUsage(FILE *out)
 {
-    CGEventRef event = CGEventCreateMouseEvent(source, type, point, kCGMouseButtonLeft);
-    if (!event) return false;
-    CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
-    CGEventPost(kCGHIDEventTap, event);
-    CFRelease(event);
-    return true;
+    fputs("Usage: drag-space <left|right> [--dry-run] [-h|--help]\n"
+          "Standalone #96 probe: aim at a blank titlebar area during the 3s countdown (no cursor warp).\n", out);
 }
 
-static void release_mouse_if_needed(bool *mouseDownPosted, CGPoint point, CGEventSourceRef source)
-{
-    if (!*mouseDownPosted) return;
-    post_left_mouse_event(kCGEventLeftMouseUp, point, source);
-    *mouseDownPosted = false;
-    fprintf(stderr, "Released left mouse button at (%.1f, %.1f).\n", point.x, point.y);
-}
-
-static bool run_countdown(double seconds)
-{
-    if (seconds <= 0.0) return true;
-    int totalMs = (int)llround(seconds * 1000.0);
-    fprintf(stderr, "Aim cursor at a blank area of the target window's title bar (%.1fs)...\n", seconds);
-    int lastWhole = -1;
-    int64_t deadline = monotonic_now_ms() + totalMs;
-    while (true) {
-        if (g_interrupted_signal != 0) return false;
-        int64_t remaining = deadline - monotonic_now_ms();
-        if (remaining <= 0) break;
-        int whole = (int)((remaining + 999) / 1000);
-        if (whole != lastWhole) {
-            fprintf(stderr, "  %d...\n", whole);
-            lastWhole = whole;
-        }
-        int step = (remaining < kPollStepMs) ? (int)remaining : kPollStepMs;
-        sleep_ms(step);
-    }
-    return g_interrupted_signal == 0;
-}
-
-int main(int argc, char *const argv[])
+int main(int argc, const char *argv[])
 {
     @autoreleasepool {
+        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithCapacity:(NSUInteger)argc];
+        for (int i = 0; i < argc; i++) [args addObject:@(argv[i])];
+
         DragConfig cfg;
-        char errBuf[512] = {0};
-        if (!parse_args(argc, argv, &cfg, errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: %s\n\n", errBuf);
-            print_usage(stderr);
+        NSString *argErr = parseArgs(args, &cfg);
+        if (argErr) {
+            fprintf(stderr, "Error: %s\n", argErr.UTF8String);
+            printUsage(stderr);
             return 2;
         }
-        if (cfg.showHelp) {
-            print_usage(stdout);
-            return 0;
+        if (cfg.showHelp) { printUsage(stdout); return 0; }
+
+        installSignals();
+
+        if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
+            fprintf(stderr, "Error: Accessibility permission required.\n");
+            return 1;
         }
-
-        install_signal_handlers();
-
-        if (!preflight_permissions(errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: %s\n", errBuf);
+        NSString *preErr = nil;
+        if (!runOsascript(@"tell application \"System Events\" to count of processes", kPreflightTimeoutMs, &preErr)) {
+            fprintf(stderr, "Error: System Events Automation preflight failed (%s).\n", preErr.UTF8String);
             return 1;
         }
 
-        if (!run_countdown(cfg.countdownSeconds)) {
-            fprintf(stderr, "Interrupted during countdown (signal %d); no events posted.\n", (int)g_interrupted_signal);
-            return 128 + (int)g_interrupted_signal;
-        }
-
-        if (!guard_inputs_idle(errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: %s\n", errBuf);
-            return 1;
+        fprintf(stderr, "Aim at a blank title bar area (3s)...\n");
+        for (int sec = kCountdownMs / 1000; sec >= 1; sec--) {
+            fprintf(stderr, "  %d...\n", sec);
+            if (!sleepInterruptible(1000)) return 128 + (int)g_signal;
         }
 
         CGPoint cursor = CGPointZero;
-        if (!current_cursor_location(&cursor)) {
-            fprintf(stderr, "Error: could not read current cursor location.\n");
+        if (!currentCursor(&cursor)) { fprintf(stderr, "Error: cursor location unavailable.\n"); return 1; }
+        NSString *idleErr = checkInputsIdle();
+        if (idleErr) { fprintf(stderr, "Error: %s.\n", idleErr.UTF8String); return 1; }
+
+        TargetWindow target;
+        NSString *owner = nil;
+        if (!lookupWindow(cursor, &target, &owner)) {
+            fprintf(stderr, "Error: no window found at (%.1f, %.1f).\n", cursor.x, cursor.y);
+            return 1;
+        }
+        NSString *valErr = validateTarget(target, owner, cursor);
+        if (valErr) { fprintf(stderr, "Error: %s.\n", valErr.UTF8String); return 1; }
+        NSString *axErr = checkAXTitlebar(cursor, target.pid);
+        if (axErr) { fprintf(stderr, "Error: %s.\n", axErr.UTF8String); return 1; }
+
+        CGDirectDisplayID did = 0;
+        NSString *uuid = displayUUIDAt(cursor, &did);
+        uint64_t beforeDisplaySpace = displaySpaceID(uuid, did);
+        NSArray<NSNumber *> *beforeSpaces = windowSpaces(target.wid);
+        uint64_t beforeWinSpace = soleSpaceID(beforeSpaces);
+        if (beforeWinSpace == 0 || beforeDisplaySpace == 0 || beforeWinSpace != beforeDisplaySpace) {
+            fprintf(stderr, "Error: target wid=%u must belong solely to active display Space (winSpaces=%lu, win=%llu, display=%llu).\n",
+                    target.wid, (unsigned long)beforeSpaces.count,
+                    (unsigned long long)beforeWinSpace, (unsigned long long)beforeDisplaySpace);
             return 1;
         }
 
-        WindowCandidate target;
-        if (!find_topmost_window_at(cursor, &target)) {
-            fprintf(stderr, "Error: no visible window found under cursor (%.1f, %.1f).\n", cursor.x, cursor.y);
+        // Recheck cursor, idle inputs, and same WID right before mouse down (after potentially slow AX).
+        CGPoint recheckCursor = CGPointZero;
+        if (!currentCursor(&recheckCursor) || hypot(recheckCursor.x - cursor.x, recheckCursor.y - cursor.y) > 2.0 ||
+            validateTarget(target, owner, recheckCursor) != nil) {
+            fprintf(stderr, "Error: cursor moved out of valid titlebar area during validation.\n");
             return 1;
         }
-        if (!validate_titlebar_candidate(&target, cursor, cfg.titlebarHeight, errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: %s\n", errBuf);
+        if ((idleErr = checkInputsIdle())) { fprintf(stderr, "Error: %s.\n", idleErr.UTF8String); return 1; }
+        if (hitWindowID(recheckCursor) != target.wid) {
+            fprintf(stderr, "Error: target window changed before mouse down.\n");
             return 1;
         }
-        if (!check_ax_element_not_button(cursor, errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: %s\n", errBuf);
-            return 1;
-        }
-
-        CGDirectDisplayID displayID = 0;
-        NSString *displayUUID = display_uuid_for_point(cursor, &displayID);
-        uint64_t beforeWindowSpace = live_window_space_id(target.windowID);
-        uint64_t beforeDisplaySpace = current_display_space_id(displayUUID, displayID);
-
-        const char *dirName = (cfg.direction == DragDirectionLeft) ? "left" : "right";
-        fprintf(stderr,
-                "Target: wid=%u owner='%s' bounds=(%.0f,%.0f %.0fx%.0f) cursor=(%.1f,%.1f) display=%u(%s) "
-                "win-space=%llu display-space=%llu dir=%s\n",
-                target.windowID, target.ownerName,
-                target.bounds.origin.x, target.bounds.origin.y,
-                target.bounds.size.width, target.bounds.size.height,
-                cursor.x, cursor.y,
-                displayID, displayUUID ? displayUUID.UTF8String : "unknown",
-                (unsigned long long)beforeWindowSpace,
-                (unsigned long long)beforeDisplaySpace,
-                dirName);
-
         if (cfg.dryRun) {
-            fprintf(stderr, "Dry run complete; no mouse or keyboard events posted.\n");
+            fprintf(stdout, "Dry run OK: wid=%u owner='%s' space=%llu display=%s\n",
+                    target.wid, owner.UTF8String, (unsigned long long)beforeWinSpace, uuid.UTF8String ?: "?");
             return 0;
         }
+        if (g_signal != 0) return 128 + (int)g_signal;
 
-        if (g_interrupted_signal != 0) {
-            fprintf(stderr, "Interrupted before mouse down (signal %d).\n", (int)g_interrupted_signal);
-            return 128 + (int)g_interrupted_signal;
+        CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+        CGEventRef downEvent = CGEventCreateMouseEvent(src, kCGEventLeftMouseDown, recheckCursor, kCGMouseButtonLeft);
+        CGEventRef upEvent = CGEventCreateMouseEvent(src, kCGEventLeftMouseUp, recheckCursor, kCGMouseButtonLeft);
+        if (!downEvent || !upEvent) {
+            if (downEvent) CFRelease(downEvent);
+            if (upEvent) CFRelease(upEvent);
+            if (src) CFRelease(src);
+            fprintf(stderr, "Error: failed to create mouse events.\n");
+            return 1;
         }
+        CGEventSetIntegerValueField(downEvent, kCGMouseEventClickState, 1);
+        CGEventSetIntegerValueField(upEvent, kCGMouseEventClickState, 1);
 
-        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-        bool mouseDownPosted = false;
-        int exitCode = 1;
+        // Hold phase: no printing while mouse is down; single guaranteed release path below.
+        BOOL keyOK = NO;
+        CGEventPost(kCGHIDEventTap, downEvent);
 
-        if (!post_left_mouse_event(kCGEventLeftMouseDown, cursor, source)) {
-            fprintf(stderr, "Error: failed to create leftMouseDown event.\n");
-            goto cleanup;
-        }
-        mouseDownPosted = true;
-        fprintf(stderr, "Posted leftMouseDown at (%.1f, %.1f).\n", cursor.x, cursor.y);
-
-        if (!sleep_interruptible_ms(kMouseDownSettleMs)) {
-            fprintf(stderr, "Interrupted after mouse down (signal %d).\n", (int)g_interrupted_signal);
-            exitCode = 128 + (int)g_interrupted_signal;
-            goto cleanup;
-        }
-
-        const char *keyScript = (cfg.direction == DragDirectionLeft)
-            ? "tell application \"System Events\" to key code 123 using control down"
-            : "tell application \"System Events\" to key code 124 using control down";
-
-        if (!run_osascript_bounded(keyScript, kKeystrokeTimeoutMs, errBuf, sizeof(errBuf))) {
-            fprintf(stderr, "Error: Space switch keystroke failed: %s\n", errBuf);
-            exitCode = (g_interrupted_signal != 0) ? (128 + (int)g_interrupted_signal) : 1;
-            goto cleanup;
-        }
-
-        // Hold mouse down boundedly until display or window Space changes, then settle briefly before release.
-        int64_t holdDeadline = monotonic_now_ms() + kSwitchHoldTimeoutMs;
-        bool sawSwitchDuringHold = false;
-        while (monotonic_now_ms() < holdDeadline) {
-            if (g_interrupted_signal != 0) {
-                fprintf(stderr, "Interrupted during Space switch (signal %d).\n", (int)g_interrupted_signal);
-                exitCode = 128 + (int)g_interrupted_signal;
-                goto cleanup;
-            }
-            uint64_t curDisplaySpace = current_display_space_id(displayUUID, displayID);
-            uint64_t curWindowSpace = live_window_space_id(target.windowID);
-            if ((beforeDisplaySpace != 0 && curDisplaySpace != 0 && curDisplaySpace != beforeDisplaySpace) ||
-                verify_window_space_changed(beforeWindowSpace, curWindowSpace)) {
-                sawSwitchDuringHold = true;
-                break;
-            }
-            if (!sleep_interruptible_ms(25)) {
-                exitCode = 128 + (int)g_interrupted_signal;
-                goto cleanup;
+        if (sleepInterruptible(kDownSettleMs)) {
+            NSString *script = (cfg.direction == DragDirectionLeft)
+                ? @"tell application \"System Events\" to key code 123 using control down"
+                : @"tell application \"System Events\" to key code 124 using control down";
+            keyOK = runOsascript(script, kKeyTimeoutMs, nil);
+            if (keyOK) {
+                int64_t holdEnd = nowMs() + kHoldTimeoutMs;
+                while (nowMs() < holdEnd && g_signal == 0) {
+                    uint64_t curDisp = displaySpaceID(uuid, did);
+                    if (curDisp != 0 && curDisp != beforeDisplaySpace) {
+                        sleepInterruptible(kPostSwitchSettleMs);
+                        break;
+                    }
+                    if (!sleepInterruptible(25)) break;
+                }
             }
         }
 
-        if (sawSwitchDuringHold) {
-            if (!sleep_interruptible_ms(kPostSwitchHoldSettleMs)) {
-                exitCode = 128 + (int)g_interrupted_signal;
-                goto cleanup;
-            }
+        CGEventPost(kCGHIDEventTap, upEvent);
+        CFRelease(downEvent);
+        CFRelease(upEvent);
+        if (src) CFRelease(src);
+
+        if (g_signal != 0) {
+            fprintf(stderr, "Interrupted (signal %d); released mouse.\n", (int)g_signal);
+            return 128 + (int)g_signal;
+        }
+        if (!keyOK) {
+            fprintf(stderr, "Error: System Events Space-switch keystroke failed; released mouse.\n");
+            return 1;
         }
 
-        release_mouse_if_needed(&mouseDownPosted, cursor, source);
-
-        // Verify target window's live Space changed (bounded poll after release).
-        uint64_t afterWindowSpace = live_window_space_id(target.windowID);
-        uint64_t afterDisplaySpace = current_display_space_id(displayUUID, displayID);
-        int64_t verifyDeadline = monotonic_now_ms() + kVerifyTimeoutMs;
-        while (!verify_window_space_changed(beforeWindowSpace, afterWindowSpace) &&
-               monotonic_now_ms() < verifyDeadline) {
-            if (!sleep_interruptible_ms(40)) {
-                exitCode = 128 + (int)g_interrupted_signal;
-                goto cleanup;
-            }
-            afterWindowSpace = live_window_space_id(target.windowID);
-            afterDisplaySpace = current_display_space_id(displayUUID, displayID);
+        NSArray<NSNumber *> *afterSpaces = windowSpaces(target.wid);
+        uint64_t afterDisplaySpace = displaySpaceID(uuid, did);
+        int64_t verifyEnd = nowMs() + kVerifyTimeoutMs;
+        while (!verifiedArrival(beforeDisplaySpace, afterDisplaySpace, afterSpaces) && nowMs() < verifyEnd) {
+            if (!sleepInterruptible(40)) return 128 + (int)g_signal;
+            afterSpaces = windowSpaces(target.wid);
+            afterDisplaySpace = displaySpaceID(uuid, did);
         }
 
-        fprintf(stderr,
-                "Result: wid=%u win-space %llu -> %llu | display-space %llu -> %llu\n",
-                target.windowID,
-                (unsigned long long)beforeWindowSpace,
-                (unsigned long long)afterWindowSpace,
-                (unsigned long long)beforeDisplaySpace,
-                (unsigned long long)afterDisplaySpace);
-
-        if (verify_window_space_changed(beforeWindowSpace, afterWindowSpace)) {
-            fprintf(stdout, "Moved wid=%u (%s) from Space %llu to Space %llu.\n",
-                    target.windowID, target.ownerName,
-                    (unsigned long long)beforeWindowSpace,
-                    (unsigned long long)afterWindowSpace);
-            exitCode = 0;
-        } else if (beforeWindowSpace == 0 || afterWindowSpace == 0) {
-            fprintf(stderr, "Error: could not read live Space ID for wid=%u (before=%llu, after=%llu).\n",
-                    target.windowID,
-                    (unsigned long long)beforeWindowSpace,
-                    (unsigned long long)afterWindowSpace);
-            exitCode = 1;
-        } else {
-            fprintf(stderr,
-                    "Error: target window wid=%u stayed on Space %llu (no Space change detected; "
-                    "check Mission Control Control+Left/Right shortcuts, adjacent Space availability, "
-                    "and that cursor was on a draggable title bar area).\n",
-                    target.windowID, (unsigned long long)afterWindowSpace);
-            exitCode = 1;
+        if (verifiedArrival(beforeDisplaySpace, afterDisplaySpace, afterSpaces)) {
+            fprintf(stdout, "Moved wid=%u (%s) Space %llu -> %llu.\n",
+                    target.wid, owner.UTF8String,
+                    (unsigned long long)beforeWinSpace, (unsigned long long)afterDisplaySpace);
+            return 0;
         }
-
-    cleanup:
-        release_mouse_if_needed(&mouseDownPosted, cursor, source);
-        if (source) CFRelease(source);
-        return exitCode;
+        fprintf(stderr, "Error: wid=%u did not arrive on a new active display Space (display %llu -> %llu, winSpaces=%lu).\n",
+                target.wid, (unsigned long long)beforeDisplaySpace, (unsigned long long)afterDisplaySpace,
+                (unsigned long)afterSpaces.count);
+        return 1;
     }
 }
 

@@ -30,9 +30,7 @@ class DragSpaceSafePathTests(unittest.TestCase):
     def test_cli_help_exits_zero(self):
         result = subprocess.run([str(WRAPPER), "--help"], capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Usage: drag-space <left|right>", result.stdout)
-        self.assertIn("--countdown", result.stdout)
-        self.assertIn("--dry-run", result.stdout)
+        self.assertIn("Usage: drag-space <left|right> [--dry-run] [-h|--help]", result.stdout)
 
     def test_cli_invalid_arguments_exit_two_without_side_effects(self):
         cases = [
@@ -40,9 +38,7 @@ class DragSpaceSafePathTests(unittest.TestCase):
             (["up"], "invalid direction"),
             (["left", "right"], "direction specified more than once"),
             (["right", "--unknown"], "unknown option"),
-            (["right", "--countdown", "-1"], "invalid --countdown"),
-            (["right", "--countdown", "99"], "invalid --countdown"),
-            (["right", "--titlebar-height", "10"], "invalid --titlebar-height"),
+            (["right", "--countdown", "3"], "unknown option"),
         ]
         for args, expected in cases:
             with self.subTest(args=args):
