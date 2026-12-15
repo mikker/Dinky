@@ -39,9 +39,17 @@ final class HotkeyEngine: @unchecked Sendable {
     private var tapThread: Thread?
     private var _onAppSwitcherCommit: (() -> Void)?
     private var _onLeftMouseUp: ((CGPoint) -> Void)?
-    // Tap-thread only. System Events sends the keys separately, so identify the
-    // helper by its mouse-down rather than by the keyboard event's source PID.
-    private var spaceDragHeld = false
+    // Shared by the event tap and main-thread tile drag recognition. Both Space
+    // movers tag their mouse events; System Events sends the keys separately.
+    private static let spaceDragTag: Int64 = 0x44494E4B44524147 // DINKDRAG
+    private let now: () -> ContinuousClock.Instant
+    private var spaceDragDeadline: ContinuousClock.Instant?
+    private var spaceDragHeldLocked: Bool {
+        guard let spaceDragDeadline else { return false }
+        return now() < spaceDragDeadline
+    }
+    var spaceDragHeld: Bool { lock.withLock { spaceDragHeldLocked } }
+
     private var switcher = AppSwitcherTracker()
 
     var currentMode: String { lock.withLock { reportedMode } }
@@ -60,7 +68,8 @@ final class HotkeyEngine: @unchecked Sendable {
     }
 
     /// `onCommands` is called on the main queue with the binding's commands, in order.
-    init(onCommands: @escaping ([String]) -> Void) {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }, onCommands: @escaping ([String]) -> Void) {
+        self.now = now
         self.onCommands = onCommands
         frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         frontObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -144,10 +153,10 @@ final class HotkeyEngine: @unchecked Sendable {
     }
 
     /// Reads `sides` and matches against `modes` under a single lock so a concurrent `load()` cannot split them.
-    func match(_ event: CGEvent, duringSpaceDrag: Bool = false) -> (commands: [String], predicted: Bool)? {
+    func match(_ event: CGEvent) -> (commands: [String], predicted: Bool)? {
         lock.withLock {
             guard let press = KeyPress(event, sides: sides) else { return nil }
-            if duringSpaceDrag, press.modifiers == .ctrl,
+            if spaceDragHeldLocked, press.modifiers == .ctrl,
                press.code == KeyCombo.keyCodes["left"] || press.code == KeyCombo.keyCodes["right"] {
                 return nil
             }
@@ -182,7 +191,7 @@ final class HotkeyEngine: @unchecked Sendable {
 
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            spaceDragHeld = false
+            lock.withLock { spaceDragDeadline = nil }
             switcher.reset()
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -192,18 +201,22 @@ final class HotkeyEngine: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         if type == .leftMouseDown {
-            // "DINKDRAG", paired with scripts/drag-space.m.
-            spaceDragHeld = event.getIntegerValueField(.eventSourceUserData) == 0x44494E4B44524147
+            let tagged = event.getIntegerValueField(.eventSourceUserData) == Self.spaceDragTag
+            // Bound a lost release beyond both movers' ~4s hold budgets.
+            lock.withLock { spaceDragDeadline = tagged ? now() + .seconds(6) : nil }
             return Unmanaged.passUnretained(event)
         }
         if type == .leftMouseUp {
-            spaceDragHeld = false
-            switcher.reset()
-            onLeftMouseUp?(event.location)
+            lock.withLock { spaceDragDeadline = nil }
+            // A tagged release can arrive even after a tap reset or a real down.
+            if event.getIntegerValueField(.eventSourceUserData) != Self.spaceDragTag {
+                switcher.reset()
+                onLeftMouseUp?(event.location)
+            }
             return Unmanaged.passUnretained(event)
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-        if let matched = match(event, duringSpaceDrag: spaceDragHeld) {
+        if let matched = match(event) {
             DispatchQueue.main.async { self.dispatch(matched.commands, predicted: matched.predicted) }
             return nil
         }

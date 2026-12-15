@@ -4,6 +4,52 @@ import Testing
 @testable import dinky
 
 struct SpaceDragHotkeyTests {
+    @Test func taggedReleasesNeverCountAsClicks() throws {
+        let engine = HotkeyEngine { _ in }
+        var clicks: [CGPoint] = []
+        engine.onLeftMouseUp = { clicks.append($0) }
+        let point = CGPoint(x: 34, y: 56)
+        let mouse = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                                         mouseCursorPosition: point, mouseButton: .left))
+        mouse.setIntegerValueField(.eventSourceUserData, value: 0x44494E4B44524147)
+        for reset in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+            #expect(engine.handle(.leftMouseDown, mouse) != nil)
+            #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .spaceDrag)
+            #expect(TileDragInput(hotkeys: engine, buttonDown: false) == .spaceDrag)
+            #expect(engine.handle(reset, mouse) != nil)
+            #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
+            #expect(engine.handle(.leftMouseUp, mouse) != nil)
+        }
+        #expect(engine.handle(.leftMouseDown, mouse) != nil)
+        #expect(engine.handle(.leftMouseUp, mouse) != nil)
+        #expect(TileDragInput(hotkeys: engine, buttonDown: false) == .released)
+        #expect(clicks.isEmpty)
+
+        #expect(engine.handle(.leftMouseDown, mouse) != nil)
+        let ordinary = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                            mouseCursorPosition: point, mouseButton: .left))
+        ordinary.setIntegerValueField(.eventSourceUserData, value: 42)
+        #expect(engine.handle(.leftMouseDown, ordinary) != nil)
+        #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
+        #expect(engine.handle(.leftMouseUp, mouse) != nil)
+        #expect(clicks.isEmpty)
+        #expect(engine.handle(.leftMouseUp, ordinary) != nil)
+        #expect(clicks == [point])
+    }
+
+    @Test func holdBeginningDuringButtonQueryIsIgnoredAndLostReleaseExpires() throws {
+        var now = ContinuousClock.now
+        let engine = HotkeyEngine(now: { now }) { _ in }
+        let mouse = try #require(CGEvent(source: nil))
+        mouse.setIntegerValueField(.eventSourceUserData, value: 0x44494E4B44524147)
+        let input = TileDragInput(hotkeys: engine, buttonDown: engine.handle(.leftMouseDown, mouse) != nil)
+        #expect(input == .spaceDrag)
+        now += .seconds(5)
+        #expect(engine.spaceDragHeld)
+        now += .seconds(2)
+        #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
+    }
+
     @Test func onlyTaggedHoldsPassNativeSpaceShortcuts() throws {
         let config = try Config.parse("""
         [mode.main]

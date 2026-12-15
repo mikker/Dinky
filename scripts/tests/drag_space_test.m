@@ -103,6 +103,12 @@ static void testSpaceTrace(void)
 int main(void)
 {
     @autoreleasepool {
+        CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointZero, kCGMouseButtonLeft);
+        if (!up) return 1;
+        prepareDragEvent(up);
+        expect(CGEventGetIntegerValueField(up, kCGEventSourceUserData) == 0x44494E4B44524147,
+               "tag release for click tracking");
+        CFRelease(up);
         testParseArgs();
         testModifiersAndRoles();
         testTargetValidation();
