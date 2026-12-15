@@ -97,11 +97,13 @@ final class VirtualWorkspaces {
 
     func forget(_ identity: Window.Identity) { state.members[identity] = nil }
 
-    func show(_ number: Int) throws -> VirtualChange {
+    func show(_ number: Int, focusing window: Window.Identity? = nil) throws -> VirtualChange {
         let before = visibleKeys
         let (key, home) = try destination(number)
+        if let window, state.members[window] != key { throw Failure.unknownWindow }
         activate(key, on: home)
-        return VirtualChange(oldVisible: before, newVisible: visibleKeys, membership: nil, focus: .workspace(key))
+        return VirtualChange(oldVisible: before, newVisible: visibleKeys, membership: nil,
+                             focus: window.map(VirtualChange.Focus.window) ?? .workspace(key))
     }
 
     func move(_ identity: Window.Identity, to number: Int, follow: Bool) throws -> VirtualChange {

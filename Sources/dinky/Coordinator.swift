@@ -144,6 +144,37 @@ final class Coordinator {
 
     func isParked(_ id: WindowID) -> Bool { parkedWindows[id] != nil }
 
+    func followVirtualActivation(pid: pid_t, bundleID: String?, main: () -> WindowID, ordered: () -> [WindowID]) {
+        let follow = config.followAppActivation
+        guard enabled, !presentingVirtual, follow.enabled, follow.follows(bundleID: bundleID),
+              let spaces = virtualWorkspaces else { return }
+
+        let windows = model.windows.values.filter { $0.pid == pid && $0.isNormal && !$0.isMinimized }
+        var candidates: [WindowID: Window.Identity] = [:]
+        for window in windows {
+            guard parkedWindows[window.id]?.identity == window.identity,
+                  let key = spaces.key(for: window.identity), !spaces.visibleKeys.contains(key),
+                  spaces.display(for: key) != nil else { continue }
+            candidates[window.id] = window.identity
+        }
+        guard !candidates.isEmpty else { return }
+
+        // focusedWindow deliberately masks parked IDs. Only a positive focus read should
+        // pull us away from a visible sibling; never choose by dictionary iteration order.
+        let target: Window.Identity?
+        if let focused = candidates[readFocusedWindow()] {
+            target = focused
+        } else {
+            guard !windows.contains(where: { !isParked($0.id) }) else { return }
+            target = candidates.count == 1 ? candidates.values.first
+                : candidates[main()] ?? ordered().lazy.compactMap { candidates[$0] }.first
+        }
+        guard let target, let key = spaces.key(for: target) else { return }
+        let before = spaces.snapshot()
+        guard let change = try? spaces.show(Int(key), focusing: target) else { return }
+        _ = VirtualCommand.commit(change, before: before, spaces: spaces, present: presentVirtualChange)
+    }
+
     func setParkedFloating(_ id: WindowID, _ floating: Bool) {
         parkedWindows[id]?.floating = floating
     }

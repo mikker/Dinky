@@ -73,10 +73,16 @@ enum VirtualCommand {
         } catch {
             return .error("workspace unavailable")
         }
+        return commit(change, before: before, spaces: spaces, present: present)
+            ? .ok(message) : .error("could not present virtual workspace")
+    }
+
+    static func commit(_ change: VirtualChange, before: VirtualWorkspaces.Snapshot, spaces: VirtualWorkspaces,
+                       present: Present) -> Bool {
         guard present(change, before) else {
             spaces.restore(before)
-            return .error("could not present virtual workspace")
+            return false
         }
-        return .ok(message)
+        return true
     }
 }

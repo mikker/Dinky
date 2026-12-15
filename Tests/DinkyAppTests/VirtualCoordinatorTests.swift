@@ -187,6 +187,77 @@ struct VirtualCoordinatorTests {
         deinit { try? FileManager.default.removeItem(at: directory) }
     }
 
+    private func activationFixture() throws -> Fixture {
+        let frame = CGRect(x: 100, y: 100, width: 500, height: 400)
+        let windows = (1...4).map { id in
+            Window(identity: .init(id: UInt32(id), pid: id >= 3 ? 99 : 42,
+                                   firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                   appName: "Editor", bundleID: "com.editor", frame: frame, level: 0, spaceID: 900,
+                   isOrderedIn: true, isDocument: true, isVisible: true)
+        }
+        let f = try Fixture(windows: windows)
+        f.coordinator.readFocusedWindow = { 0 }
+        for window in windows {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addFloating(window)
+            if window.id == 4 { continue }
+            _ = try f.virtualWorkspaces.move(window.identity, to: Int(window.id), follow: false)
+        }
+        f.coordinator.focus(4) // Workspace 1 remembers another app, not the activation target.
+        try #require(f.run(.workspace(.number(3))).ok)
+        return f
+    }
+
+    @Test func activationPrefersRawParkedFocusThenMainThenWindowOrder() throws {
+        let f = try activationFixture()
+        let c = f.coordinator
+        func activate(main: WindowID) {
+            c.followVirtualActivation(pid: 42, bundleID: "com.editor", main: { main }, ordered: { [3, 1, 2] })
+        }
+        c.readFocusedWindow = { 1 }
+        #expect(c.focusedWindow == 0)
+        activate(main: 2)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 1)
+        #expect(f.focusedIDs.last == 1)
+        c.readFocusedWindow = { 0 }
+        activate(main: 2) // A visible sibling beats a speculative main window.
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 1)
+        try #require(f.run(.workspace(.number(3))).ok)
+        activate(main: 2)
+        #expect(f.focusedIDs.last == 2)
+        try #require(f.run(.workspace(.number(3))).ok)
+        activate(main: 3) // Stale hints for another pid cannot win.
+        #expect(f.focusedIDs.last == 1)
+        #expect(f.virtualWorkspaces.previous(on: f.displayA) == 3)
+    }
+
+    @Test func activationRespectsDisabledAndExcludedApps() throws {
+        let f = try activationFixture()
+        var config = f.config
+        config.followAppActivation.enabled = false
+        f.coordinator.update(config: config)
+        f.coordinator.followVirtualActivation(pid: 42, bundleID: "com.editor", main: { 2 }, ordered: { [] })
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        config.followAppActivation.enabled = true
+        config.followAppActivation.excludeApps = ["com.editor"]
+        f.coordinator.update(config: config)
+        f.coordinator.followVirtualActivation(pid: 42, bundleID: "com.editor", main: { 2 }, ordered: { [] })
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+    }
+
+    @Test func activationDoesNotGuessOrCommitFailedPresentation() throws {
+        let f = try activationFixture()
+        let before = f.virtualWorkspaces.snapshot()
+        let count = f.virtualChangeCount
+        f.coordinator.followVirtualActivation(pid: 42, bundleID: nil, main: { 0 }, ordered: { [] })
+        #expect(f.virtualWorkspaces.snapshot() == before)
+        f.observedFrameOverride = { _ in CGRect(x: 100, y: 100, width: 500, height: 400) }
+        f.coordinator.followVirtualActivation(pid: 42, bundleID: nil, main: { 2 }, ordered: { [] })
+        #expect(f.virtualWorkspaces.snapshot() == before)
+        #expect(f.virtualChangeCount == count)
+        #expect(f.coordinator.isParked(2))
+    }
+
     @Test func modeAwareKeyLookupNeverUsesLogicalKeyAsPhysicalSpace() throws {
         // Physical Space ID is 900; logical keys are 1...4. DisplayModel has NO Space 1..4.
         let w1 = Window(

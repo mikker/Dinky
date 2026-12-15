@@ -243,11 +243,37 @@ private func spaceChanged() {
     clearPendingFollow()
 }
 
+// Parking doesn't change native Spaces. Only consume explicit gestures, once: raising the
+// restored window or focusing Finder on an empty workspace can itself activate an app.
+private func installVirtualActivationFollower() {
+    NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              consumeDirectSwitchCommit(at: uptime(), bundleID: app.bundleIdentifier),
+              AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+              let coordinator = AppState.shared.coordinator else { return }
+        let pid = app.processIdentifier
+        coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier,
+                                            main: { mainWindowID(of: pid) },
+                                            ordered: { normalWindows(of: pid, [.optionAll]) })
+    }
+}
+
+// An explicit workspace command supersedes any gesture still waiting for its activation.
+func discardDirectSwitchCommit() {
+    directSwitchLock.withLock { directSwitchGate = DirectSwitchGate() }
+}
+
 func installActivationFollower() {
-    noteCurrentSpace()
-    MissionControl.shared.observe { active in if active { clearPendingFollow() } }
     AppState.shared.hotkeys.onAppSwitcherCommit = { noteAppSwitcherCommit() }
     AppState.shared.hotkeys.onLeftMouseUp = { point in noteLeftMouseUp(at: point) }
+    if AppState.shared.virtualWorkspaces != nil {
+        installVirtualActivationFollower()
+        return
+    }
+    noteCurrentSpace()
+    MissionControl.shared.observe { active in if active { clearPendingFollow() } }
     AppState.shared.displays.observe { _ in noteCurrentSpace() }
     let center = NSWorkspace.shared.notificationCenter
     for name in [NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didHideApplicationNotification] {

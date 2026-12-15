@@ -79,7 +79,8 @@ final class AppState {
         self.coordinator = coordinator
         if virtualWorkspaces != nil {
             presentVirtualChange = { [weak coordinator] change, before in
-                coordinator?.presentVirtualChange(change, before: before) ?? false
+                discardDirectSwitchCommit()
+                return coordinator?.presentVirtualChange(change, before: before) ?? false
             }
             coordinator.onVirtualWorkspaceChange = { [weak self] in
                 self?.hoverFocus.noteVirtualSwitch()

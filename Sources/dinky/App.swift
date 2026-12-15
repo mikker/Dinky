@@ -59,7 +59,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
         // First, so the follower sees every Space change from here on, the first arrangement's included.
-        if AppState.shared.virtualWorkspaces == nil { installActivationFollower() }
+        installActivationFollower()
         AppState.shared.startCoordinator()
         if AppState.shared.virtualWorkspaces == nil, let windows = AppState.shared.coordinator?.model { noteGoneWindows(in: windows) }
         AppState.shared.numbers.start()
