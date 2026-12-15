@@ -37,6 +37,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
 
     /// Starts following display and Space changes. Call once, after the first `arrange()`.
     func start() {
+        guard AppState.shared.virtualWorkspaces == nil else { return }
         let model = AppState.shared.displays
         knownDisplays = Set(model.displays.map(\.uuid))
         var knownSpaces = Set(model.displays.flatMap(\.spaces))
@@ -109,7 +110,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
     /// waits for WindowServer to show its result, normally within a poll or two. While dinky is disabled it only
     /// numbers the Spaces as they are, leaving Spaces and windows alone; enabling arranges.
     func arrange() {
-        guard !arranging else { return }
+        guard AppState.shared.virtualWorkspaces == nil, !arranging else { return }
         // A swipe in flight would land on a Space this may remove. Disabled numbering removes nothing.
         guard !AppState.shared.enabled || !SpaceSwitcher.shared.switching else { return arrangeSoon(after: 0.3) }
         withArrangement {

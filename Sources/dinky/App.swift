@@ -48,7 +48,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
-        SpaceDragGesture.shutdown()
+        if AppState.shared.virtualWorkspaces == nil { SpaceDragGesture.shutdown() }
         AppState.shared.quit()
         socket?.stop()
     }
@@ -59,9 +59,9 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
         // First, so the follower sees every Space change from here on, the first arrangement's included.
-        installActivationFollower()
+        if AppState.shared.virtualWorkspaces == nil { installActivationFollower() }
         AppState.shared.startCoordinator()
-        if let windows = AppState.shared.coordinator?.model { noteGoneWindows(in: windows) }
+        if AppState.shared.virtualWorkspaces == nil, let windows = AppState.shared.coordinator?.model { noteGoneWindows(in: windows) }
         AppState.shared.numbers.start()
         AppState.shared.numbers.observe { [weak self] _ in self?.refresh() }
         AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
@@ -93,14 +93,14 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         let state = AppState.shared
-        let workspace = state.displays.focusedDisplay().flatMap(state.numbers.current(on:))
+        let workspace = state.displays.focusedDisplay().flatMap(state.currentWorkspace(on:))
         // Tries again on every refresh until the tap exists; once it does, this returns at once.
         let keys = state.hotkeys.start()
         if keys != hotkeysActive {
             hotkeysActive = keys
             print(keys ? "app: key bindings on" : "app: key bindings off, could not create the keyboard event tap (Accessibility?)")
         }
-        let missingDesktops = !dinky_can_manage_spaces() && !state.numbers.missing.isEmpty
+        let missingDesktops = state.virtualWorkspaces == nil && !dinky_can_manage_spaces() && !state.numbers.missing.isEmpty
         let trouble = state.configError != nil || !state.config.warnings.isEmpty || !otherTilers.isEmpty || !hotkeysActive || missingDesktops
         guard let button = statusItem.button else { return }
         let title = (workspace.map { "\($0)" } ?? "?") + (trouble ? "!" : "")
@@ -121,9 +121,9 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mode = state.hotkeys.currentMode
         bindings = MenuBindings(state.config.modes[mode])
         let count = state.numbers.count
-        let current = state.displays.focusedDisplay().flatMap(state.numbers.current(on:))
+        let current = state.displays.focusedDisplay().flatMap(state.currentWorkspace(on:))
         menu.addItem(withTitle: "Workspace \(current.map { "\($0)" } ?? "?") of \(count)", action: nil, keyEquivalent: "")
-        if !dinky_can_manage_spaces() {
+        if state.virtualWorkspaces == nil && !dinky_can_manage_spaces() {
             let missing = state.numbers.missing
             if !missing.isEmpty {
                 let subject = missing.count == 1 ? "Workspace" : "Workspaces"
@@ -161,7 +161,8 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for menu in [go, moveTo, moveFollow] { menu.autoenablesItems = false }
         for n in 1...max(count, 1) {
             let title = "Workspace \(n)" + (n == current ? " (current)" : "")
-            let available = n != current && state.numbers.space(of: n) != nil
+            let assigned = state.virtualWorkspaces.map { $0.display(for: UInt64(n)) != nil } ?? (state.numbers.space(of: n) != nil)
+            let available = n != current && assigned
             go.addItem(item(title, "workspace \(n)", enabled: available))
             moveTo.addItem(item(title, "move-window-to-workspace \(n)", enabled: available))
             moveFollow.addItem(item(title, "move-window-to-workspace \(n) --follow", enabled: available))

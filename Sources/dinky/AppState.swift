@@ -4,7 +4,15 @@ import Foundation
 // State that outlives a single command: the current config, the hotkey engine, whether dinky is
 // enabled, the display model and the coordinator that tiles. Main thread only.
 final class AppState {
-    static let shared = AppState()
+    static let shared = AppState(environment: ProcessInfo.processInfo.environment)
+
+    let virtualWorkspaces: VirtualWorkspaces?
+    var presentVirtualChange: VirtualCommand.Present?
+
+    func currentWorkspace(on display: Display) -> Int? {
+        if let virtualWorkspaces { return virtualWorkspaces.current(on: display).map { Int($0) } }
+        return numbers.current(on: display)
+    }
 
     /// Runs each binding's commands in order through the dispatcher. Started by the app once
     /// Accessibility is granted.
@@ -37,7 +45,8 @@ final class AppState {
     var swiping: Bool { swipeFocus.inProgress }
     private var watcher: ConfigWatcher?
 
-    init(swipeFocus: SwipeFocus = SwipeFocus()) {
+    init(swipeFocus: SwipeFocus = SwipeFocus(), environment: [String: String] = [:]) {
+        virtualWorkspaces = environment["DINKY_VIRTUAL_WORKSPACES"] == "1" ? VirtualWorkspaces() : nil
         self.swipeFocus = swipeFocus
         hotkeys.load(modes: config.modes, sides: config.modifiers)
     }
@@ -56,14 +65,25 @@ final class AppState {
 
     func startCoordinator() {
         guard coordinator == nil else { return }
+        // Display observers run in registration order. Refresh logical homes before tiling sees the change.
+        if let virtualWorkspaces {
+            virtualWorkspaces.configure(displays: displays.displays, config: config)
+            displays.observe { [weak self] model in
+                guard let self else { return }
+                virtualWorkspaces.configure(displays: model.displays, config: self.config)
+            }
+        }
         let coordinator = Coordinator(displays: displays, config: config)
         self.coordinator = coordinator
-        MissionControl.shared.observe { active in if active { SpaceDragGesture.cancel() } }
+        if virtualWorkspaces == nil {
+            MissionControl.shared.observe { active in if active { SpaceDragGesture.cancel() } }
+        }
         // A disable sent before Accessibility was granted had no coordinator to reach.
         coordinator.enabled = enabled
         // Journal the frames the model read before the first arrange writes any. Disabled, nothing is tiled, so
         // nothing is journaled until enabling resumes it; a restore on quit would move windows dinky never touched.
         coordinator.start {
+            guard virtualWorkspaces == nil else { return }
             recovery.start(model: coordinator.model, applier: coordinator.applier)
             if enabled { recovery.resume() }
         }
@@ -72,7 +92,7 @@ final class AppState {
         numbers.arrange()
         hooks.start()
         hoverFocus.update(config: config.focusFollowsMouse)
-        swipeFocus.update(config: config.swipe)
+        if virtualWorkspaces == nil { swipeFocus.update(config: config.swipe) }
     }
 
     /// The one enable transition. Off stops tiling and puts every window back where it was before dinky
@@ -80,20 +100,23 @@ final class AppState {
     /// menu's Enabled item, `dinky recover` and quitting all come through here.
     @discardableResult
     func setEnabled(_ on: Bool) -> String {
-        if on { recovery.resume() }
+        if on, virtualWorkspaces == nil { recovery.resume() }
         let wasOn = enabled
         enabled = on
-        if !on { SpaceDragGesture.cancel() }
+        if !on, virtualWorkspaces == nil { SpaceDragGesture.cancel() }
         propagateEnabled()
         // Displays may have come or gone while off, when arranging only numbers the Spaces. Already on, they are
         // arranged, and arranging blocks the main thread.
         if on, !wasOn, coordinator != nil { numbers.arrange() }
-        return on ? "" : recovery.restore()
+        // Native recovery always attempts Space relocation. Keep its journal untouched until
+        // a frame-only restore is available for virtual workspaces.
+        return on || virtualWorkspaces != nil ? "" : recovery.restore()
     }
 
     /// `dinky recover` and the menu's restore item: after a crash, stops tiling and restores every
     /// journaled window, including those the crashed session left tiled.
     func recover() -> Reply {
+        guard virtualWorkspaces == nil else { return .error("recovery unavailable with virtual workspaces") }
         guard recovery.recoverable > 0 else { return .error("no windows from a previous session to restore") }
         return .ok(setEnabled(false) + "; dinky is disabled, `dinky enable on` tiles again")
     }
@@ -110,7 +133,13 @@ final class AppState {
             configError = nil
             // Invalidate before mode hooks or layout/Space updates can pump the run loop.
             // At launch, the swipe tap starts only after the coordinator knows its windows.
-            if coordinator != nil { swipeFocus.update(config: config.swipe) }
+            if coordinator != nil {
+                if let virtualWorkspaces {
+                    virtualWorkspaces.configure(displays: displays.displays, config: config)
+                } else {
+                    swipeFocus.update(config: config.swipe)
+                }
+            }
             hotkeys.load(modes: config.modes, sides: config.modifiers)
             // At launch the app arranges the workspaces itself, once the coordinator has started.
             if let coordinator {
@@ -130,7 +159,7 @@ final class AppState {
     /// when they decide.
     private func propagateEnabled() {
         // Invalidate swipe actions before coordinator enable/restore paths can reenter the run loop.
-        swipeFocus.setEnabled(enabled)
+        if virtualWorkspaces == nil { swipeFocus.setEnabled(enabled) }
         hotkeys.enabled = enabled
         coordinator?.enabled = enabled
     }

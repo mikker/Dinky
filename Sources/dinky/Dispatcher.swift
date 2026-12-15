@@ -12,17 +12,17 @@ enum Dispatcher {
     static func runExplicit(_ line: String, completion: @escaping (Reply) -> Void) {
         do {
             routeExplicit(try Command.parse(line), on: ProcessInfo.processInfo.operatingSystemVersion,
-                          run: { run($0) }, drag: explicitMove, completion: completion)
+                          virtual: AppState.shared.virtualWorkspaces != nil, run: { run($0) }, drag: explicitMove, completion: completion)
         } catch {
             completion(.error(error.description))
         }
     }
 
-    static func routeExplicit(_ command: Command, on os: OperatingSystemVersion,
+    static func routeExplicit(_ command: Command, on os: OperatingSystemVersion, virtual: Bool = false,
                               run: (Command) -> Reply,
                               drag: (WorkspaceTarget, Bool, WindowID?, @escaping (Reply) -> Void) -> Void,
                               completion: @escaping (Reply) -> Void) {
-        if WorkspaceMove.requiresDrag(on: os) {
+        if !virtual, WorkspaceMove.requiresDrag(on: os) {
             switch command {
             case .moveWindowToWorkspace(let target, let follow):
                 return drag(target, follow, nil, completion)
@@ -65,7 +65,18 @@ enum Dispatcher {
         }
     }
 
+    private static func virtualIdentity(_ id: WindowID) -> Window.Identity? {
+        guard let window = AppState.shared.coordinator?.model.windows[id], !window.isMinimized else { return nil }
+        return window.identity
+    }
+
     private static func validateTarget(_ id: WindowID) -> Reply? {
+        if let spaces = AppState.shared.virtualWorkspaces {
+            guard let member = virtualIdentity(id), spaces.key(for: member) != nil else {
+                return .error("window \(id) is not on a virtual workspace")
+            }
+            return nil
+        }
         guard windowList(restrictedTo: [NSNumber(value: id)]).contains(where: { $0.id == id }),
               !dinky_window_info(id).isMinimized,
               AppState.shared.coordinator?.isFloating(id) != nil,
@@ -78,6 +89,14 @@ enum Dispatcher {
     /// `window` stands in for the focused window in commands that act on one. Rules supply it directly;
     /// --window-id uses the same path after validating that the window can be targeted.
     static func run(_ command: Command, window: WindowID? = nil, env: [String: String] = [:]) -> Reply {
+        let app = AppState.shared
+        if let spaces = app.virtualWorkspaces,
+           let reply = VirtualCommand.run(command, window: window, spaces: spaces,
+                                          displays: { app.displays.displays }, focusedDisplay: { app.displays.focusedDisplay() },
+                                          focusedWindow: focusedWindowID, identity: virtualIdentity,
+                                          present: app.enabled ? app.presentVirtualChange : nil) {
+            return reply
+        }
         switch command {
         case .targetWindow(let id, let command):
             if let error = validateTarget(id) { return error }
@@ -390,6 +409,7 @@ enum Dispatcher {
     /// Moves a new window to the current Space of `display`, without telling the coordinator, which is holding it
     /// out of the trees. Nil once moved, else the error.
     static func adopt(_ wid: WindowID, onto display: Display) -> Reply? {
+        guard AppState.shared.virtualWorkspaces == nil else { return .error("native adoption disabled") }
         let source = dinky_window_space_id(wid)
         let from = AppState.shared.displays.display(ofWindow: wid)
         if let error = move(wid, from: source, to: display.currentSpaceID, arriving: "display \(display.id)") { return error }
