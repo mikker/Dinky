@@ -116,3 +116,49 @@ Remove any leftover empty test Space in Mission Control (`Control-↑`), close t
 - **`WindowManager` rejections:** `<filtered Rejecting bridged ... lines or none>`
 - **App log (`workspaces:`/`spaces:`):** `<filtered lines only>`
 ```
+
+## 6. Standalone Space-Drag Experiment CLI (`just drag-space`)
+
+Experimental standalone helper for #96 — **not integrated into the Dinky app**. It tests moving a single window to an adjacent Space by holding `leftMouseDown` on a blank title bar area under the user's cursor (no cursor warp, no drag nudge), triggering `System Events` `Control+Left`/`Control+Right` (`key code 123`/`124 using control down`), releasing `leftMouseUp` after the switch, and verifying the target window's live Space changed.
+
+### Usage
+
+Compiles on demand into `build/drag-space` from a fresh pull:
+
+```bash
+just drag-space right
+just drag-space left
+just drag-space right --countdown 4
+just drag-space right --dry-run
+just drag-space --help
+```
+
+During the countdown (default `3.0s`), aim your cursor at a **known blank draggable area of the intended window's title bar** (not on traffic lights, tabs, or toolbar buttons) and release all mouse buttons and modifier keys.
+
+Options:
+- `--countdown <seconds>`: aiming countdown before mouse down (default `3.0`, range `0..30`).
+- `--titlebar-height <pt>`: maximum distance from the top edge of the window accepted as title bar (default `56`, range `20..120`).
+- `--dry-run`: runs permission preflight, countdown, and target validation without posting any mouse or keyboard events.
+
+### Required Permissions
+
+Grant both permissions to the terminal running `just drag-space`:
+1. **Accessibility** (`System Settings → Privacy & Security → Accessibility`) — required to validate UI elements and post `leftMouseDown`/`leftMouseUp`.
+2. **Automation → System Events** (`System Settings → Privacy & Security → Automation`) — preflighted with a read-only query *before* countdown and mouse down.
+
+Also ensure macOS Mission Control keyboard shortcuts **Move left a space** (`⌃←`) and **Move right a space** (`⌃→`) are enabled in `System Settings → Keyboard → Keyboard Shortcuts → Mission Control`.
+
+### Safety Guards & Multi-Monitor Behavior
+
+- **No cursor warp:** operates strictly at the pointer's current global coordinates (works on primary or secondary displays).
+- **Click-through aware hit-test:** uses WindowServer hit-testing (`SLSFindWindowAndOwner`) so click-through overlays (such as Dinky's border windows) do not mask the target window, while rejecting non-normal overlays (`layer != 0`), system UI (`Dock`, `WindowServer`, `Control Center`, `Notification Center`), tiny windows, points outside the top titlebar band, and `AXButton`/`AXMenuBarItem` elements.
+- **Input idle guard:** aborts before mouse down if any mouse button or modifier (`Shift`, `Control`, `Option`, `Command`) is held.
+- **Bounded guaranteed mouse-up & no delayed keystrokes:** `SIGINT`/`SIGTERM`/`SIGHUP` and bounded timeouts kill any running `osascript` child immediately and always post `leftMouseUp` if `leftMouseDown` was posted. No blind retries.
+- **Live Space verification:** reads the target window's live Space (`SLSCopySpacesForWindows`) and its display's current Space (`SLSManagedDisplayGetCurrentSpace`) before and after release; exits `0` only if the target window's live Space changed.
+
+### Limitations
+
+- **Adjacent Space only:** moves one Space left or right on the target window's display; fails if already at the edge Space or if `⌃←`/`⌃→` shortcuts are disabled/remapped.
+- **Title bar variability:** apps with custom/chromeless toolbars, dense tab bars, or non-standard drag regions may ignore `leftMouseDown` unless aimed at a genuinely draggable blank area; adjust `--titlebar-height` if needed.
+- **Standalone experiment only:** does not update Dinky's internal workspace model or integrate with `dinky move-window-to-workspace`.
+

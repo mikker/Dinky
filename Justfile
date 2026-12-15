@@ -41,3 +41,8 @@ package version:
 # to the latest tag plus 0.1.
 release version="":
     scripts/release.sh {{quote(version)}}
+
+# Experimental #96 helper: drag the window under the cursor to the adjacent Space (left or right).
+[positional-arguments]
+drag-space *args:
+    scripts/drag-space.sh "$@"
