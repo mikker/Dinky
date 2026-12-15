@@ -117,46 +117,26 @@ Remove any leftover empty test Space in Mission Control (`Control-↑`), close t
 - **App log (`workspaces:`/`spaces:`):** `<filtered lines only>`
 ```
 
-## 6. Standalone Space-Drag Experiment CLI (`just drag-space`)
+## 6. Try an adjacent Space move (`just drag-space`)
 
-Experimental standalone helper for #96 — **not integrated into the Dinky app**. It tests moving a single window to an adjacent Space by holding `leftMouseDown` on a blank title bar area under the user's cursor (no cursor warp, no drag nudge), triggering `System Events` `Control+Left`/`Control+Right` (`key code 123`/`124 using control down`), releasing `leftMouseUp` after the switch, and verifying the target window's live Space changed.
+This standalone experiment moves one window **and follows it**. It compiles on demand and doesn't replace Dinky or change `move-window-to-workspace`.
 
-### Usage
+Use two ordinary desktops on the same display. Check that Control‑Left and Control‑Right switch between them (System Settings → Keyboard → Keyboard Shortcuts → Mission Control). The terminal needs Accessibility and Automation → System Events in Privacy & Security.
 
-Compiles on demand into `build/drag-space` from a fresh pull:
+Open two disposable TextEdit windows on the left desktop. Start with:
+
+```bash
+just drag-space right --dry-run
+```
+
+During the three-second countdown, point at a **blank, draggable part of the title bar** of one window, clear of the traffic lights, tabs and controls. Don't click. Keep the pointer still and release all keys until the command finishes. The dry run checks permissions and reports the target without sending mouse or keyboard events.
+
+If the target looks right, repeat the same aiming step with:
 
 ```bash
 just drag-space right
-just drag-space left
-just drag-space right --dry-run
-just drag-space --help
 ```
 
-During the fixed 3-second countdown, aim your cursor at a **known blank draggable area of the intended window's title bar** (at least `80pt` from the left edge to clear traffic lights, within `4..36pt` from the top edge, and not on tabs or controls) and release all mouse buttons and modifier keys.
+The helper presses the mouse button, sends Control‑Right via System Events, then releases the button. It checks that the display switched and the target window is on the new Space. Verify that the second window stayed behind. To come back, run `just drag-space left` and aim again.
 
-Options:
-- `--dry-run`: runs permission preflight, countdown, and target validation without posting any mouse or keyboard events.
-- `-h`, `--help`: prints usage and exits.
-
-### Required Permissions
-
-Grant both permissions to the terminal running `just drag-space`:
-1. **Accessibility** (`System Settings → Privacy & Security → Accessibility`) — required to validate UI elements and post `leftMouseDown`/`leftMouseUp`.
-2. **Automation → System Events** (`System Settings → Privacy & Security → Automation`) — preflighted with a read-only query *before* countdown and mouse down.
-
-Also ensure macOS Mission Control keyboard shortcuts **Move left a space** (`⌃←`) and **Move right a space** (`⌃→`) are enabled in `System Settings → Keyboard → Keyboard Shortcuts → Mission Control`.
-
-### Safety Guards & Multi-Monitor Behavior
-
-- **No cursor warp:** operates strictly at the pointer's current global coordinates (works on primary or secondary displays).
-- **Fail-closed hit-test & AX validation:** uses WindowServer hit-testing (`SLSFindWindowAndOwner`, no window-list fallback), rejects non-normal overlays (`layer != 0`), system UI (`Dock`, `WindowServer`, `Control Center`, `Notification Center`), small windows, and points outside the narrow blank titlebar band (`x >= 80pt`, `y` in `4..36pt`). Accessibility lookup must succeed, match the target window's PID, and report a safe titlebar role (`AXWindow`, `AXToolbar`, `AXGroup`, or `AXStaticText`).
-- **Pre-down recheck & input idle guard:** aborts if any mouse button or modifier (`Shift`, `Control`, `Option`, `Command`) is held, and rechecks cursor stability, idle inputs, and the same hit window ID immediately before `leftMouseDown` after AX lookup.
-- **Single guaranteed mouse-up & signal safety:** precreates both `leftMouseDown` and `leftMouseUp` events before pressing, prints nothing while the button is held, ignores `SIGPIPE`, and catches `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGTSTP` (`Ctrl-Z`) to kill `osascript` and release the mouse cleanly. No blind retries.
-- **Strict live Space verification:** rejects unknown or multi-Space targets (e.g. windows assigned to All Desktops) and exits `0` only after confirming the target display's active Space changed and the target window arrived solely on that new Space.
-
-### Limitations
-
-- **Adjacent Space only:** moves one Space left or right on the target window's display; fails if already at the edge Space or if `⌃←`/`⌃→` shortcuts are disabled/remapped.
-- **Title bar variability:** apps with custom/chromeless toolbars, dense tab bars, or non-standard AX hierarchies may fail validation or ignore `leftMouseDown` unless aimed at a genuinely draggable blank area.
-- **Standalone experiment only:** does not update Dinky's internal workspace model or integrate with `dinky move-window-to-workspace`.
-
+The checks can't prove a title bar is draggable. A custom toolbar may ignore the hold or receive a click, and the desktop may switch without the window. Multiple displays haven't been verified. If a move fails, check where the window actually is before trying again.
