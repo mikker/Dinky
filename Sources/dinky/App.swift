@@ -48,6 +48,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        SpaceDragGesture.shutdown()
         AppState.shared.quit()
         socket?.stop()
     }
