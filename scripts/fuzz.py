@@ -5,14 +5,17 @@ Runs inside the VM guest (see `just fuzz`), next to a running `dinky app`. Each 
 for dinky's animations to finish (at least 0.8 s) and reads `dinky debug-state`, waits 1.5 s more and reads it again.
 An animation still running after 3 s is a violation. Invariants are checked on the second
 state (what was only late is noted as "settled late"), and anything that moved between the two, with nothing
-happening, is a "spontaneous shift". Violations are printed as they are found and the run goes on.
+happening, is a "spontaneous shift". Native runs continue after violations. Virtual runs stop on the first
+failed settled transition; the first five steps exercise switch, activation, move, disable and re-enable.
 
     python3 fuzz.py --seed 1 --steps 150 --dinky ~/dinky-fuzz
+    python3 fuzz.py --seed 1 --steps 150 --virtual     # single display, default rules and follow-app-activation
     python3 fuzz.py --seed 1 --steps 150 --switching   # quits, closes, activations and Space switches dominate
 
 The idle wait also polls the current Space: a display that changes Space three or more times while nothing
 happens is a "loop", the follower and macOS chasing each other's activations.
 """
+from dataclasses import dataclass
 import argparse, json, os, random, subprocess, sys, time
 
 APPS = {"com.apple.TextEdit", "com.apple.finder", "com.apple.Safari"}
@@ -76,6 +79,8 @@ for _ in 0..<(Int(CommandLine.arguments[2]) ?? 1) {
 
 
 class Fuzzer:
+    virtual = False
+
     def __init__(self, seed, dinky, switching=False):
         self.rng, self.seed, self.dinky = random.Random(seed), seed, dinky
         self.switching = switching
@@ -108,6 +113,16 @@ class Fuzzer:
         out = self.ask("debug-state")
         if out is None or out.returncode != 0: return None
         s = json.loads(out.stdout)
+        if bool(s.get("virtual-mode")) != self.virtual:
+            raise ValueError(f"seed {self.seed}: expected virtual-mode={self.virtual}; refusing to run")
+        if self.virtual:
+            if len(s["displays"]) != 1:
+                raise ValueError("virtual fuzz requires one display")
+            d = s["displays"][0]
+            d["workspaces"] = sorted(int(k) for k in s["virtual-workspaces"]["homes"])
+            if d["workspaces"] != list(range(1, len(d["workspaces"]) + 1)) or len(d["workspaces"]) < 2:
+                raise ValueError("virtual fuzz requires at least two numbered workspaces")
+            return s
         numbered = sorted(s["workspaces"].items(), key=lambda item: int(item[0]))
         for d in s["displays"]: d["workspaces"] = [space for _, space in numbered if space in d["spaces"]]
         return s
@@ -380,6 +395,7 @@ class Fuzzer:
     def setup(self):
         """No TextEdit windows (nothing restored), no Finder or Safari windows on any workspace, on workspace 1.
         False when the app is gone."""
+        if self.state() is None: return False  # guard mode before any actions
         subprocess.run(["pkill", "-x", "TextEdit"])
         subprocess.run(["defaults", "write", "com.apple.TextEdit", "NSQuitAlwaysKeepsWindows", "-bool", "false"])
         subprocess.run(["defaults", "write", "com.apple.TextEdit", "ApplePersistenceIgnoreState", "-bool", "true"])
@@ -408,7 +424,7 @@ class Fuzzer:
             time.sleep(0.25)
             s = self.state()
             if s is None: return None, seen
-            space = s["displays"][0]["current-space"]
+            space = active(s) if self.virtual else s["displays"][0]["current-space"]
             if not seen or seen[-1] != space: seen.append(space)
         return s, seen
 
@@ -476,8 +492,233 @@ class Fuzzer:
         print(f"       empty workspace {n} by {how}: " + ("stayed" if d["current-space"] == space else f"now on {where}"))
 
 
+def current_keys(s):
+    if s.get("virtual-mode"): return s["virtual-workspaces"]["visible"]
+    return [d["current-space"] for d in s["displays"]]
+
+
+def active(s):
+    return s["virtual-workspaces"]["active"].get(s["displays"][0]["uuid"])
+
+
+def parked(frame, plan, area):
+    """VirtualParking.accepts on the VM's single display. Only Y may clamp upwards."""
+    if not plan or len(frame) != 4: return False
+    x, y, w, h = frame
+    left, top, width, height = area
+    bottom = top + height - 2
+    return (w > 2 and h > 2 and x in (left + width - 2, left + 2 - w)
+            and top <= y <= bottom and plan == [x, bottom, w, h])
+
+
+def available(w):
+    return w["normal"] and not w["minimized"] and not w["hidden"]
+
+
+def check_virtual(s):
+    v = {}
+    d, spaces = s["displays"][0], s["virtual-workspaces"]
+    here, area = active(s), d["visible-area"]
+    homes = spaces["homes"]
+    if spaces["visible"] != [here] or homes.get(str(here)) != d["uuid"]:
+        v["visibility", 0] = f"inconsistent virtual workspaces: {spaces}"
+    windows = {w["id"]: w for w in s["windows"]}
+    placements = {p["id"]: p for p in s["placements"]}
+    if len(windows) != len(s["windows"]) or len(placements) != len(s["placements"]):
+        v["duplicate", 0] = "duplicate window or placement"
+    owners = {}
+    for t in s["trees"]:
+        tiles = {}
+        for i in t["windows"]:
+            if i in owners: v["duplicate", i] = f"duplicate tile {i} on {owners[i]} and {t['space']}"
+            owners[i] = t["space"]
+            w = windows.get(i)
+            if not w or i not in placements or w["virtual-workspace"] != t["space"] or not w["live-frame"]:
+                v["tree", i] = f"missing or misplaced tile {i} on {t['space']}"
+                continue
+            if not s["enabled"] or t["space"] != here or not available(w): continue
+            expected, live = t["expected"].get(str(i)), w["live-frame"]
+            if not expected:
+                v["layout", i] = f"no layout for tile {i}"
+                continue
+            if str(i) in s["minimum-sizes"]: continue
+            if w["bundle-id"] in APPS and not close(live, expected):
+                v["layout", i] = f"tile {i} at {live}, expected {expected}"
+            for j, (other, target) in tiles.items():
+                if overlap(live, other) and not overlap(expected, target):
+                    v["overlap", i] = f"tiles {i} and {j} unexpectedly overlap"
+            tiles[i] = live, expected
+    for i, w in windows.items():
+        key, p = w["virtual-workspace"], placements.get(i)
+        plan, live = w.get("parking-plan"), w["live-frame"]
+        if i in (s["focused"], s["raw-focused"]) and (plan or (s["enabled"] and key and key != here)):
+            v["focus", i] = f"focus on parked window {i} (workspace {key})"
+        if not available(w): continue
+        if not p and key is None and w["bundle-id"] not in APPS: continue
+        tiled = p and not p["floating"]
+        if (not p or homes.get(str(key)) != d["uuid"] or bool(tiled) != (i in owners)
+                or tiled and (owners.get(i) != key or p["space"] != key)):
+            v["membership", i] = f"window {i}: workspace {key}, placement {p}, tree {owners.get(i)}"
+        if not s["enabled"] or key == here:
+            if plan or not live or not overlap(live, area) or w["live-space"] != d["current-space"]:
+                v["offscreen", i] = f"window {i} not restored: {live}, plan {plan}, native Space {w['live-space']}"
+        elif not parked(live, plan, area):
+            v["leak", i] = f"window {i} on hidden workspace {key}: live {live}, plan {plan}, area {area}"
+    return v
+
+
+@dataclass
+class Intent:
+    here: int = None
+    move: tuple = None
+    focus: int = None
+    closed: int = None
+    minimized: tuple = None
+    opened: bool = False
+    enabled: bool = True
+    activate: int = None
+
+    def check(self, before, after):
+        v = check_virtual(after)
+        old, new = before["displays"][0], after["displays"][0]
+        if old["current-space"] != new["current-space"]:
+            v["native", 0] = "native Space changed"
+        if self.enabled != after["enabled"]:
+            v["enabled", 0] = f"expected enabled={self.enabled}"
+        if self.here is not None and active(after) != self.here:
+            v["switch", 0] = f"expected workspace {self.here}, got {active(after)}"
+        if self.focus and after["focused"] != self.focus:
+            v["follow", self.focus] = f"expected focus {self.focus}, got {after['focused']}"
+        windows = {w["id"]: w for w in after["windows"]}
+        if self.activate and windows.get(after["focused"], {}).get("pid") != self.activate:
+            v["activation", self.activate] = f"activation did not focus app pid {self.activate}"
+        for w in before["windows"]:
+            i, key = w["id"], w["virtual-workspace"]
+            if key is None or w["bundle-id"] not in APPS: continue
+            now = windows.get(i)
+            if i == self.closed:
+                if now and now["live-frame"]: v["close", i] = f"window {i} still exists"
+                continue
+            if not now or now["pid"] != w["pid"]:
+                v["lost", i] = f"lost window {i} from {key}"
+                continue
+            if self.move and self.move[0] == i: key = self.move[1]
+            if now["virtual-workspace"] != key:
+                v["assignment", i] = f"window {i}: expected {key}, got {now['virtual-workspace']}"
+            if self.minimized and self.minimized[0] == i:
+                if now["minimized"] != self.minimized[1] or not self.minimized[1] and not available(now):
+                    v["minimize", i] = f"expected minimized={self.minimized}"
+            elif available(w) and not available(now):
+                v["lost", i] = f"window {i} stopped being a normal window"
+        if self.opened:
+            prior = {w["id"] for w in before["windows"]}
+            if not any(i not in prior and available(w) and w["bundle-id"] == "com.apple.TextEdit"
+                       and w["virtual-workspace"] == self.here for i, w in windows.items()):
+                v["open", 0] = f"no new document on {self.here}"
+        return v
+
+
+class VirtualFuzzer(Fuzzer):
+    """Fail fast: once a transition fails we no longer know which windows to act on."""
+    virtual = True
+
+    def visible(self, s):
+        return self.windows(s, lambda w: available(w) and w["virtual-workspace"] == active(s))
+
+    def action(self, s, step, last=False):
+        # Always exercise parking, activation from an empty workspace, move and disable/rescue.
+        here = active(s)
+        others = [n for n in s["displays"][0]["workspaces"] if n != here]
+        visible = self.visible(s)
+        docs = self.windows(s, lambda w: available(w) and w["bundle-id"] == "com.apple.TextEdit")
+        minimized = self.windows(s, lambda w: w["minimized"] and w["virtual-workspace"])
+        choices = ["switch"] * 5 + ["rapid", "rapid"]
+        if not last: choices.append("recover")
+        if visible: choices += ["move"] * 5 + ["layout", "focus", "mouse", "minimize"]
+        if minimized: choices += ["restore"] * 3
+        if docs: choices += ["activate"] * 3
+        if self.count(s) < MAX_WINDOWS: choices += ["open"] * 3
+        if visible and self.count(s) > MIN_WINDOWS: choices += ["close"] * 2
+        prefix = ["switch", "activate", "move", "recover", "resume"]
+        name = prefix[step - 1] if step <= len(prefix) else self.rng.choice(choices)
+        if not s["enabled"]: name = "resume"
+        intent = Intent(here=here)
+        if name in ("switch", "rapid"):
+            for _ in range(3 if name == "rapid" else 1):
+                target = self.rng.choice([n for n in [here] + others if n != intent.here])
+                intent.here = target
+                if not self.cli("workspace", target): return intent, False
+            return intent, True
+        if name == "activate":
+            keys = {w["virtual-workspace"] for w in docs}
+            intent.here = next(iter(keys)) if len(keys) == 1 else None
+            intent.activate = docs[0]["pid"]
+            return intent, self.run("open", "-a", "TextEdit")
+        if name == "move":
+            i, target = self.rng.choice(visible)["id"], self.rng.choice(others)
+            intent.move = i, target
+            if self.rng.random() < 0.5: intent.focus, intent.here = i, target
+            return intent, self.cli("move-window-to-workspace", target, "--window-id", i, *(["--follow"] if intent.focus else []))
+        if name in ("recover", "resume"):
+            intent.enabled = name == "resume"
+            return intent, self.cli("enable", "on" if intent.enabled else "off")
+        if name == "open":
+            intent.opened = True
+            return intent, self.open_doc(s)
+        if name == "close":
+            intent.closed = self.rng.choice(visible)["id"]
+            return intent, self.cli("debug", "ax-close", intent.closed)
+        if name in ("minimize", "restore"):
+            down = name == "minimize"
+            i = self.rng.choice(visible if down else minimized)["id"]
+            intent.minimized = i, down
+            if not down: intent.here = None  # activation may follow a restored document
+            return intent, self.cli("debug", "ax-minimize" if down else "ax-unminimize", i)
+        if name == "mouse": return intent, self.mouse(s)
+        if name == "focus":
+            return intent, self.cli("focus", self.rng.choice(["left", "right", "up", "down"]), "--wrap-around")
+        return intent, self.cli("layout", self.rng.choice(["tiles", "accordion"]), "--window-id", self.rng.choice(visible)["id"])
+
+    def fuzz(self, steps):
+        if steps < 5: raise ValueError("virtual fuzz needs at least 5 steps")
+        print(f"virtual seed {self.seed}, {steps} steps")
+        s = self.state() if self.setup() else None
+        if not s:
+            self.died(0)
+            return 1
+        initial = check_virtual(s)
+        docs = [w for w in self.visible(s) if w["bundle-id"] == "com.apple.TextEdit"]
+        laid_out = {i for t in s["trees"] for i in t["windows"] if str(i) not in s["minimum-sizes"]}
+        if not any(w["id"] in laid_out for w in docs):
+            initial["layout", 0] = "no TextEdit tile with a checkable layout"
+        if not s["enabled"] or active(s) != 1 or len(docs) < MIN_WINDOWS:
+            initial["setup", 0] = f"need {MIN_WINDOWS} visible TextEdit documents on workspace 1"
+        self.report(0, initial, s, s)
+        if initial: return 1
+        for step in range(1, steps + 1):
+            start = len(self.history)
+            intent, ok = self.action(s, step, last=step == steps)
+            print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
+            stuck = self.wait_for_animations()
+            early = self.state()
+            idle, spaces = self.settle()
+            if not early or not idle:
+                self.died(step)
+                return 1
+            checked = intent.check(s, idle)
+            if not ok: checked["command", 0] = "command failed"
+            if stuck or idle["animating"]: checked["animation", 0] = "animation stuck"
+            if len(spaces) >= 3: checked["loop", 0] = f"workspace loop {spaces}"
+            if idle["enabled"]: checked.update(self.shifts(early, idle))
+            self.report(step, checked, s, idle)
+            if checked: return 1
+            s = idle
+        print(f"virtual seed {self.seed}: {steps} steps, no violations")
+        return 0
+
+
 def close(a, b, within=2):
-    return all(abs(x - y) <= within for x, y in zip([a[0], a[1], a[0] + a[2], a[1] + a[3]], [b[0], b[1], b[0] + b[2], b[1] + b[3]]))
+    return len(a) == len(b) == 4 and all(abs(x - y) <= within for x, y in zip([a[0], a[1], a[0] + a[2], a[1] + a[3]], [b[0], b[1], b[0] + b[2], b[1] + b[3]]))
 
 
 def overlap(a, b, by=2):
@@ -486,13 +727,13 @@ def overlap(a, b, by=2):
 
 def summary(s):
     """The current Spaces, focus, trees by Space, and the live and expected frames of tiled windows on screen."""
-    current = {d["current-space"] for d in s["displays"]}
+    current = set(current_keys(s))
     live = {w["id"]: w["live-frame"] for w in s["windows"]}
     shown = [t for t in s["trees"] if t["space"] in current]
-    return {"current": [d["current-space"] for d in s["displays"]], "focused": s["focused"],
+    return {"current": current_keys(s), "focused": s["focused"],
             "trees": {t["space"]: (t["mode"], t["windows"], t["fullscreen"]) for t in s["trees"] if t["windows"]},
             "frames": {i: live[i] for t in shown for i in t["windows"] if live.get(i)},
-            "expected": {i: t["expected"][str(i)] for t in shown for i in t["windows"]}}
+            "expected": {i: t["expected"].get(str(i), []) for t in shown for i in t["windows"]}}
 
 
 def diff(a, b):
@@ -512,6 +753,10 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--steps", type=int, default=150)
     parser.add_argument("--dinky", default=os.path.expanduser("~/dinky-fuzz"))
-    parser.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--virtual", action="store_true")
+    modes.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
     args = parser.parse_args()
+    if args.steps < 1: parser.error("steps must be positive")
+    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky).fuzz(args.steps))
     sys.exit(Fuzzer(args.seed, args.dinky, args.switching).fuzz(args.steps))

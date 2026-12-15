@@ -1,0 +1,97 @@
+"""Synthetic debug-state snapshots only; never contact dinky or post events."""
+import copy
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fuzz
+
+
+def snapshot():
+    area = [0, 25, 1000, 700]
+    return {
+        "enabled": True, "virtual-mode": True, "focused": 11, "raw-focused": 11,
+        "displays": [{"uuid": "vm", "current-space": 99, "visible-area": area, "workspaces": [1, 2]}],
+        "virtual-workspaces": {"active": {"vm": 1}, "visible": [1], "homes": {"1": "vm", "2": "vm"}},
+        "minimum-sizes": {},
+        "windows": [{"id": i, "pid": 7, "normal": True, "minimized": False, "hidden": False,
+                     "bundle-id": "com.apple.TextEdit", "virtual-workspace": k, "live-space": 99,
+                     "frame": area, "live-frame": area if k == 1 else [998, 690, 1000, 700],
+                     "parking-plan": None if k == 1 else [998, 723, 1000, 700]} for i, k in [(11, 1), (12, 2)]],
+        "placements": [{"id": i, "space": k, "floating": False} for i, k in [(11, 1), (12, 2)]],
+        "trees": [{"space": k, "windows": [i], "expected": {str(i): area}, "mode": "tiles", "fullscreen": 0}
+                  for i, k in [(11, 1), (12, 2)]],
+    }
+
+
+class VirtualProperties(unittest.TestCase):
+    def test_mode_guard_precedes_setup_side_effects(self):
+        for cls, mode in [(fuzz.VirtualFuzzer, False), (fuzz.Fuzzer, True)]:
+            runner = cls(1, "unused")
+            runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps({"virtual-mode": mode})))
+            with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
+                runner.setup()
+            run.assert_not_called()
+
+    def test_clamped_corners_only(self):
+        s = snapshot()
+        self.assertEqual({}, fuzz.check_virtual(s))
+        self.assertEqual([1], fuzz.summary(s)["current"])
+        w = s["windows"][1]
+        w["parking-plan"] = [-998, 723, 1000, 700]
+        w["live-frame"] = [-998, 25, 1000, 700]
+        self.assertEqual({}, fuzz.check_virtual(s))
+        for frame in ([], [0, 25, 1000, 700], [-997, 723, 1000, 700], [-998, 724, 1000, 700],
+                      [-998, 24, 1000, 700], [-998, 723, 1000, 690]):
+            w["live-frame"] = frame
+            self.assertIn(("leak", 12), fuzz.check_virtual(s))
+
+    def test_masked_focus_and_wrong_live_geometry(self):
+        s = snapshot()
+        s["raw-focused"] = 12
+        s["windows"][0]["live-frame"] = [998, 700, 1000, 700]
+        errors = fuzz.check_virtual(s)
+        self.assertTrue({("focus", 12), ("layout", 11), ("offscreen", 11)} <= errors.keys())
+
+    def test_consistent_but_wrong_transition(self):
+        s = snapshot()
+        errors = fuzz.Intent(here=2, move=(11, 2), focus=12).check(s, s)
+        self.assertTrue({("switch", 0), ("assignment", 11), ("follow", 12)} <= errors.keys())
+        self.assertIn(("activation", 8), fuzz.Intent(activate=8).check(s, s))
+
+    def test_loss_even_when_removed_from_every_collection(self):
+        s = snapshot()
+        after = copy.deepcopy(s)
+        for collection in ("windows", "placements", "trees"): after[collection].pop()
+        self.assertIn(("lost", 12), fuzz.Intent().check(s, after))
+        self.assertEqual({}, fuzz.Intent(closed=12).check(s, after))
+        s["trees"][0]["windows"].append(12)
+        self.assertIn(("duplicate", 12), fuzz.check_virtual(s))
+
+    def test_disabled_restores_even_floating_windows(self):
+        s = snapshot()
+        s["trees"].pop()
+        s["placements"][1].update(floating=True, space=0)
+        self.assertEqual({}, fuzz.check_virtual(s))
+        s["enabled"] = False
+        self.assertIn(("offscreen", 12), fuzz.check_virtual(s))
+        s["windows"][1].update({"live-frame": [50, 50, 600, 400], "parking-plan": None})
+        self.assertEqual({}, fuzz.check_virtual(s))
+
+    def test_seeded_prefix_and_random_commands_are_virtual_only(self):
+        def trace():
+            runner = fuzz.VirtualFuzzer(123, "dinky")
+            runner.run = Mock(return_value=True)
+            runner.mouse = runner.open_doc = Mock(return_value=True)
+            for step in range(1, 151): runner.action(snapshot(), step)
+            return [call[0] for call in runner.run.call_args_list]
+        commands = trace()
+        self.assertEqual(commands, trace())
+        self.assertEqual([c[:2] for c in commands[:5]], [("dinky", "workspace"), ("open", "-a"),
+                         ("dinky", "move-window-to-workspace"), ("dinky", "enable"), ("dinky", "enable")])
+        self.assertEqual({c[1] for c in commands if c[0] == "dinky"},
+                         {"workspace", "move-window-to-workspace", "focus", "layout", "enable", "debug"})
+        self.assertTrue(all(c[0] in ("dinky", "open") for c in commands))

@@ -70,6 +70,9 @@ extension Coordinator {
                     "live-frame": liveFrame, "live-space": liveSpace,
                 ]
                 if let virtual {
+                    if let parked = parkedWindows[w.id] {
+                        entry["parking-plan"] = debugFrame(parked.plan.frame)
+                    }
                     entry["virtual-workspace"] = virtual.key(for: w.identity).map { Int($0) as Any } ?? NSNull()
                 }
                 return entry
@@ -84,6 +87,8 @@ extension Coordinator {
                 if let key = virtual.previous(on: display) { previous[display.uuid] = key }
                 for n in virtual.workspaces(on: display) { homes["\(n)"] = display.uuid }
             }
+            // focusedWindow masks parked IDs; the fuzzer needs the underlying read too.
+            state["raw-focused"] = readFocusedWindow()
             state["virtual-mode"] = true
             state["virtual-workspaces"] = [
                 "visible": virtual.visibleKeys.sorted(),
