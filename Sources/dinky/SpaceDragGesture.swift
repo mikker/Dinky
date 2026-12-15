@@ -15,7 +15,7 @@ private func hitTest(_ connection: Int32, _ zero: Int32, _ one: Int32, _ flags: 
                      _ id: UnsafeMutablePointer<CGWindowID>, _ owner: UnsafeMutablePointer<Int32>) -> CGError
 
 enum SpaceDragGesture {
-    // One worker owns the pointer through release, restoration and child cleanup. Never
+    // One worker owns admission through restoration and child cleanup. Never
     // queue stale targets or synchronously call main from the worker (including isSafe).
     final class Gate {
         private let lock = NSLock()
@@ -23,6 +23,45 @@ enum SpaceDragGesture {
         private var active = false
         private var stopping = false
         private var cancelled = false
+
+        private struct Hold {
+            let id = UUID()
+            let up: (CGPoint?) -> Void
+        }
+        private var hold: Hold?
+        var held: Bool { lock.withLock { hold != nil } }
+
+        // Serialize only the prepared event posts with cancellation. No cursor,
+        // window server state or child queries inside the critical section.
+        func press(down: () -> Void, up: @escaping (CGPoint?) -> Void) throws {
+            let id = try lock.withLock {
+                guard active, !cancelled, hold == nil else { throw Failure("Space drag cancelled.") }
+                let pending = Hold(up: up)
+                hold = pending
+                down()
+                return pending.id
+            }
+            // Outlast the normal ~4s hold, but release before tap isolation expires
+            // even if a system call stalls. Never interrupt a subsequent move.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
+                self?.expire(id)
+            }
+        }
+
+        private func expire(_ id: UUID) {
+            lock.withLock {
+                guard hold?.id == id else { return }
+                cancelled = true
+                releaseLocked(at: nil)
+            }
+        }
+
+        func release(at point: CGPoint) { lock.withLock { releaseLocked(at: point) } }
+
+        private func releaseLocked(at point: CGPoint?) {
+            hold?.up(point)
+            hold = nil
+        }
 
         func begin() throws {
             try lock.withLock {
@@ -35,6 +74,7 @@ enum SpaceDragGesture {
 
         func end() {
             lock.withLock {
+                releaseLocked(at: nil)
                 active = false
                 finished.leave()
             }
@@ -49,11 +89,13 @@ enum SpaceDragGesture {
         // Only normal app termination waits. Close admission before signalling the worker.
         func shutdown(until deadline: DispatchTime) -> DispatchTimeoutResult {
             lock.withLock { stopping = true; cancelled = true }
-            return finished.wait(timeout: deadline)
+            let result = finished.wait(timeout: deadline)
+            if result == .timedOut { lock.withLock { releaseLocked(at: nil) } }
+            return result
         }
     }
 
-    private static let gate = Gate()
+    static let gate = Gate()
     static func cancel() { gate.cancel() }
     static func shutdown() { _ = gate.shutdown(until: .now() + 0.5) }
 
@@ -92,9 +134,10 @@ enum SpaceDragGesture {
             event.setIntegerValueField(.eventSourceUserData, value: 0x44494E4B44524147) // DINKDRAG
         }
 
-        // On interruption kill immediately, but unwind the hold before waiting for exit.
-        var interrupted: Process?
-        defer { interrupted?.waitUntilExit() }
+        // Kill on interruption, then give Foundation time to reap the child
+        // after unwinding the hold. A stuck child cannot block admission forever.
+        var interrupted: DispatchSemaphore?
+        defer { _ = interrupted?.wait(timeout: .now() + 0.25) }
 
         let session = Session(
             display: {
@@ -125,8 +168,13 @@ enum SpaceDragGesture {
             },
             cursor: { CGEvent(source: nil)?.location },
             warp: { CGWarpMouseCursorPosition($0) == .success },
-            press: { down.post(tap: .cghidEventTap) },
-            release: { up.location = $0; up.post(tap: .cghidEventTap) },
+            press: {
+                try gate.press(down: { down.post(tap: .cghidEventTap) }, up: { position in
+                    if let position { up.location = position }
+                    up.post(tap: .cghidEventTap)
+                })
+            },
+            release: gate.release,
             systemEvents: { try systemEvents($0, poll: $1, interrupted: &interrupted) },
             now: { ProcessInfo.processInfo.systemUptime }, sleep: Thread.sleep(forTimeInterval:)
         )
@@ -144,7 +192,7 @@ enum SpaceDragGesture {
         let modifiersDown: () -> Bool
         let cursor: () -> CGPoint?
         let warp: (CGPoint) -> Bool
-        let press: () -> Void
+        let press: () throws -> Void
         let release: (CGPoint) -> Void
         let systemEvents: (Int?, () throws -> Void) throws -> Void
         let now: () -> TimeInterval
@@ -204,7 +252,7 @@ enum SpaceDragGesture {
             }
             try poll()
             do {
-                press()
+                try press()
                 defer {
                     let position = cursor()
                     if position != point { displaced = true }
@@ -226,7 +274,7 @@ enum SpaceDragGesture {
         }
     }
 
-    private static func systemEvents(_ key: Int?, poll: () throws -> Void, interrupted: inout Process?) throws {
+    private static func systemEvents(_ key: Int?, poll: () throws -> Void, interrupted: inout DispatchSemaphore?) throws {
         try poll()
         let action = key.map { "key code \($0) using control down" } ?? "count of processes"
         let task = Process()
@@ -234,6 +282,8 @@ enum SpaceDragGesture {
         task.arguments = ["-e", "tell application \"System Events\" to \(action)"]
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in exited.signal() }
         try task.run()
         let deadline = ProcessInfo.processInfo.systemUptime + (key == nil ? 5 : 2.5)
         do {
@@ -246,7 +296,7 @@ enum SpaceDragGesture {
             }
         } catch {
             if task.isRunning { kill(task.processIdentifier, SIGKILL) }
-            interrupted = task
+            interrupted = exited
             throw error
         }
         guard task.terminationReason == .exit, task.terminationStatus == 0 else {

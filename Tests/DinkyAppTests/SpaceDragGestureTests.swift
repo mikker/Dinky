@@ -186,6 +186,46 @@ struct SpaceDragGestureTests {
         }
     }
 
+    @Test func cancellationBetweenLastPollAndPressPreventsBothEvents() throws {
+        let gate = SpaceDragGesture.Gate()
+        try gate.begin()
+        try gate.check()
+        gate.cancel()
+        #expect(throws: SpaceDragGesture.Failure.self) {
+            try gate.press(down: { Issue.record("Stale down") }, up: { _ in Issue.record("Unpaired up") })
+        }
+        gate.end()
+    }
+
+    @Test func shutdownReleasesWhileWorkerIsBlocked() throws {
+        let gate = SpaceDragGesture.Gate()
+        let resume = DispatchSemaphore(value: 0)
+        try gate.begin()
+        var log: [String] = []
+        try gate.press(down: { log.append("down") }, up: { log.append($0 == nil ? "fallback" : "worker") })
+        DispatchQueue.global().async {
+            _ = resume.wait(timeout: .now() + 2)
+            gate.release(at: .zero)
+            gate.end()
+        }
+        #expect(gate.shutdown(until: .now()) == .timedOut)
+        #expect(log == ["down", "fallback"])
+        resume.signal()
+        #expect(gate.shutdown(until: .now() + 1) == .success)
+        #expect(log == ["down", "fallback"])
+    }
+
+    @Test func workerReleaseWinsBeforeBlockedCleanup() throws {
+        let gate = SpaceDragGesture.Gate()
+        try gate.begin()
+        var positions: [CGPoint?] = []
+        try gate.press(down: {}, up: { positions.append($0) })
+        gate.release(at: .zero)
+        #expect(gate.shutdown(until: .now()) == .timedOut)
+        gate.end()
+        #expect(positions == [CGPoint.zero])
+    }
+
     @Test func cancellationAllowsReuseButShutdownClosesAdmission() throws {
         let gate = SpaceDragGesture.Gate()
         try gate.begin()

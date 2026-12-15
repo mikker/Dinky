@@ -43,12 +43,21 @@ final class HotkeyEngine: @unchecked Sendable {
     // movers tag their mouse events; System Events sends the keys separately.
     private static let spaceDragTag: Int64 = 0x44494E4B44524147 // DINKDRAG
     private let now: () -> ContinuousClock.Instant
+    private let gesture: SpaceDragGesture.Gate
     private var spaceDragDeadline: ContinuousClock.Instant?
     private var spaceDragHeldLocked: Bool {
+        // The in-app hold also covers a delayed or missed tagged down. The
+        // deadline covers the standalone mover and transit of the posted up.
+        if gesture.held { return true }
         guard let spaceDragDeadline else { return false }
         return now() < spaceDragDeadline
     }
     var spaceDragHeld: Bool { lock.withLock { spaceDragHeldLocked } }
+
+    var isTapOperational: Bool {
+        guard let port = lock.withLock({ tap }) else { return false }
+        return CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port)
+    }
 
     private var switcher = AppSwitcherTracker()
 
@@ -68,8 +77,11 @@ final class HotkeyEngine: @unchecked Sendable {
     }
 
     /// `onCommands` is called on the main queue with the binding's commands, in order.
-    init(now: @escaping () -> ContinuousClock.Instant = { .now }, onCommands: @escaping ([String]) -> Void) {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now },
+         gesture: SpaceDragGesture.Gate = SpaceDragGesture.gate,
+         onCommands: @escaping ([String]) -> Void) {
         self.now = now
+        self.gesture = gesture
         self.onCommands = onCommands
         frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         frontObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -191,7 +203,7 @@ final class HotkeyEngine: @unchecked Sendable {
 
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            lock.withLock { spaceDragDeadline = nil }
+            gesture.cancel()
             switcher.reset()
             if let tap = lock.withLock({ self.tap }) { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -203,13 +215,19 @@ final class HotkeyEngine: @unchecked Sendable {
         if type == .leftMouseDown {
             let tagged = event.getIntegerValueField(.eventSourceUserData) == Self.spaceDragTag
             // Bound a lost release beyond both movers' ~4s hold budgets.
-            lock.withLock { spaceDragDeadline = tagged ? now() + .seconds(6) : nil }
+            if tagged {
+                lock.withLock { spaceDragDeadline = now() + .seconds(6) }
+            } else {
+                gesture.cancel()
+            }
             return Unmanaged.passUnretained(event)
         }
         if type == .leftMouseUp {
-            lock.withLock { spaceDragDeadline = nil }
-            // A tagged release can arrive even after a tap reset or a real down.
-            if event.getIntegerValueField(.eventSourceUserData) != Self.spaceDragTag {
+            // Only a tagged up ends isolation. A real click can interleave
+            // with the worker unwinding or the standalone mover's shortcut.
+            if event.getIntegerValueField(.eventSourceUserData) == Self.spaceDragTag {
+                lock.withLock { spaceDragDeadline = nil }
+            } else if !spaceDragHeld {
                 switcher.reset()
                 onLeftMouseUp?(event.location)
             }

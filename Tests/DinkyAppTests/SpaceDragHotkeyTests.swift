@@ -5,7 +5,9 @@ import Testing
 
 struct SpaceDragHotkeyTests {
     @Test func taggedReleasesNeverCountAsClicks() throws {
-        let engine = HotkeyEngine { _ in }
+        let gate = SpaceDragGesture.Gate()
+        let engine = HotkeyEngine(gesture: gate) { _ in }
+        #expect(!engine.isTapOperational)
         var clicks: [CGPoint] = []
         engine.onLeftMouseUp = { clicks.append($0) }
         let point = CGPoint(x: 34, y: 56)
@@ -16,8 +18,11 @@ struct SpaceDragHotkeyTests {
             #expect(engine.handle(.leftMouseDown, mouse) != nil)
             #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .spaceDrag)
             #expect(TileDragInput(hotkeys: engine, buttonDown: false) == .spaceDrag)
+            try gate.begin()
             #expect(engine.handle(reset, mouse) != nil)
-            #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
+            #expect(throws: SpaceDragGesture.Failure.self) { try gate.check() }
+            gate.end()
+            #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .spaceDrag)
             #expect(engine.handle(.leftMouseUp, mouse) != nil)
         }
         #expect(engine.handle(.leftMouseDown, mouse) != nil)
@@ -29,12 +34,30 @@ struct SpaceDragHotkeyTests {
         let ordinary = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                             mouseCursorPosition: point, mouseButton: .left))
         ordinary.setIntegerValueField(.eventSourceUserData, value: 42)
+        try gate.begin()
         #expect(engine.handle(.leftMouseDown, ordinary) != nil)
-        #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
+        #expect(throws: SpaceDragGesture.Failure.self) { try gate.check() }
+        gate.end()
+        #expect(engine.handle(.leftMouseUp, ordinary) != nil)
+        #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .spaceDrag)
         #expect(engine.handle(.leftMouseUp, mouse) != nil)
         #expect(clicks.isEmpty)
         #expect(engine.handle(.leftMouseUp, ordinary) != nil)
         #expect(clicks == [point])
+    }
+
+    @Test func missedTaggedDownStillIsolatesLocalHoldUntilRelease() throws {
+        let gate = SpaceDragGesture.Gate()
+        let engine = HotkeyEngine(gesture: gate) { _ in }
+        let event = try #require(CGEvent(source: nil))
+        try gate.begin()
+        defer { gate.end() }
+        try gate.press(down: {}, up: { _ in })
+        #expect(engine.handle(.tapDisabledByTimeout, event) != nil)
+        #expect(throws: SpaceDragGesture.Failure.self) { try gate.check() }
+        #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .spaceDrag)
+        gate.release(at: .zero)
+        #expect(!engine.spaceDragHeld)
     }
 
     @Test func holdBeginningDuringButtonQueryIsIgnoredAndLostReleaseExpires() throws {
@@ -45,6 +68,7 @@ struct SpaceDragHotkeyTests {
         let input = TileDragInput(hotkeys: engine, buttonDown: engine.handle(.leftMouseDown, mouse) != nil)
         #expect(input == .spaceDrag)
         now += .seconds(5)
+        #expect(engine.handle(.tapDisabledByTimeout, mouse) != nil)
         #expect(engine.spaceDragHeld)
         now += .seconds(2)
         #expect(TileDragInput(hotkeys: engine, buttonDown: true) == .pressed)
@@ -88,6 +112,12 @@ struct SpaceDragHotkeyTests {
         #expect(passes(123))
         #expect(passes(124, [.maskControl, .maskSecondaryFn, .maskNumericPad]))
         #expect(engine.handle(.keyUp, key) != nil)
+        #expect(engine.handle(.tapDisabledByUserInput, mouse) != nil)
+        let ordinary = try #require(CGEvent(source: nil))
+        ordinary.setIntegerValueField(.eventSourceUserData, value: 42)
+        #expect(engine.handle(.leftMouseDown, ordinary) != nil)
+        #expect(engine.handle(.leftMouseUp, ordinary) != nil)
+        #expect(engine.spaceDragHeld)
         engine.setMode("move")
         #expect(passes(123))
         #expect(passes(124))
