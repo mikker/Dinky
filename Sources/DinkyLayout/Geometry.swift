@@ -103,13 +103,19 @@ extension Container {
     static let usableExtent: CGFloat = 100
 
     /// The minimum extents `tileRects` enforces along `axis` in `available` points: preferred minima (with
-    /// accordion peeks and `usableExtent`) when they fit, else hard content minima when those fit, else zero.
+    /// accordion peeks and `usableExtent`) when they fit, then visible tiles, then hard content minima, else zero.
     func tileMinimums(along axis: Orientation, available: CGFloat, gap: CGFloat, padding: CGFloat,
                       minimums: [WindowID: CGSize]) -> [CGFloat] {
         let preferred = children.map {
             $0.minimumExtent(axis, gap: gap, padding: padding, floor: Self.usableExtent, minimums)
         }
         if preferred.reduce(0, +) <= available { return preferred }
+        // Reserve a point per window beyond nested gaps, unless an explicit zero share or
+        // a recorded minimum taking the whole row leaves no room for that window.
+        let visible = children.indices.map { i in
+            children[i].minimumExtent(axis, gap: gap, padding: 0, floor: ratios[i] > 0 ? 1 : 0, minimums)
+        }
+        if visible.reduce(0, +) <= available { return visible }
         let hard = children.map { $0.minimumExtent(axis, gap: gap, padding: 0, minimums) }
         if hard.reduce(0, +) <= available { return hard }
         return Array(repeating: 0, count: children.count)

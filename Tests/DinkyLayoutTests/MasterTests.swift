@@ -13,6 +13,22 @@ private func master(_ n: Int, _ side: MasterSide = .left) -> Workspace {
 private func frames(_ ws: Workspace) -> [WindowID: CGRect] { ws.layout().frames }
 
 struct MasterGeometryTests {
+    @Test func `Crowded horizontal stack reserves space for tiles as well as gaps`() {
+        var ws = Workspace(bounds: rect(1600, -300, 1080, 1920), gaps: Gaps(all: 24), algorithm: .master)
+        ws.setLayout(.accordion, .horizontal)
+        for id: WindowID in 1...7 { ws.insert(id) }
+        ws.resize(by: -228)
+        ws.setMode(.tiles)
+        ws.insert(8)
+        ws.insert(9)
+
+        let layout = ws.layout()
+        for id: WindowID in 2...9 {
+            #expect(layout.frames[id]!.size.width >= 1)
+            #expect(layout.frames[id]!.minX == layout.frames[id - 1]!.maxX + 24)
+        }
+    }
+
     @Test func `A lone window fills the screen`() {
         #expect(frames(master(1))[1] == rect(0, 0, 1000, 600))
     }
