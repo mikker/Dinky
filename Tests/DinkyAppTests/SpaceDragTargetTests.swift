@@ -64,6 +64,21 @@ struct SpaceDragTargetTests {
         #expect(!accepts(bar.insetBy(dx: 32, dy: 0)))
     }
 
+    @Test func finderToolbarBackgroundOffersOnlyAContextMenu() {
+        let window = CGRect(x: 592, y: 490, width: 920, height: 464)
+        let toolbar = CGRect(x: 592, y: 490, width: 920, height: 52)
+        func accepts(_ role: String, _ actions: [String], marker: String? = nil) -> Bool {
+            SpaceDragTarget.titleSurface(role: role, marker: marker, frame: toolbar, window: window,
+                                         point: CGPoint(x: 680, y: 502), actions: actions)
+        }
+        #expect(accepts("AXToolbar", ["AXShowMenu"]))
+        #expect(!accepts("AXToolbar", ["AXShowMenu", "AXPress"]))
+        #expect(!accepts("AXToolbar", ["AXCustomAction"]))
+        #expect(!accepts("AXGroup", ["AXShowMenu"], marker: "AXTitleBar"))
+        #expect(!accepts("AXButton", ["AXShowMenu"]))
+        #expect(!accepts("AXWindow", ["AXShowMenu"]))
+    }
+
     @Test func onlyBlankTitleSurfaces() {
         func accepts(_ role: String, marker: String? = nil, height: CGFloat = 42, actions: [String] = []) -> Bool {
             var bar = frame

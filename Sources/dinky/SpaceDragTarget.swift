@@ -75,7 +75,13 @@ enum SpaceDragTarget {
     // A generic AXGroup can just as easily be a tab, web view or undifferentiated content.
     static func titleSurface(role: String, marker: String?, frame: CGRect, window: CGRect,
                              point: CGPoint, actions: [String]) -> Bool {
-        guard actions.isEmpty, role == "AXToolbar" || (role == "AXGroup" && marker == "AXTitleBar") else {
+        // Finder exposes a contextual menu even on blank toolbar background.
+        switch role {
+        case "AXToolbar":
+            guard actions.isEmpty || actions == ["AXShowMenu"] else { return false }
+        case "AXGroup":
+            guard marker == "AXTitleBar", actions.isEmpty else { return false }
+        default:
             return false
         }
         return abs(frame.minY - window.minY) <= 4 && frame.width >= window.width / 2 &&
