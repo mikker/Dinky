@@ -174,8 +174,22 @@ final class VirtualParkingJournal {
                   let target = VirtualParking.restore(entry.original, source: entry.source, displays: displays),
                   DispatchTime.now() < deadline else { continue }
             DispatchQueue.global(qos: .userInitiated).async(group: group) { [lookup, read] in
-                guard let write = lookup(entry.owner, entry.id),
-                      let now = read(entry.id, entry.owner), now.owner == entry.owner,
+                // A cold AXWindows read can return the application itself instead of a
+                // window. Retry discovery only, never replay a write or extend the budget.
+                var writer = lookup(entry.owner, entry.id)
+                for delay in [50, 150, 400] where writer == nil {
+                    guard DispatchTime.now() + .milliseconds(delay) < deadline else { break }
+                    Thread.sleep(forTimeInterval: Double(delay) / 1000)
+                    guard DispatchTime.now() < deadline,
+                          let current = read(entry.id, entry.owner), current.owner == entry.owner,
+                          Self.isStillParked(live: current.frame, entry: entry, displays: displays) else { return }
+                    writer = lookup(entry.owner, entry.id)
+                }
+                guard let write = writer else {
+                    fputs("virtual-workspaces: AX window lookup failed for \(entry.id) (pid \(entry.owner.pid))\n", stderr)
+                    return
+                }
+                guard let now = read(entry.id, entry.owner), now.owner == entry.owner,
                       Self.isStillParked(live: now.frame, entry: entry, displays: displays),
                       DispatchTime.now() < deadline else { return }
                 // Move first: a timeout between calls must not strand a resized window offscreen
@@ -263,7 +277,8 @@ final class VirtualParkingJournal {
     }
 
     private static func writer(_ owner: Owner, _ id: UInt32) -> ((Write) -> Void)? {
-        guard let element = axWindow(pid: owner.pid, wid: id, timeout: FrameApplier.timeout) else { return nil }
+        guard let element = axWindow(pid: owner.pid, wid: id, timeout: FrameApplier.timeout),
+              axString(element, kAXRoleAttribute) == kAXWindowRole else { return nil }
         return { change in
             switch change {
             case .position(var origin):

@@ -22,11 +22,16 @@ struct VirtualParkingJournalTests {
         }
         var writes: [Journal.Write] = []
         var ignore = false
+        var lookupMisses = 0
         var duringLookup: (() -> Void)?
 
         func open() throws -> Journal {
             try Journal(model: WindowModel(windows: [window]), url: url, read: { [self] _ in (owner, frame) },
                         lookup: { [self] _, _ in
+                if lookupMisses > 0 {
+                    lookupMisses -= 1
+                    return nil
+                }
                 duringLookup?()
                 return { [self] change in
                     writes.append(change)
@@ -66,6 +71,32 @@ struct VirtualParkingJournalTests {
         #expect(try reopened.rescue(displays: [f.display]).isEmpty)
         #expect(f.writes == [.position(original.origin)])
         #expect(try f.open().entries.isEmpty)
+    }
+
+    @Test func restartRetriesMissingAXWindowBeforeTiling() throws {
+        let f = Fixture(), original = f.frame
+        try f.open().record([f.request])
+        f.frame = f.request.plan.frame.offsetBy(dx: 0, dy: -30)
+        f.lookupMisses = 2
+        let restarted = try f.open()
+        #expect(try restarted.rescue(displays: [f.display]).isEmpty)
+        #expect(f.writes == [.position(original.origin)])
+        #expect(try f.open().entries.isEmpty)
+    }
+
+    @Test func restartRejectsOwnerChangeDuringRetriedLookup() throws {
+        let f = Fixture()
+        try f.open().record([f.request])
+        f.frame = f.request.plan.frame
+        f.lookupMisses = 1
+        f.duringLookup = { [unowned f] in
+            f.owner = .init(pid: 7, bundleID: "app", launched: f.owner.launched.addingTimeInterval(1))
+        }
+        let restarted = try f.open()
+        #expect(try restarted.rescue(displays: [f.display]) == [1])
+        #expect(f.lookupMisses == 0)
+        #expect(f.writes.isEmpty)
+        #expect(try f.open().entries == restarted.entries)
     }
 
     @Test func failedBatchAndCorruptFileNeverAuthorizeParking() throws {
