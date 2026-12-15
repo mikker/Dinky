@@ -17,6 +17,7 @@ struct ConfigPathWatcherTests {
         reports.next(4)
         try f.write(5, in: "b")
         reports.next(5)
+        reports.settle()
         try f.write(6, in: "a")
         reports.quiet()
     }
@@ -100,6 +101,7 @@ struct ConfigPathWatcherTests {
         reports.next(3) // Selection dependencies changed even though the final inode did not.
         try f.link(live, to: "b")
         reports.next(4)
+        reports.settle()
         try f.link(old, to: "b")
         reports.quiet()
     }
@@ -114,6 +116,7 @@ struct ConfigPathWatcherTests {
         try FileManager.default.moveItem(at: ancestor, to: f.root.appending(path: "retired"))
         try f.write(4, in: "ancestor/config")
         reports.next(4)
+        reports.settle()
         try f.write(5, in: "retired/config")
         reports.quiet()
     }
@@ -215,8 +218,12 @@ struct ConfigPathWatcherTests {
         for i in 0..<80 {
             var watcher: ConfigWatcher? = ConfigWatcher(url: file) { _ in }
             weak var released = watcher
+            let queue = watcher!.queue
             if i.isMultiple(of: 2) { watcher?.stop() }
             watcher = nil
+            // Other tests' files in the shared temporary directory fire the watcher's ancestor source. A handler
+            // already running holds the watcher until it returns; once the queue drains, nothing may.
+            queue.sync {}
             #expect(released == nil)
         }
         // Cancellation closes descriptors asynchronously. Inspect the actual open descriptor table.
@@ -248,6 +255,7 @@ struct ConfigPathWatcherTests {
             reports.next(i.isMultiple(of: 2) ? 4 : 3)
         }
         reports.stop()
+        reports.settle()
         try f.link(config, to: "b")
         reports.quiet(for: 0.8)
     }
@@ -297,8 +305,10 @@ private final class Reports {
         }
     }
 
+    /// Waits for a load of `workspaces`. Returns as soon as it arrives: the bound only stops a missed change
+    /// from hanging the run, and is generous because events and reloads slow down on a loaded machine.
     func next(_ workspaces: Int, sourceLocation: SourceLocation = #_sourceLocation) {
-        let deadline = DispatchTime.now() + 2
+        let deadline = DispatchTime.now() + 10
         while ready.wait(timeout: deadline) == .success {
             lock.lock()
             let result = results.removeFirst()
@@ -309,7 +319,25 @@ private final class Reports {
     }
 
     func quiet(for seconds: Double = 0.35, sourceLocation: SourceLocation = #_sourceLocation) {
-        #expect(ready.wait(timeout: .now() + seconds) == .timedOut, sourceLocation: sourceLocation)
+        guard ready.wait(timeout: .now() + seconds) == .success else { return }
+        let result = lock.withLock { results.removeFirst() }
+        Issue.record("Reported \(result) while it should stay quiet", sourceLocation: sourceLocation)
+    }
+
+    /// Lets the watcher finish what the last change set off (a debounced reload, a recovery's reload) and drops
+    /// what it reported meanwhile, so `quiet` judges only what the next step does. On a loaded machine one change
+    /// can take two reloads, and the second used to land inside the next step's quiet period.
+    func settle(sourceLocation: SourceLocation = #_sourceLocation) {
+        let deadline = Date() + 10
+        while watcher?.isIdle == false {
+            guard Date() < deadline else {
+                Issue.record("Watcher never went idle", sourceLocation: sourceLocation)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        DispatchQueue.main.sync {}  // results are delivered on the main queue
+        while ready.wait(timeout: .now()) == .success { lock.withLock { _ = results.removeFirst() } }
     }
 
     func stop() { watcher?.stop() }

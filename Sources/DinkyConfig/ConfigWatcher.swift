@@ -8,12 +8,14 @@ public final class ConfigWatcher {
     private let url: URL
     private let onChange: (Result<Config, ConfigError>) -> Void
     private let openObservation: (String) -> Int32
-    private let queue = DispatchQueue(label: "dinky.config-watcher")
+    /// Event handlers run here, each holding the watcher until it returns. Internal so tests can wait them out.
+    let queue = DispatchQueue(label: "dinky.config-watcher")
     private var sources: [DispatchSourceFileSystemObject] = []
     private var snapshot: ConfigPath?
     private var generation = 0
-    /// The debounced reload, or the next retry while a path or observation is unavailable.
+    /// The debounced reload, or the next retry while a path or observation is unavailable. Nil once it has run.
     private var pending: DispatchWorkItem?
+    private var scheduled = 0
 
     public convenience init(url: URL, onChange: @escaping (Result<Config, ConfigError>) -> Void) {
         self.init(url: url, openObservation: { open($0, O_EVTONLY) }, onChange: onChange)
@@ -30,6 +32,9 @@ public final class ConfigWatcher {
         for source in sources { source.cancel() }
         pending?.cancel()
     }
+
+    /// Nothing is scheduled: no debounced reload or retry is waiting. A change seen after this starts a new one.
+    var isIdle: Bool { queue.sync { pending == nil } }
 
     public func stop() {
         queue.sync {
@@ -124,7 +129,13 @@ public final class ConfigWatcher {
 
     private func schedule(after seconds: Double, _ body: @escaping (ConfigWatcher) -> Void) {
         pending?.cancel()
-        let work = DispatchWorkItem { [weak self] in if let self { body(self) } }
+        scheduled += 1
+        let token = scheduled
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if scheduled == token { pending = nil }
+            body(self)
+        }
         pending = work
         queue.asyncAfter(deadline: .now() + seconds, execute: work)
     }

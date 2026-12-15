@@ -2,6 +2,11 @@ import Foundation
 import Testing
 @testable import DinkyConfig
 
+/// How long a change may take to be reported before it counts as missed. Waits return as soon as it is: a reload
+/// takes a 0.1 s debounce and, after a path went missing, up to a 0.5 s retry, which a loaded machine stretches past
+/// a second.
+private let eventually: TimeInterval = 10
+
 struct ConfigWatcherTests {
     // ConfigWatcher reports on the main queue after the write returns, so wait on semaphores off the main actor.
     @Test func `Fires on change`() throws {
@@ -21,11 +26,11 @@ struct ConfigWatcherTests {
         defer { watcher.stop() }
 
         try "workspaces = 4\n".write(to: url, atomically: false, encoding: .utf8)
-        #expect(changed.wait(timeout: .now() + 1) == .success, "reloaded")
+        #expect(changed.wait(timeout: .now() + eventually) == .success, "reloaded")
 
         // Atomic save: a new file renamed over the old one.
         try "gap = 4\n".write(to: url, atomically: true, encoding: .utf8)
-        #expect(broken.wait(timeout: .now() + 1) == .success, "error reported")
+        #expect(broken.wait(timeout: .now() + eventually) == .success, "error reported")
     }
 
     @Test func `Fires when the config's directory is trashed and replaced by a symlink`() throws {
@@ -45,7 +50,7 @@ struct ConfigWatcherTests {
         try FileManager.default.createSymbolicLink(at: dir, withDestinationURL: dotfiles)
         Thread.sleep(forTimeInterval: 0.6)
         try "workspaces = 4\n".write(to: url, atomically: true, encoding: .utf8)
-        #expect(seen.wait(timeout: .now() + 1) == .success)
+        #expect(seen.wait(timeout: .now() + eventually) == .success)
     }
 
     @Test func `A stopped watcher stays stopped while its file is missing`() throws {
@@ -85,7 +90,7 @@ struct ConfigWatcherTests {
         let replacement = dirs[1].appending(path: "new.toml")
         try "workspaces = 4\n".write(to: replacement, atomically: false, encoding: .utf8)
         #expect(rename(replacement.path, link.path) == 0)
-        #expect(seen.wait(timeout: .now() + 1) == .success)
+        #expect(seen.wait(timeout: .now() + eventually) == .success)
     }
 
     @Test func `Fires when the symlink is pointed elsewhere`() throws {
@@ -100,7 +105,7 @@ struct ConfigWatcherTests {
         let staged = dirs[1].appending(path: "staged.toml")
         try FileManager.default.createSymbolicLink(at: staged, withDestinationURL: other)
         #expect(rename(staged.path, link.path) == 0)
-        #expect(seen.wait(timeout: .now() + 1) == .success)
+        #expect(seen.wait(timeout: .now() + eventually) == .success)
     }
 
     @Test func `Fires when the symlink's target is saved atomically`() throws {
@@ -110,7 +115,7 @@ struct ConfigWatcherTests {
         let watcher = watch(link, workspaces: 4, seen)
         defer { watcher.stop() }
         try "workspaces = 4\n".write(to: target, atomically: true, encoding: .utf8)
-        #expect(seen.wait(timeout: .now() + 1) == .success)
+        #expect(seen.wait(timeout: .now() + eventually) == .success)
     }
 
     @Test func `Another file changing next to the config does not reload it`() throws {
