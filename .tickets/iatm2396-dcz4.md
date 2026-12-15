@@ -69,3 +69,13 @@ Track evidence, confirmed vs unknown behavior, and isolated verification for mac
 - Confirmed-vs-unknown matrix updated with live `dinky` results for: (1) `SLSBridgedMoveWindowsToManagedSpaceOperation`, (2) `SLSBridgedSpaceCreateOperation`, (3) `SLSBridgedSpaceDestroyOperation`, (4) `switch.m` Space switching, and (5) `dinky doctor` rejection detection.
 - Explicit follow-up decision recorded (and implementation tickets filed if needed) for graceful 27.3+ degradation of Space create/destroy (`dinky_can_manage_spaces`, `dinky_destroy_space`, `Doctor.swift` capacity checks) and per-window move messaging, while keeping SIP enabled and rejecting whole-app fallback.
 - GitHub issue #96 updated with live 27.3 findings in a separate authorized step.
+
+## Notes
+
+**2026-12-15T07:50:30Z**
+
+macOS 27.3 (26C62), direct user report: window moves fail. dinky doctor (CLI dev (0), app running) observed WindowManager rejecting both SLSBridgedMoveWindowsToManagedSpaceOperation and SLSBridgedSpaceDestroyOperation for dinky. This supersedes the earlier unknown destroy status for this build. No create rejection in this sample: creation and switching still unverified on 26C62. SIP state and running app revision not established. 4 desktops for 4 workspaces on one display, 2 for 1 on the other; surplus is consistent with a removal attempt. MRU ordering warning is separate. Prioritize manual-desktop mode and avoiding repeated waits for rejected moves.
+
+**2026-12-15T09:06:56Z**
+
+2026-12-15 disposable VM macOS 27.3 26C62 arm64, csrutil enabled, Dinky 0.34 (590), single display. Supersedes earlier unknowns. Normal Dinky switching worked both ways. WindowManager explicitly rejected all three bridged operations: target move left both windows in place, create left 2 Spaces for 3 workspaces (doctor incorrectly says capacity OK), destroy left extra empty desktop after 2s wait. Doctor detected all three rejections. Dinky Dock swipe failed with mouse held. Simulated TextEdit titlebar hold + System Events Ctrl+Left/Right + release: 6/6 adjacent moves across two desktops, including no nudge; sibling stayed put, live/model/debug agreed, automatic retiling worked. Plain HID CGEvent control flag alone failed. Next: manual desktop management on affected OS, prototype native hotkey transport for explicit moves only; verify permissions, custom titlebars, multiple hops, interruptions and displays before integration. No public update yet. Test guest deleted.
