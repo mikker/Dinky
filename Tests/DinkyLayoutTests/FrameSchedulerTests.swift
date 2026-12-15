@@ -12,6 +12,8 @@ private final class FakeWindows: @unchecked Sendable {
     private(set) var prepared: [Int32] = []
     /// Writes to windows in here block until the semaphore is signalled.
     var holds: [WindowID: DispatchSemaphore] = [:]
+    /// Signalled as a held write starts blocking.
+    private let held = DispatchSemaphore(value: 0)
     /// Processes that have quit.
     var dead: Set<Int32> {
         get { lock.withLock { _dead } }
@@ -24,6 +26,11 @@ private final class FakeWindows: @unchecked Sendable {
         self.minWidths = minWidths
     }
 
+    /// Waits until a held write is under way, and its process's queue stuck in it.
+    func waitForHeldWrite(sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(held.wait(timeout: .now() + 5) == .success, "no held write started", sourceLocation: sourceLocation)
+    }
+
     func writes(to id: WindowID) -> [CGRect] { lock.withLock { writes.filter { $0.0 == id }.map(\.1) } }
 
     func scheduler() -> FrameScheduler {
@@ -33,7 +40,10 @@ private final class FakeWindows: @unchecked Sendable {
             alive: { pid in !self.dead.contains(pid) },
             read: { job in self.lock.withLock { self.frames[job.id] } },
             write: { job in
-                self.holds[job.id]?.wait()
+                if let hold = self.holds[job.id] {
+                    self.held.signal()
+                    hold.wait()
+                }
                 self.lock.withLock {
                     self.writes.append((job.id, job.frame))
                     var frame = job.frame
@@ -104,7 +114,7 @@ struct FrameSchedulerTests {
         fake.holds[10] = hold
         let scheduler = fake.scheduler()
         scheduler.submit([job(1, 10, 0)])
-        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        fake.waitForHeldWrite()  // the queue is now stuck in window 10's write
         scheduler.forget(pid: 1)
         let done = DispatchSemaphore(value: 0)
         scheduler.submit([job(1, 11, 0)]) { _ in done.signal() }  // a late pass for the quit process
@@ -147,7 +157,7 @@ struct FrameSchedulerTests {
         let scheduler = fake.scheduler()
         let done = DispatchSemaphore(value: 0)
         scheduler.submit([job(1, 10, 0)])
-        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        fake.waitForHeldWrite()  // the queue is now stuck in window 10's write
         scheduler.submit([job(1, 10, 1), job(1, 11, 1)])
         scheduler.submit([job(1, 11, 2)])
         var last: [FrameResult] = []
@@ -179,7 +189,7 @@ struct FrameSchedulerTests {
         let scheduler = fake.scheduler()
         let done = DispatchSemaphore(value: 0)
         scheduler.submit([job(1, 10, 0)])
-        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        fake.waitForHeldWrite()  // the queue is now stuck in window 10's write
         var results: [FrameResult] = []
         scheduler.submit([job(1, 10, 1), job(1, 11, 1)]) { results = $0; done.signal() }
         scheduler.cancel()
@@ -196,7 +206,7 @@ struct FrameSchedulerTests {
         fake.holds[10] = hold
         let scheduler = fake.scheduler()
         scheduler.submit([job(1, 10, 7)])
-        Thread.sleep(forTimeInterval: 0.05)  // the queue is now stuck in window 10's write
+        fake.waitForHeldWrite()  // the queue is now stuck in window 10's write
         scheduler.cancel()
         #expect(scheduler.waitUntilIdle([1], timeout: 0.1) == false)
         #expect(fake.writes(to: 10).isEmpty)
@@ -460,7 +470,7 @@ struct FrameSchedulerStepTests {
         wider.frame.size.width = 200
         scheduler.step([wider])
         scheduler.step([])
-        Thread.sleep(forTimeInterval: 0.2)
+        #expect(scheduler.waitUntilIdle([1], timeout: 5))
         // The first two may coalesce; either way the first write sizes the window and a resize writes again.
         let result = lock.withLock { calls }
         #expect(result.first?.hasPrefix("write") == true)
