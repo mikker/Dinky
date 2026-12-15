@@ -34,6 +34,7 @@ final class AppState {
     private let hooks = Hooks()
     let hoverFocus = HoverFocus()
     private let swipeFocus: SwipeFocus
+    var swiping: Bool { swipeFocus.inProgress }
     private var watcher: ConfigWatcher?
 
     init(swipeFocus: SwipeFocus = SwipeFocus()) {
@@ -57,6 +58,7 @@ final class AppState {
         guard coordinator == nil else { return }
         let coordinator = Coordinator(displays: displays, config: config)
         self.coordinator = coordinator
+        MissionControl.shared.observe { active in if active { SpaceDragGesture.cancel() } }
         // A disable sent before Accessibility was granted had no coordinator to reach.
         coordinator.enabled = enabled
         // Journal the frames the model read before the first arrange writes any. Disabled, nothing is tiled, so
@@ -81,6 +83,7 @@ final class AppState {
         if on { recovery.resume() }
         let wasOn = enabled
         enabled = on
+        if !on { SpaceDragGesture.cancel() }
         propagateEnabled()
         // Displays may have come or gone while off, when arranging only numbers the Spaces. Already on, they are
         // arranged, and arranging blocks the main thread.

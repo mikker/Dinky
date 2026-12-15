@@ -12,6 +12,16 @@ enum Dispatcher {
     static func runExplicit(_ line: String, completion: @escaping (Reply) -> Void) {
         do {
             let command = try Command.parse(line)
+            if shouldCheckBridgedRejections(ProcessInfo.processInfo.operatingSystemVersion) {
+                switch command {
+                case .moveWindowToWorkspace(let target, let follow):
+                    return explicitMove(target, follow: follow, id: nil, completion: completion)
+                case .targetWindow(let id, .moveWindowToWorkspace(let target, let follow)):
+                    if let error = validateTarget(id) { return completion(error) }
+                    return explicitMove(target, follow: follow, id: id, completion: completion)
+                default: break
+                }
+            }
             completion(run(command))
         } catch {
             completion(.error(error.description))
@@ -49,17 +59,22 @@ enum Dispatcher {
         }
     }
 
+    private static func validateTarget(_ id: WindowID) -> Reply? {
+        guard windowList(restrictedTo: [NSNumber(value: id)]).contains(where: { $0.id == id }),
+              !dinky_window_info(id).isMinimized,
+              AppState.shared.coordinator?.isFloating(id) != nil,
+              AppState.shared.numbers.number(of: dinky_window_space_id(id)) != nil else {
+            return .error("window \(id) is not a managed window on a numbered workspace; see `dinky list-windows --all`")
+        }
+        return nil
+    }
+
     /// `window` stands in for the focused window in commands that act on one. Rules supply it directly;
     /// --window-id uses the same path after validating that the window can be targeted.
     static func run(_ command: Command, window: WindowID? = nil, env: [String: String] = [:]) -> Reply {
         switch command {
         case .targetWindow(let id, let command):
-            guard windowList(restrictedTo: [NSNumber(value: id)]).contains(where: { $0.id == id }),
-                  !dinky_window_info(id).isMinimized,
-                  AppState.shared.coordinator?.isFloating(id) != nil,
-                  AppState.shared.numbers.number(of: dinky_window_space_id(id)) != nil else {
-                return .error("window \(id) is not a managed window on a numbered workspace; see `dinky list-windows --all`")
-            }
+            if let error = validateTarget(id) { return error }
             // Only an explicit ID changes relative workspace semantics. Rules already supply an implicit
             // window override and retain their focused-display targets.
             if case .moveWindowToWorkspace(let target, let follow) = command {
@@ -228,6 +243,42 @@ enum Dispatcher {
         return .ok("workspace \(n)")
     }
 
+    private static func explicitMove(_ target: WorkspaceTarget, follow: Bool, id: WindowID?,
+                                     completion: @escaping (Reply) -> Void) {
+        let switcher = SpaceSwitcher.shared
+        guard !switcher.movingWindow else { return completion(.error("Workspace move in progress.")) }
+        let wid = id ?? focusedWindowID()
+        let n: Int
+        do {
+            n = try resolve(target, relativeTo: id.map { dinky_window_space_id($0) })
+        } catch {
+            return completion(error.reply)
+        }
+        let app = AppState.shared
+        guard let space = app.numbers.space(of: n), let display = app.displays.display(containingSpace: space) else {
+            return completion(.error("workspace \(n) has no Space; see `dinky doctor`"))
+        }
+        let source = dinky_window_space_id(wid)
+        guard let window = app.coordinator?.model.windows[wid],
+              WorkspaceMove.adjacent(source, space, on: display),
+              window.spaceID == source, app.coordinator?.effectiveFocusedWindow == wid else {
+            return completion(moveWindow(wid, to: space, on: display, workspace: n, follow: follow))
+        }
+        let move = WorkspaceMove(window: window.identity, source: source, target: space, uuid: display.uuid,
+                                 number: n, follow: follow)
+        guard !app.swiping, !SpaceDragGesture.gate.busy, !app.hotkeys.spaceDragHeld else {
+            return completion(.error("Space drag in progress."))
+        }
+        guard move.eligible() else {
+            return completion(moveWindow(wid, to: space, on: display, workspace: n, follow: follow))
+        }
+        guard switcher.beginMove() else { return completion(.error("Space switch in progress.")) }
+        move.start { reply in
+            switcher.endMove()
+            completion(reply)
+        }
+    }
+
     private static func moveWindowToWorkspace(_ target: WorkspaceTarget, follow: Bool, window wid: WindowID) -> Reply {
         let n: Int
         do {
@@ -239,6 +290,10 @@ enum Dispatcher {
               let to = AppState.shared.displays.display(containingSpace: space) else {
             return .error("workspace \(n) has no Space; see `dinky doctor`")
         }
+        return moveWindow(wid, to: space, on: to, workspace: n, follow: follow)
+    }
+
+    private static func moveWindow(_ wid: WindowID, to space: UInt64, on to: Display, workspace n: Int, follow: Bool) -> Reply {
         if let reply = relocate(wid, to: space, on: to, destination: "workspace \(n)", follow: follow) { return reply }
         // macOS activates another app when the Space left behind loses the active app's window, so focus the
         // moved window once its workspace shows.
@@ -356,7 +411,7 @@ enum Dispatcher {
 
     /// Moves a window to a Space and waits for it to arrive: the bridged move is asynchronous, and callers
     /// act on the window's new place. Nil on success, else the error to answer.
-    private static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String) -> Reply? {
+    static func move(_ wid: WindowID, from source: UInt64, to space: UInt64, arriving destination: String) -> Reply? {
         var ids = [wid]
         guard dinky_move_windows_to_space(&ids, 1, space) else {
             return .error(moveFailureMessage(window: wid, destination: destination, dispatched: false,

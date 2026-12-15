@@ -23,6 +23,8 @@ enum SpaceDragGesture {
         private var active = false
         private var stopping = false
         private var cancelled = false
+        private var cancellations: UInt64 = 0
+        var generation: UInt64 { lock.withLock { cancellations } }
 
         private struct Hold {
             let id = UUID()
@@ -48,6 +50,7 @@ enum SpaceDragGesture {
             lock.withLock { hold?.shortcutPending = false }
         }
 
+        var busy: Bool { lock.withLock { active || stopping } }
         var held: Bool { lock.withLock { hold != nil } }
 
         // Serialize only the prepared event posts with cancellation. No cursor,
@@ -86,8 +89,9 @@ enum SpaceDragGesture {
             hold = nil
         }
 
-        func begin() throws {
+        func begin(expected: UInt64? = nil) throws {
             try lock.withLock {
+                if let expected, expected != cancellations { throw Failure("Space drag cancelled.") }
                 guard !active, !stopping else { throw Failure("Space drag unavailable.") }
                 active = true
                 cancelled = false
@@ -107,7 +111,7 @@ enum SpaceDragGesture {
             if lock.withLock({ cancelled }) { throw Failure("Space drag cancelled.") }
         }
 
-        func cancel() { lock.withLock { cancelled = true } }
+        func cancel() { lock.withLock { cancellations &+= 1; cancelled = true } }
 
         // Only normal app termination waits. Close admission before signalling the worker.
         func shutdown(until deadline: DispatchTime) -> DispatchTimeoutResult {
@@ -136,10 +140,15 @@ enum SpaceDragGesture {
         var errorDescription: String? { message }
     }
 
-    static func move(window: CGWindowID, from: UInt64, to: UInt64, point: CGPoint,
+    static func memberships(of window: CGWindowID) -> [UInt64] {
+        let result = copySpaces(dinky_connection(), 7, [window] as CFArray)?.takeRetainedValue()
+        return (result as? [NSNumber])?.map(\.uint64Value) ?? []
+    }
+
+    static func move(window: CGWindowID, from: UInt64, to: UInt64, point: CGPoint, generation: UInt64? = nil,
                      isSafe: (CGPoint, CGWindowID) -> Bool) throws {
         guard !Thread.isMainThread else { throw Failure("Space drags require a worker thread.") }
-        try gate.begin()
+        try gate.begin(expected: generation)
         defer { gate.end() }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             throw Failure("Allow dinky in Privacy & Security → Accessibility.")
@@ -177,8 +186,7 @@ enum SpaceDragGesture {
             },
             check: gate.check,
             memberships: {
-                let result = copySpaces(dinky_connection(), 7, [window] as CFArray)?.takeRetainedValue()
-                return (result as? [NSNumber])?.map(\.uint64Value) ?? []
+                memberships(of: window)
             },
             buttonsDown: {
                 [CGMouseButton.left, .right, .center].contains {

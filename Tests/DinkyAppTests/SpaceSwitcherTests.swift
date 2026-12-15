@@ -39,6 +39,37 @@ struct SpaceSwitcherTests {
         }
     }
 
+    @Test func moveOwnsReturnUntilVerifiedLanding() {
+        let w = World()
+        #expect(w.switcher.beginMove())
+        #expect(!w.switcher.beginMove())
+        #expect(!w.switcher.request(101, on: "B"))
+        w.observe(13)
+        var results = [Bool]()
+        w.switcher.settleMove(1, on: "A") { results.append($0); w.switcher.endMove() }
+        #expect(!w.switcher.request(15, on: "A"))
+        #expect(w.posts == ["A:2->1"])
+        #expect(results.isEmpty)
+        w.observe(1)
+        w.switcher.poll()
+        #expect(results == [true])
+        #expect(!w.switcher.switching)
+    }
+
+    @Test(arguments: [true, false]) func returnFailureCompletesOnceEvenAfterLateLanding(post: Bool) {
+        let w = World()
+        w.ok = post
+        #expect(w.switcher.beginMove())
+        var results = [Bool]()
+        w.switcher.settleMove(13, on: "A") { results.append($0); w.switcher.endMove() }
+        w.now = 2_100_000_000
+        w.switcher.poll()
+        if post { #expect(!w.switcher.beginMove()) }
+        w.observe(13)
+        #expect(results == [false])
+        #expect(!w.switcher.switching)
+    }
+
     @Test func stalledMovementIsNeverRetriedAndEachStepNeedsAcknowledgment() {
         let w = World()
         var landed = 0

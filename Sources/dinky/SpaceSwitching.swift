@@ -70,6 +70,7 @@ final class SpaceSwitcher {
         let target: UInt64
         var origin: UInt64
         let landed: (() -> Void)?
+        let failed: (() -> Void)?
         var startedAt: UInt64
     }
 
@@ -140,7 +141,26 @@ final class SpaceSwitcher {
     func destination(on uuid: String) -> UInt64? { target(on: uuid) ?? flights[uuid]?.pending?.destination }
 
     /// Includes unacknowledged native movement whose logical request has timed out.
-    var switching: Bool { !flights.isEmpty }
+    var switching: Bool { movingWindow || !flights.isEmpty }
+    private(set) var movingWindow = false
+
+    func beginMove() -> Bool {
+        guard !switching, !posting, !overviewActive() else { return false }
+        movingWindow = true
+        return true
+    }
+
+    func endMove() { movingWindow = false }
+
+    // The return swipe owns its request through settlement. A normal landed callback
+    // alone can disappear on failure, leaving a CLI connection open indefinitely.
+    func settleMove(_ target: UInt64, on uuid: String, completion: @escaping (Bool) -> Void) {
+        guard movingWindow, flights.isEmpty else { return completion(false) }
+        if currentSpace(uuid) == target { return completion(true) }
+        if !start(target, on: uuid, landed: { completion(true) }, failed: { completion(false) }) {
+            completion(currentSpace(uuid) == target)
+        }
+    }
 
     private func shouldAbandon(_ pending: Pending, now: UInt64) -> Bool {
         now - pending.lastProgressAt > abandonTimeout
@@ -148,13 +168,18 @@ final class SpaceSwitcher {
     }
 
     func request(_ target: UInt64, on uuid: String, landed: (() -> Void)? = nil) -> Bool {
+        guard !movingWindow else { return false }
+        return start(target, on: uuid, landed: landed, failed: nil)
+    }
+
+    private func start(_ target: UInt64, on uuid: String, landed: (() -> Void)?, failed: (() -> Void)?) -> Bool {
         let previous = flights[uuid]?.request?.target
         let observed = currentSpace(uuid)
         if flights[uuid] == nil {
             guard observed != target else { return false }
             flights[uuid] = Flight()
         }
-        flights[uuid]!.request = Request(target: target, origin: observed, landed: landed, startedAt: clock())
+        flights[uuid]!.request = Request(target: target, origin: observed, landed: landed, failed: failed, startedAt: clock())
         if previous != target { onTarget?(uuid, target) }
         if !posting, flights[uuid]?.pending == nil { post(on: uuid) }
         startPolling()
@@ -250,6 +275,7 @@ final class SpaceSwitcher {
                 flights[uuid]?.request = nil
                 fputs("\(stamp()) switch: gave up on Space \(request.target); waiting for pending Space \(pending.destination) on display \(uuid)\n", stderr)
                 onSettled?(uuid)
+                request.failed?()
             }
         }
         if flights.isEmpty {
@@ -263,7 +289,7 @@ final class SpaceSwitcher {
         fputs("\(stamp()) \(message)\n", stream)
         fflush(stream)
         if flight.request != nil { onSettled?(uuid) }
-        if landed { flight.request?.landed?() }
+        if landed { flight.request?.landed?() } else { flight.request?.failed?() }
     }
 
     private func startPolling() {

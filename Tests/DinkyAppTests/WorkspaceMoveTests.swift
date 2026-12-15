@@ -1,0 +1,88 @@
+import Foundation
+import DinkyConfig
+import Testing
+@testable import dinky
+
+struct WorkspaceMoveTests {
+    @Test func fourModifierBindingDispatchesTheWorkspaceCommand() throws {
+        let config = try Config.parse("""
+        [mode.main]
+        ctrl-alt-cmd-shift-2 = 'move-window-to-workspace 2 --follow'
+        """)
+        var lines: [String] = []
+        let engine = HotkeyEngine { lines = $0 }
+        engine.load(modes: config.modes, sides: config.modifiers)
+        let key = KeyPress(try KeyCombo("ctrl-alt-cmd-shift-2"))
+        let binding = try #require(engine.match(key))
+        engine.dispatch(binding.commands, predicted: binding.predicted)
+        #expect(lines == ["move-window-to-workspace 2 --follow"])
+    }
+
+    @Test func adjacencyUsesAllSpacesAndActiveSource() {
+        let display = Display(uuid: "A", id: 1, frame: .zero, visibleArea: .zero, isMain: true,
+                              spaces: [10, 40, 80, 50], userSpaces: [10, 40, 50], currentSpaceID: 40)
+        #expect(WorkspaceMove.adjacent(40, 10, on: display))
+        #expect(!WorkspaceMove.adjacent(10, 40, on: display))
+        for other: UInt64 in [40, 80, 50, 99] {
+            #expect(!WorkspaceMove.adjacent(40, other, on: display))
+        }
+    }
+
+    @Test(arguments: [true, false]) func handoffUsesActualMembership(follow: Bool) {
+        let move = WorkspaceMove(window: .init(id: 7, pid: 9, firstSeen: Date()), source: 10, target: 40,
+                                 uuid: "A", number: 2, follow: follow)
+        #expect(move.focusSpace(memberships: [40], active: 40, dragged: true) == (follow ? 40 : 10))
+        #expect(move.focusSpace(memberships: [40], active: 10, dragged: false) == (follow ? 40 : 10))
+        #expect(move.focusSpace(memberships: [40], active: 99, dragged: true) == nil)
+        #expect(move.reply(beforeFocus: [40], afterFocus: [40], failure: nil, dragged: true).ok)
+        #expect(move.reply(beforeFocus: [40], afterFocus: [40], failure: .error("timeout"), dragged: false).ok)
+        #expect(!move.reply(beforeFocus: [40], afterFocus: [40], failure: .error("input"), dragged: true).ok)
+        for spaces: [UInt64] in [[], [10], [10, 40], [99]] {
+            #expect(!move.reply(beforeFocus: spaces, afterFocus: [40], failure: nil, dragged: true).ok)
+            #expect(!move.reply(beforeFocus: [40], afterFocus: spaces, failure: nil, dragged: true).ok)
+            #expect(move.focusSpace(memberships: spaces, active: 40, dragged: true) == 10)
+            #expect(move.focusSpace(memberships: spaces, active: 10, dragged: true) == nil)
+        }
+    }
+
+    @Test func cancellationBetweenProbeAndWorkerSurvivesBegin() throws {
+        let gate = SpaceDragGesture.Gate()
+        let generation = gate.generation
+        gate.cancel()
+        #expect(throws: SpaceDragGesture.Failure.self) { try gate.begin(expected: generation) }
+        try gate.begin(expected: gate.generation)
+        #expect(gate.busy)
+        gate.end()
+    }
+
+    enum Scenario: CaseIterable { case bridge, staleSource, noPoint, lostFocus, gesture, interrupted }
+
+    @MainActor @Test(arguments: Scenario.allCases) func onlyRetryAStableFailure(_ scenario: Scenario) async {
+        var checks = 0
+        var prepared = 0
+        let attempt = WorkspaceMove.Attempt(bridge: {
+            #expect(!Thread.isMainThread)
+            return scenario == .bridge ? nil : .error("bridge")
+        }, eligible: {
+            #expect(Thread.isMainThread)
+            checks += 1
+            return scenario != .staleSource && (scenario != .lostFocus || checks == 1)
+        }, point: {
+            #expect(!Thread.isMainThread)
+            #expect(scenario != .bridge && scenario != .staleSource)
+            return scenario == .noPoint ? nil : .zero
+        }, prepare: {
+            #expect(Thread.isMainThread)
+            prepared += 1
+        }, drag: { _ in
+            #expect(!Thread.isMainThread)
+            #expect(scenario == .gesture || scenario == .interrupted)
+            if scenario == .interrupted { throw SpaceDragGesture.Failure("cancelled") }
+        })
+        let outcome = await attempt.run()
+        #expect(outcome.dragged == (scenario == .gesture || scenario == .interrupted))
+        #expect(prepared == (outcome.dragged ? 1 : 0))
+        #expect((outcome.failure == nil) == (scenario == .bridge || scenario == .gesture))
+        #expect(checks == (scenario == .bridge ? 0 : scenario == .staleSource || scenario == .noPoint ? 1 : 2))
+    }
+}

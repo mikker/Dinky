@@ -21,6 +21,7 @@ final class SwipeFocus {
     private var enabled = true
     private var listening = false
     private var tracker = SwipeTracker()
+    var inProgress: Bool { listening && !tracker.isIdle }
     private var session = SwipeSession()
     private var vertical = false
     private var recoveryGeneration: UInt64 = 0
@@ -146,6 +147,10 @@ extension SwipeFocus.Context {
     static let live = Self(
         canSuppress: { dinky_can_suppress_dock_swipe() },
         begin: { point, vertical in
+            if SpaceSwitcher.shared.movingWindow {
+                SpaceDragGesture.cancel()
+                return nil
+            }
             guard AppState.shared.enabled, !MissionControl.shared.active,
                   let display = AppState.shared.displays.displays.first(where: { $0.frame.contains(point) }),
                   SpaceSwitcher.shared.target(on: display.uuid) == nil,
@@ -274,7 +279,7 @@ struct SwipeTracker {
     var passesGestureEvents: Bool { native || isIdle }
     var ownsStream: Bool { !native && !isIdle }
     var isDraining: Bool { if case .cancelled = state { return ownsStream }; return false }
-    private var isIdle: Bool { if case .idle = state { return true }; return false }
+    fileprivate var isIdle: Bool { if case .idle = state { return true }; return false }
 
     mutating func cancel() {
         if !isIdle { state = .cancelled }

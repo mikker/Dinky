@@ -81,9 +81,26 @@ focus it, including when it is already there:
 dinky move-window-to-workspace 3 --window-id 12345 --follow
 ```
 
-If a window move cannot be dispatched or the window does not arrive on its
-destination Space, the command returns an error reporting where the window
-remained and points to `dinky doctor`.
+### Moving to an adjacent desktop on macOS 27.3 or later
+
+If macOS refuses a workspace move from a binding or the CLI, dinky can drag
+by the title bar and press Control-Left or Control-Right through System Events.
+Release the shortcut keys and leave the mouse still. Allow Accessibility and
+Automation → System Events for dinky, and enable both **Move left/right a
+space** shortcuts in Keyboard → Keyboard Shortcuts → Mission Control.
+
+This works only with dinky enabled, its input tap running, and a visible,
+focused, managed window on the current desktop alone. The destination must be
+immediately adjacent on that display in Mission Control, with no full-screen
+Space in between. A covered or custom title bar may have no safe drag point.
+Rules, hooks, background windows and cross-display moves never use the drag.
+
+You'll see the desktop change. With `--follow`, dinky focuses the moved window;
+otherwise it switches back and refocuses the original desktop. Wait for the move
+to finish before switching or moving again. Disabling dinky cancels the drag,
+but an interrupted move may already have changed desktops or moved the window.
+Check `dinky list-windows --all` before retrying. `dinky doctor` checks for
+recent rejections of the normal move operation.
 
 ## Command line
 
