@@ -116,25 +116,17 @@ enum SpaceDragTarget {
             var result: AXUIElement?
             guard !expired, AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
                   let hit = result, prepare(hit), let role = attribute(hit, kAXRoleAttribute) as? String else { return false }
-            let window: AXUIElement
-            if role == kAXWindowRole {
-                // Require some evidence of native window chrome, not just a featureless AXWindow.
-                guard let close = related(hit, kAXCloseButtonAttribute), let button = frame(of: close),
-                      target.frame.contains(button), button.maxX <= target.frame.minX + 80,
-                      button.midY <= target.frame.minY + 36 else { return false }
-                window = hit
-            } else {
-                guard role == "AXToolbar" || role == "AXGroup" else { return false }
-                let marker = attribute(hit, kAXSubroleAttribute) as? String
-                var actions: CFArray?
-                guard let frame = frame(of: hit), !expired,
-                      AXUIElementCopyActionNames(hit, &actions) == .success, let names = actions as? [String],
-                      SpaceDragTarget.titleSurface(role: role, marker: marker, frame: frame, window: target.frame,
-                                                  point: point, actions: names),
-                      let owner = related(hit, kAXWindowAttribute), let parent = related(hit, kAXParentAttribute),
-                      CFEqual(owner, parent) else { return false }
-                window = owner
-            }
+            // Native close buttons also appear over custom content. Require the hit itself
+            // to identify titlebar chrome, even if that excludes some standard windows.
+            guard role == "AXToolbar" || role == "AXGroup" else { return false }
+            let marker = attribute(hit, kAXSubroleAttribute) as? String
+            var actions: CFArray?
+            guard let frame = frame(of: hit), !expired,
+                  AXUIElementCopyActionNames(hit, &actions) == .success, let names = actions as? [String],
+                  SpaceDragTarget.titleSurface(role: role, marker: marker, frame: frame, window: target.frame,
+                                              point: point, actions: names),
+                  let window = related(hit, kAXWindowAttribute), let parent = related(hit, kAXParentAttribute),
+                  CFEqual(window, parent) else { return false }
             var id: CGWindowID = 0
             return !expired && windowID(window, &id) == .success && id == target.windowID &&
                 attribute(window, kAXRoleAttribute) as? String == kAXWindowRole &&

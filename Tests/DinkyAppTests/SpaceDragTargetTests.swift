@@ -44,6 +44,26 @@ struct SpaceDragTargetTests {
         #expect(!SpaceDragTarget.eligible(info))
     }
 
+    @Test func windowHitIsNotTitlebarEvidence() {
+        for point in SpaceDragTarget.candidates(frame) {
+            #expect(!SpaceDragTarget.titleSurface(role: "AXWindow", marker: "AXStandardWindow",
+                                                  frame: frame, window: frame, point: point, actions: []))
+        }
+    }
+
+    @Test func titleSurfaceMustCoverTheCandidateAtTheWindowTop() {
+        let point = CGPoint(x: frame.maxX - 24, y: frame.minY + 12)
+        var bar = frame
+        bar.size.height = 36
+        func accepts(_ rect: CGRect) -> Bool {
+            SpaceDragTarget.titleSurface(role: "AXToolbar", marker: nil, frame: rect, window: frame,
+                                         point: point, actions: [])
+        }
+        #expect(accepts(bar))
+        #expect(!accepts(bar.offsetBy(dx: 0, dy: 8)))
+        #expect(!accepts(bar.insetBy(dx: 32, dy: 0)))
+    }
+
     @Test func onlyBlankTitleSurfaces() {
         func accepts(_ role: String, marker: String? = nil, height: CGFloat = 42, actions: [String] = []) -> Bool {
             var bar = frame
@@ -53,6 +73,8 @@ struct SpaceDragTargetTests {
         }
         #expect(accepts("AXToolbar"))
         #expect(accepts("AXGroup", marker: "AXTitleBar"))
+        #expect(!accepts("AXWindow", marker: "AXStandardWindow"))
+        #expect(!accepts("AXGroup", marker: "AXTitleBar", actions: ["AXPress"]))
         #expect(!accepts("AXToolbar", height: 500))
         #expect(!accepts("AXToolbar", actions: ["AXPress"]))
         for role in ["AXGroup", "AXButton", "AXRadioButton", "AXTabGroup", "AXTab", "AXStaticText",
