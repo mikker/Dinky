@@ -81,10 +81,8 @@ class PackagingTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         shutil.copytree(ROOT / "scripts", self.root / "scripts")
         (self.root / "Resources/Dinky.icon").mkdir(parents=True)
-        (self.root / "Resources/Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleShortVersionString": "0.0", "CFBundleVersion": "1",
-            "LSMinimumSystemVersion": "15.0",
-        }))
+        for resource in ["Info.plist", "dinky.entitlements"]:
+            shutil.copy(ROOT / "Resources" / resource, self.root / "Resources")
         (self.root / "CHANGELOG.md").write_text("# Changelog\n")
         self.framework = self.root / ".build/artifacts/sparkle/Sparkle/macos-arm64_x86_64/Sparkle.framework/Versions/Current"
         for binary in BINARIES:
@@ -121,12 +119,26 @@ class PackagingTests(unittest.TestCase):
         ])
         self.assertEqual(len([c for c in self.commands() if c[0] == "lipo"]), 12)
 
+    def assert_app_only_automation(self):
+        info = plistlib.loads((self.root / "build/dinky.app/Contents/Info.plist").read_bytes())
+        usage = info["NSAppleEventsUsageDescription"]
+        self.assertIn("System Events", usage)
+        self.assertIn("Spaces", usage)
+        signing = [c for c in self.commands() if c[0] == "codesign" and "--sign" in c]
+        self.assertEqual(len(signing), len(BINARIES) + 2)
+        self.assertFalse(any("--entitlements" in c for c in signing[:-1]))
+        app = signing[-1]
+        self.assertEqual(app[-1], "build/dinky.app")
+        entitlements = self.root / app[app.index("--entitlements") + 1]
+        self.assertIs(plistlib.loads(entitlements.read_bytes())["com.apple.security.automation.apple-events"], True)
+
     def test_debug_stays_native(self):
         result = self.run_script("bundle.sh", "--debug")
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [cmd for cmd in self.commands() if cmd[0] == "swift"]
         self.assertTrue(all("--arch" not in cmd and "debug" in cmd for cmd in builds))
         self.assertFalse(any(cmd[0] == "lipo" for cmd in self.commands()))
+        self.assert_app_only_automation()
 
     def test_every_thin_or_missing_sparkle_binary_fails_before_signing(self):
         for binary in BINARIES:
@@ -161,7 +173,13 @@ class PackagingTests(unittest.TestCase):
         cask = (self.root / "dist/dinky.rb").read_text()
         self.assertNotIn("depends_on arch:", cask)
         self.assertNotIn("@VERSION@", cask)
+        self.assert_app_only_automation()
         commands = self.commands()
+        for cmd in commands:
+            if cmd[0] == "codesign" and "--sign" in cmd:
+                self.assertEqual(cmd[cmd.index("--sign") + 1], "Test identity")
+                self.assertEqual(cmd[cmd.index("--options") + 1], "runtime")
+                self.assertIn("--timestamp", cmd)
         self.assertEqual(len([c for c in commands if c[0] == "lipo" and "-verify_arch" in c]), 36)
         self.assertIn(["codesign", "--verify", "--strict", "--verbose=1", "build/dinky.app"], commands)
         self.assertTrue(any(c[:2] == ["xcrun", "notarytool"] for c in commands))
@@ -179,7 +197,9 @@ class PackagingTests(unittest.TestCase):
     def test_appcast_keeps_architecture_safeguard(self):
         app = self.root / "build/dinky.app/Contents/MacOS"
         app.mkdir(parents=True)
-        shutil.copy(self.root / "Resources/Info.plist", app.parent / "Info.plist")
+        info = plistlib.loads((self.root / "Resources/Info.plist").read_bytes())
+        info.update(CFBundleShortVersionString="0.0", CFBundleVersion="1")
+        (app.parent / "Info.plist").write_bytes(plistlib.dumps(info))
         dist = self.root / "dist"
         dist.mkdir()
         (dist / "dinky.app.zip").write_bytes(b"archive")

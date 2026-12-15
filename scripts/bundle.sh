@@ -46,11 +46,11 @@ if [[ "$CONFIG" == release ]]; then
 fi
 
 # Sign inside out: Sparkle's helpers, the framework, then the app.
-sign() { codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$1"; }
+sign() { codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$@"; }
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 for item in XPCServices/Downloader.xpc XPCServices/Installer.xpc Updater.app Autoupdate Sparkle; do
   sign "$SPARKLE/Versions/Current/$item"
 done
 sign "$SPARKLE"
-sign "$APP"
+sign --entitlements Resources/dinky.entitlements "$APP"
 echo "built $APP ($CONFIG, $VERSION build $BUILD)"
