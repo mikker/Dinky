@@ -211,3 +211,36 @@ struct KeyboardWindowResolutionTests {
         #expect(!repair.allows(keyboard: nil, input: input))
     }
 }
+
+struct RefocusInputTests {
+    /// Readings by event type: counts and seconds since the last event, as `CGEventSource` reports them.
+    private func input(_ readings: [CGEventType: RefocusInput.Reading]) -> RefocusInput {
+        RefocusInput { readings[$0] ?? (0, 504.2343) }
+    }
+
+    @Test func eventTypesThatNeverOccurredDoNotOrderADrag() {
+        // Observed in a VM where nothing was clicked, typed or dragged since boot: every type reports uptime,
+        // and the drag, sampled first, reads a few hundred nanoseconds older than the others.
+        let input = input([.leftMouseDragged: (0, 504.234289542), .keyDown: (0, 504.23428975),
+                           .leftMouseDown: (0, 504.234289792)])
+        #expect(!input.dragged)
+        #expect(input.counts == Array(repeating: 0, count: RefocusInput.watched.count))
+    }
+
+    @Test func aDragAfterTheLastKeyAndClickIsADrag() {
+        #expect(input([.leftMouseDragged: (3, 0.5), .keyDown: (9, 4), .leftMouseDown: (2, 1)]).dragged)
+        // Neither typed nor clicked since boot: only the drag happened.
+        #expect(input([.leftMouseDragged: (3, 0.5), .keyDown: (0, 500), .leftMouseDown: (0, 500)]).dragged)
+    }
+
+    @Test func aKeyOrClickAfterTheDragIsNotADrag() {
+        #expect(!input([.leftMouseDragged: (3, 2), .keyDown: (9, 0.1), .leftMouseDown: (2, 5)]).dragged)
+        #expect(!input([.leftMouseDragged: (3, 2), .keyDown: (0, 500), .leftMouseDown: (2, 0.1)]).dragged)
+        #expect(!input([.leftMouseDragged: (0, 500), .keyDown: (9, 4), .leftMouseDown: (2, 1)]).dragged)
+    }
+
+    @Test func countsFollowTheWatchedEventTypes() {
+        let readings = Dictionary(uniqueKeysWithValues: RefocusInput.watched.enumerated().map { ($1, (UInt32($0 + 1), 1.0)) })
+        #expect(input(readings).counts == Array(1...8))
+    }
+}

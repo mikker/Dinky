@@ -732,8 +732,7 @@ final class Coordinator {
     private func scheduleRefocus(_ request: FocusRepair) {
         clearRefocus()
         let id = request.leaving.id, space = request.leaving.space
-        guard dragging == nil, !CGEventSource.buttonState(.combinedSessionState, button: .left),
-              let successor = workspaces[space]?.focused, successor != id || departingTabs[id] != nil else { return }
+        guard dragging == nil, !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return }
         refocus = request
         let check = DispatchWorkItem { [weak self] in
             guard let self, refocus == request else { return }
@@ -741,14 +740,20 @@ final class Coordinator {
             refocus = nil
             guard enabled, !MissionControl.shared.active, isWorkspaceVisible(space), displays.focusOverride == nil,
                   !CGEventSource.buttonState(.combinedSessionState, button: .left),
-                  let target = workspaces[space]?.focused, target != id, !isParked(target),
-                  model.windows[target]?.isNormal == true else { return }
-            guard request.allows(keyboard: keyboardWindow(), input: .current),
-                  let pid = model.windows[target]?.pid,
-                  let app = NSRunningApplication(processIdentifier: pid), !app.isHidden, !app.isTerminated else { return }
-            print("\(stamp()) focus: \(id) left Space \(space), focused \(target)")
-            fflush(stdout)
-            focus(target)
+                  let target = refocusTarget(leaving: id, space: space),
+                  request.allows(keyboard: keyboardWindow(), input: .current) else { return }
+            switch target {
+            case .window(let target):
+                guard let pid = model.windows[target]?.pid, let app = NSRunningApplication(processIdentifier: pid),
+                      !app.isHidden, !app.isTerminated else { return }
+                print("\(stamp()) focus: \(id) left Space \(space), focused \(target)")
+                fflush(stdout)
+                focus(target)
+            case .desktop(let display):
+                print("\(stamp()) focus: \(id) left workspace \(space) empty, focusing its desktop")
+                fflush(stdout)
+                clearVirtualFocus(on: display)
+            }
         }
         refocusCheck = check
         if let release = departingTabs[id] {
@@ -756,6 +761,26 @@ final class Coordinator {
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: check)
         }
+    }
+
+    enum RefocusTarget: Equatable {
+        case window(WindowID)
+        case desktop(Display)
+    }
+
+    /// Where focus belongs once `id` has left the visible workspace `space`. A virtual workspace resolves it as
+    /// switching to it does: with no window left, its desktop, since macOS otherwise hands the key window to the
+    /// app's parked window on another workspace. Native Spaces leave an empty one to macOS.
+    func refocusTarget(leaving id: WindowID, space: UInt64) -> RefocusTarget? {
+        if let virtualWorkspaces {
+            guard let target = bestFocusTarget(on: space, excluding: id) else {
+                return virtualWorkspaces.display(for: space).map { .desktop($0) }
+            }
+            return .window(target)
+        }
+        guard let target = workspaces[space]?.focused, target != id, !isParked(target),
+              model.windows[target]?.isNormal == true else { return nil }
+        return .window(target)
     }
 
     /// The tree of a user Space (or logical virtual workspace), created on first use. Nil for full-screen Spaces.
@@ -999,10 +1024,10 @@ final class Coordinator {
     }
 
     /// Best visible, non-parked window to focus on virtual workspace `key`.
-    func bestFocusTarget(on key: UInt64) -> WindowID? {
+    func bestFocusTarget(on key: UInt64, excluding leaving: WindowID? = nil) -> WindowID? {
         guard let virtual = virtualWorkspaces else { return workspaces[key]?.focused }
         func eligible(_ id: WindowID) -> Bool {
-            guard !isParked(id), let w = model.windows[id], w.isNormal else { return false }
+            guard id != leaving, !isParked(id), let w = model.windows[id], w.isNormal else { return false }
             return virtual.key(for: w.identity) == key
         }
         if let remembered = lastFocusedByWorkspace[key], eligible(remembered) { return remembered }

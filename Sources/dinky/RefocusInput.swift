@@ -6,14 +6,31 @@ struct RefocusInput: Equatable {
     let counts: [UInt32]
     var dragged = false
 
+    /// A session event type's counter and the seconds since its last event.
+    typealias Reading = (count: UInt32, seconds: Double)
+
+    static let watched: [CGEventType] = [.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                         .otherMouseDown, .otherMouseUp, .leftMouseDragged]
+
     static var current: Self {
-        let drag = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged)
-        let key = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
-        let click = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
-        return Self(counts: [CGEventType.keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
-                            .otherMouseDown, .otherMouseUp, .leftMouseDragged].map {
-            CGEventSource.counterForEventType(.combinedSessionState, eventType: $0)
-        }, dragged: drag < min(key, click))
+        Self { type in
+            (CGEventSource.counterForEventType(.combinedSessionState, eventType: type),
+             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: type))
+        }
+    }
+}
+
+extension RefocusInput {
+    init(reading read: (CGEventType) -> Reading) {
+        let readings = Dictionary(uniqueKeysWithValues: Self.watched.map { ($0, read($0)) })
+        // A type that never occurred reports the time since boot rather than an event, so it orders nothing.
+        func last(_ type: CGEventType) -> Double? {
+            readings[type].flatMap { $0.count > 0 ? $0.seconds : nil }
+        }
+        let dragged = last(.leftMouseDragged).map { drag in
+            [last(.keyDown), last(.leftMouseDown)].allSatisfy { $0.map { drag < $0 } ?? true }
+        } ?? false
+        self.init(counts: Self.watched.map { readings[$0]!.count }, dragged: dragged)
     }
 }
 

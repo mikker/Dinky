@@ -284,6 +284,25 @@ struct VirtualCoordinatorTests {
         #expect(f.journal.entries.isEmpty)
     }
 
+    @Test func followingMovesPresentBeforeTheFirstRestoreIsConfirmed() throws {
+        let probe = try Fixture()
+        let a = probe.makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))
+        let b = probe.makeWindow(id: 2, frame: CGRect(x: 200, y: 150, width: 500, height: 400))
+        let f = try Fixture(windows: [a, b])
+        for window in [a, b] {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addTiled(window, to: 1)
+        }
+        try #require(f.run(.moveWindowToWorkspace(.number(2), follow: false), focusedWindow: b.id).ok)
+        // The arrival's restore lands after its readback timed out, as a busy app's can.
+        f.omitReadback = { $0.id == b.id }
+        try #require(f.run(.moveWindowToWorkspace(.number(2), follow: true), focusedWindow: a.id).ok)
+        f.omitReadback = nil
+        #expect(f.run(.moveWindowToWorkspace(.number(3), follow: true), focusedWindow: a.id).ok)
+        #expect(f.coordinator.isParked(b.id))
+        #expect(f.journal.entries[b.id]?.original == b.frame)
+    }
+
     @Test func activationPrefersRawParkedFocusThenMainThenWindowOrder() throws {
         let f = try activationFixture()
         let c = f.coordinator
@@ -966,5 +985,63 @@ struct VirtualCoordinatorTests {
         let repair = FocusRepair(leaving: leaving, removed: true, input: input)
         let parkedRedirect = RefocusWindow(id: 3, pid: 42, space: 2, display: "disp-a", parked: true)
         #expect(repair.allows(keyboard: parkedRedirect, input: input))
+    }
+
+    /// Three same-app documents on workspace 1, the last `moved` of them moved to workspace 3, which is shown.
+    private func refocusFixture(moved: Int) throws -> (Fixture, [Window]) {
+        let frame = CGRect(x: 100, y: 100, width: 500, height: 400)
+        let windows = (1...3).map { id in
+            Window(identity: .init(id: UInt32(360 + id), pid: 42, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                   appName: "TextEdit", bundleID: "com.apple.TextEdit", frame: frame, level: 0, spaceID: 900,
+                   isOrderedIn: true, isDocument: true, isVisible: true)
+        }
+        let f = try Fixture(windows: windows)
+        for window in windows {
+            f.virtualWorkspaces.admit(window.identity, on: f.displayA)
+            f.addTiled(window, to: 1)
+        }
+        for window in windows.suffix(moved) {
+            try #require(f.run(.moveWindowToWorkspace(.number(3), follow: false), focusedWindow: window.id).ok)
+        }
+        try #require(f.run(.workspace(.number(3))).ok)
+        return (f, windows)
+    }
+
+    @Test func closingTheLastWindowOfAWorkspaceRefocusesItsDesktop() throws {
+        let (f, windows) = try refocusFixture(moved: 1)
+        let closing = windows[2]
+        f.coordinator.forget(closing.id, identity: closing.identity)
+        #expect(f.coordinator.workspaces[3]?.windows.isEmpty ?? true)
+        #expect(f.coordinator.isParked(windows[0].id))
+        // Never a parked same-app window on workspace 1, and never a workspace switch.
+        #expect(f.coordinator.refocusTarget(leaving: closing.id, space: 3) == .desktop(f.displayA))
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+    }
+
+    @Test func closingAWindowRefocusesItsWorkspaceSuccessor() throws {
+        let (f, windows) = try refocusFixture(moved: 2)
+        let closing = windows[2]
+        f.coordinator.forget(closing.id, identity: closing.identity)
+        #expect(f.coordinator.refocusTarget(leaving: closing.id, space: 3) == .window(windows[1].id))
+    }
+
+    @Test func minimizingTheLastWindowOfAWorkspaceRefocusesItsDesktop() throws {
+        let (f, windows) = try refocusFixture(moved: 1)
+        let minimized = windows[2]
+        f.coordinator.focus(minimized.id) // Remembered as the workspace's last focus while still in the model.
+        #expect(f.coordinator.refocusTarget(leaving: minimized.id, space: 3) == .desktop(f.displayA))
+    }
+
+    @Test func nativeSpacesLeaveAnEmptySpaceToMacOS() {
+        let display = Display(uuid: "native", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
+                              visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,
+                              spaces: [900], userSpaces: [900], currentSpaceID: 900)
+        let displays = DisplayModel(readSnapshot: { [display] })
+        displays.reconcile()
+        let coordinator = Coordinator(displays: displays, config: Config(),
+                                      applier: FrameApplier(supportURL: FileManager.default.temporaryDirectory
+                                          .appendingPathComponent("dinky-native-\(UUID())")))
+        coordinator.workspaces[900] = Workspace(bounds: display.visibleArea)
+        #expect(coordinator.refocusTarget(leaving: 7, space: 900) == nil)
     }
 }
