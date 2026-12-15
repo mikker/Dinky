@@ -139,6 +139,22 @@ struct FocusDepartureTests {
         #expect(redirect.hadFocus(3, focused: 0, input: input))
     }
 
+    @Test func aFocusThatNeverLandedClaimsNothingOnceFocusSettles() {
+        var departure = FocusDeparture()
+        departure.cancel(leaving: 3, input: input)
+        #expect(!departure.hadFocus(3, focused: 3, input: input))
+        departure.settled(on: 3)
+        #expect(departure.hadFocus(3, focused: 3, input: input))
+    }
+
+    @Test func settlingOnNoWindowKeepsTheClaim() {
+        var departure = FocusDeparture()
+        departure.cancel(leaving: 3, input: input)
+        departure.changed(from: 3, to: 0, input: input, departed: true)
+        departure.settled(on: 0)
+        #expect(!departure.hadFocus(3, focused: 0, input: input))
+    }
+
     @Test func aCommandSupersedesALossAlreadyObserved() {
         var loss = FocusDeparture()
         loss.changed(from: 3, to: 0, input: input)

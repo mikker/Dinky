@@ -60,6 +60,8 @@ final class Coordinator {
     var readLiveFrame: (WindowID) -> CGRect?
     var readFocusedWindow: () -> WindowID = { dinky_border_focused_window() }
     var readRefocusInput: () -> RefocusInput = { .current }
+    /// The clock `focus(_:)`'s grace runs on.
+    var now: () -> Date = Date.init
     var focusHandler: ((WindowID) -> Void)?
     var focusDesktopHandler: ((Display) -> Void)?
     var applyLayoutHandler: ((UInt64, Layout, [WindowID: pid_t]) -> Void)?
@@ -330,7 +332,7 @@ final class Coordinator {
                 recoverFrame(of: window.id)
             }
         }
-        if [.frontApp, .windowReorder, .windowCreate].contains(event.kind) { syncFocus() }
+        if Self.mayMoveFocus(event) { syncFocus() }
         if [.frontApp, .windowReorder].contains(event.kind) {
             delayedFocusWork?.cancel()
             // The front window settles a few ms after the event, as the border manager also knows: Cmd-` or a click
@@ -345,6 +347,18 @@ final class Coordinator {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20), execute: work)
         }
         flush()
+    }
+
+    /// Whether the front app's front document window can be another after `event`: the app changed, or a window
+    /// was ordered, created, shown, hidden or changed level. A new window can be shown by an update, with no
+    /// reorder. A move, resize or title cannot change it, and a removal is left to its departure (`focusRepair`).
+    private static func mayMoveFocus(_ event: WindowEvent) -> Bool {
+        switch event.kind {
+        case .frontApp: true
+        case .windowReorder, .windowCreate, .windowUpdate, .windowUnhide, .windowHide, .windowLevel:
+            event.change != .removed
+        default: false
+        }
     }
 
     /// Keep tracking trees, but let macOS alone present their windows. Entry invalidates queued writes and
@@ -612,7 +626,7 @@ final class Coordinator {
     }
 
     var pendingFocusedWindow: WindowID? {
-        guard let focusing, Date() < focusing.until, model.windows[focusing.id] != nil, !isParked(focusing.id) else { return nil }
+        guard let focusing, now() < focusing.until, model.windows[focusing.id] != nil, !isParked(focusing.id) else { return nil }
         return focusing.id
     }
 
@@ -621,7 +635,7 @@ final class Coordinator {
     }
 
     private var focusOwner: WindowID {
-        if let focusing, Date() < focusing.until { return focusing.id }
+        if let focusing, now() < focusing.until { return focusing.id }
         return lastFocused
     }
 
@@ -631,7 +645,7 @@ final class Coordinator {
         let window = isParked(id) ? nil : model.windows[id]
         cancelRefocus(movingFocus: window != nil && id != lastFocused)
         guard let window else { return }
-        focusing = (id, Date() + 0.5)
+        focusing = (id, now() + 0.5)
         displays.focusOverride = nil
         if let virtualWorkspaces, let key = virtualWorkspaces.key(for: window.identity) {
             lastFocusedByWorkspace[key] = id
@@ -649,7 +663,7 @@ final class Coordinator {
     /// Follows focus into the trees, so new windows land beside the focused one and accordions show it.
     private func syncFocus() {
         let id = focusedWindow
-        let deferring = focusing.map { $0.id != id && Date() < $0.until } ?? false
+        let deferring = focusing.map { $0.id != id && now() < $0.until } ?? false
         if id != lastFocused {
             // Before the override goes: a new window can take focus before it shows. See Adoption.swift.
             displayBeforeFocus = displays.focusedDisplay(window: lastFocused)?.uuid
@@ -667,6 +681,7 @@ final class Coordinator {
         }
         if deferring { return }
         focusing = nil
+        focusDeparture.settled(on: id)
         guard !isParked(id) else { return }
         if let virtualWorkspaces, id != 0, let window = model.windows[id],
            let key = virtualWorkspaces.key(for: window.identity) {
@@ -943,6 +958,9 @@ final class Coordinator {
 
         stopVirtualLayoutWork()
         guard applyVirtualChange(change, focus: target, in: virtual) else { return false }
+        // Events go unhandled while presenting, and raising a window that was already its app's front one, as a
+        // launcher's follow does, sends none afterwards.
+        syncFocus()
         flush()
         onVirtualWorkspaceChange?()
         return true

@@ -1184,6 +1184,93 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.refocus == nil)
     }
 
+    @Test func aFocusThatNeverLandsDoesNotClaimItsWindowsLaterClose() throws {
+        let (f, a, b, _) = try departureFixture(sibling: false)
+        var time = Date()
+        f.coordinator.now = { time }
+        // A refuses the keyboard: B still has it once the focus's grace is over.
+        f.coordinator.focus(a.id)
+        time += 1
+        f.coordinator.reconcile()
+        try #require(f.coordinator.lastFocused == b.id)
+        // Closed later by a script, with no input since the focus.
+        f.model.refresh(b.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus?.leaving.id == b.id)
+        #expect(f.coordinator.refocusTarget(leaving: b.id, space: 1) == .window(a.id))
+    }
+
+    /// An app's document W parked on workspace 3, workspace 2 shown and empty, and a document N not yet created.
+    /// The app is active and macOS gave the keyboard to W, which reads as no window. Ids far above WindowServer's,
+    /// so live reads report them gone, as after a close. No input arrives throughout.
+    private func launcherFixture() throws -> (Fixture, w: Window, n: Window) {
+        let input = RefocusInput(counts: Array(1...8))
+        let frame = CGRect(x: 100, y: 100, width: 500, height: 400)
+        let setup = try Fixture()
+        let w = setup.makeWindow(id: 3_910_001, frame: frame)
+        // Not W's frame, which would make N read as W's new tab.
+        var n = setup.makeWindow(id: 3_910_002, frame: frame.offsetBy(dx: 40, dy: 30))
+        n.isOrderedIn = false
+        let f = try Fixture(windows: [w, n])
+        f.coordinator.readRefocusInput = { input }
+        f.model.observe { [unowned f] event in f.coordinator.handle(event) }
+        f.virtualWorkspaces.admit(w.identity, on: f.displayA)
+        f.addTiled(w, to: 1)
+        try #require(f.run(.moveWindowToWorkspace(.number(3), follow: false), focusedWindow: w.id).ok)
+        try #require(f.run(.workspace(.number(2))).ok)
+        try #require(f.coordinator.isParked(w.id))
+        f.coordinator.readFocusedWindow = { w.id }
+        f.coordinator.reconcile()
+        try #require(f.coordinator.lastFocused == 0)
+        return (f, w, n)
+    }
+
+    /// The launcher's delayed activation follow, confirmed on parked W.
+    private func launcherFollows(_ f: Fixture, to w: Window) throws {
+        f.coordinator.followVirtualActivation(pid: w.pid, bundleID: w.bundleID, confirmed: w.identity,
+                                              main: { 0 }, ordered: { [] })
+        try #require(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        try #require(!f.coordinator.isParked(w.id))
+        try #require(f.focusedIDs.last == w.id)
+    }
+
+    @Test func aFollowOntoTheWindowAlreadyHoldingTheKeyboardRecordsItAsFocused() throws {
+        let (f, w, _) = try launcherFixture()
+        // W was already its app's front window, so its arrival brings no reorder or front-app event.
+        try launcherFollows(f, to: w)
+        #expect(f.coordinator.lastFocused == w.id)
+    }
+
+    /// Fuzz seed 7: `open -a` with the shown workspace empty. The app's reopen creates N before showing it, the
+    /// follow brings W's workspace, then N is shown there with the keyboard, and a script closes it.
+    @Test(arguments: [false, true])
+    func aLaunchersNewWindowShownAfterTheFollowRepairsFocusWhenClosed(followObserved: Bool) throws {
+        let (f, w, n) = try launcherFixture()
+        f.coordinator.handle(WindowEvent(kind: .windowCreate, change: .added, window: n, pid: n.pid,
+                                         spaceID: 900, time: Date()))
+        try #require(f.coordinator.placements[n.id] == nil)
+        try launcherFollows(f, to: w)
+        if followObserved {
+            f.coordinator.handle(WindowEvent(kind: .frontApp, change: .none, window: nil, pid: w.pid,
+                                             spaceID: 0, time: Date()))
+            try #require(f.coordinator.lastFocused == w.id)
+        }
+        // WindowServer reports N being shown as an update, not a reorder. Classified as it shows.
+        var shown = n
+        shown.isOrderedIn = true
+        f.coordinator.placements[n.id] = Placement(floating: false, space: nil)
+        f.coordinator.readFocusedWindow = { n.id }
+        f.coordinator.handle(WindowEvent(kind: .windowUpdate, change: .updated, window: shown, pid: n.pid,
+                                         spaceID: 0, time: Date()))
+        try #require(f.coordinator.placements[n.id]?.space == 3)
+        #expect(f.coordinator.lastFocused == n.id)
+        // Closed: macOS hands the keyboard to a parked window, which reads as none.
+        f.coordinator.readFocusedWindow = { 0 }
+        f.model.refresh(n.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus?.leaving.id == n.id)
+        #expect(f.coordinator.refocus?.leaving.space == 3)
+        #expect(f.coordinator.refocusTarget(leaving: n.id, space: 3) == .window(w.id))
+    }
+
     @Test func nativeSpacesLeaveAnEmptySpaceToMacOS() {
         let display = Display(uuid: "native", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
                               visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,

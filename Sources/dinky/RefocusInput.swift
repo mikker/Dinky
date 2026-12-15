@@ -73,7 +73,13 @@ struct FocusDeparture {
         } else if loss?.input != input {
             loss = nil
         }
-        if to != 0 { ignored = nil }
+    }
+
+    /// Focus read on a window once no command's focus is still landing, changed or not. Whatever the last command
+    /// claimed has played out: one whose focus never landed claims nothing, so its window's later close is a
+    /// departure like any other.
+    mutating func settled(on id: UInt32) {
+        if id != 0 { ignored = nil }
     }
 
     /// A command supersedes a loss already observed. One that moves focus off `leaving` also owns that window's
