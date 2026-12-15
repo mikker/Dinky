@@ -1,3 +1,4 @@
+import DinkyLayout
 import Foundation
 import Testing
 @testable import dinky
@@ -48,5 +49,22 @@ struct FrameApplierLifecycleTests {
         let current = try #require(applier.permit)
         applier.updateLayoutState(enabled: true, overview: false)
         #expect(applier.allows(current))
+    }
+
+    /// A loaded test run crashed: a coordinator fixture went while its applier's pass was still on an app's queue,
+    /// and the queue read the window through the applier that was gone. What is left of the pass reads and writes
+    /// nothing, and its completion still runs. The pid is never a running process's.
+    @Test func aPassStillQueuedWhenTheApplierGoesCompletesWithoutIt() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let done = DispatchGroup()
+        for id in WindowID(1)...20 {
+            var applier: FrameApplier? = FrameApplier(supportURL: support)
+            done.enter()
+            applier?.apply(Layout(frames: [id: CGRect(x: 0, y: 0, width: 400, height: 300)], order: [id]),
+                           pids: [id: .max]) { _ in done.leave() }
+            applier = nil
+        }
+        #expect(done.wait(timeout: .now() + 10) == .success)
     }
 }

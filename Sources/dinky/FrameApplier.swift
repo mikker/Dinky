@@ -38,21 +38,26 @@ final class FrameApplier {
         // Saved before minimums needed two different sizes asked: Terminal's grid could pass for one there.
         try? FileManager.default.removeItem(at: supportURL.appendingPathComponent("minimum-sizes.json"))
         appMinimums = loadMinimums()
+        // Weak: the scheduler's queues can still be running a pass, or a hung app's AX call, when the applier
+        // goes. What is left of that pass is no longer anyone's to write or read.
         scheduler = FrameScheduler(
             beforeBatch: { pid in Self.suppressEnhancedUI(pid) },
-            read: { [unowned self] job in withElement(pid: job.pid, id: job.id, frame) ?? nil },
+            read: { [weak self] job in
+                guard let self else { return nil }
+                return withElement(pid: job.pid, id: job.id, frame) ?? nil
+            },
             write: { _ in },
-            writeWithCurrent: { [unowned self] job, previous in
-                guard let permit = job.permit, writes.allows(permit) else { return }
-                withElement(pid: job.pid, id: job.id) { write(job.frame, previous: previous, to: $0, permit: permit) }
+            writeWithCurrent: { [weak self] job, previous in
+                guard let self, let permit = job.permit, writes.allows(permit) else { return }
+                withElement(pid: job.pid, id: job.id) { self.write(job.frame, previous: previous, to: $0, permit: permit) }
             },
-            stepWrite: { [unowned self] job in
-                guard let permit = job.permit, writes.allows(permit) else { return }
-                withElement(pid: job.pid, id: job.id) { stepWrite(job.frame, to: $0, permit: permit) }
+            stepWrite: { [weak self] job in
+                guard let self, let permit = job.permit, writes.allows(permit) else { return }
+                withElement(pid: job.pid, id: job.id) { self.stepWrite(job.frame, to: $0, permit: permit) }
             },
-            move: { [unowned self] job in
-                guard let permit = job.permit, writes.allows(permit) else { return }
-                withElement(pid: job.pid, id: job.id) { move(job.frame.origin, to: $0, permit: permit) }
+            move: { [weak self] job in
+                guard let self, let permit = job.permit, writes.allows(permit) else { return }
+                withElement(pid: job.pid, id: job.id) { self.move(job.frame.origin, to: $0, permit: permit) }
             }
         )
     }
@@ -223,7 +228,8 @@ final class FrameApplier {
             pids[id].map { FrameJob(pid: $0, id: id, frame: layout.frames[id]!, permit: permit) }
         }
         let pass = passes.begin(layout.order)
-        scheduler.submit(jobs, progress: progress) { [unowned self] results in
+        scheduler.submit(jobs, progress: progress) { [weak self] results in
+            guard let self else { return completion(results) }
             rememberAppMinimums(results)
             logUnreadable(results)
             // A window that could not be read back is not raised: each lookup of it would block the raise queue
