@@ -35,14 +35,34 @@ extension Coordinator {
             "workspaces": Dictionary(uniqueKeysWithValues: (virtual == nil ? numbers : [:]).map { ("\($0.key)", $0.value) }),
             "trees": workspaces.map { key, workspace in
                 let layout = workspace.layout()
-                return [
+                var tree: [String: Any] = [
                     "display": displayUUID(for: key), "space": key,
                     "mode": workspace.root.mode == .accordion ? "accordion" : "tiles",
                     "windows": workspace.windows,
                     "focused": workspace.focused ?? 0,
                     "fullscreen": workspace.fullscreen ?? 0,
                     "expected": Dictionary(uniqueKeysWithValues: layout.frames.map { ("\($0.key)", debugFrame($0.value)) }),
-                ] as [String: Any]
+                ]
+                if virtual != nil {
+                    // A nested tile's layout command need not change the root mode.
+                    var modes: [String: String] = [:]
+                    if case .dwindle = workspace.algorithm {
+                        for id in workspace.windows {
+                            if let parent = workspace.container(of: id) {
+                                modes["\(id)"] = parent.mode == .accordion ? "accordion" : "tiles"
+                            }
+                        }
+                    }
+                    tree["layout-modes"] = modes
+                    // Probe a copy: even wrapping can legitimately stop at a boundary.
+                    var targets: [String: WindowID] = [:]
+                    for direction in [Direction.left, .right, .up, .down] {
+                        var probe = workspace
+                        if probe.focus(direction, wrapping: true) { targets["\(direction)"] = probe.focused }
+                    }
+                    tree["focus-targets"] = targets
+                }
+                return tree
             },
             "placements": placements.map { id, placement in
                 ["id": id, "floating": placement.floating,

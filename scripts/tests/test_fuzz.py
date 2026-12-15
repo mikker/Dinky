@@ -22,9 +22,21 @@ def snapshot():
                      "frame": area, "live-frame": area if k == 1 else [998, 690, 1000, 700],
                      "parking-plan": None if k == 1 else [998, 723, 1000, 700]} for i, k in [(11, 1), (12, 2)]],
         "placements": [{"id": i, "space": k, "floating": False} for i, k in [(11, 1), (12, 2)]],
-        "trees": [{"space": k, "windows": [i], "expected": {str(i): area}, "mode": "tiles", "fullscreen": 0}
+        "trees": [{"space": k, "windows": [i], "expected": {str(i): area}, "mode": "tiles", "fullscreen": 0,
+                   "focused": i, "layout-modes": {str(i): "tiles"}, "focus-targets": {}}
                   for i, k in [(11, 1), (12, 2)]],
     }
+
+
+def pair():
+    s = snapshot()
+    s["windows"][1].update({"virtual-workspace": 1, "parking-plan": None, "live-frame": [500, 25, 500, 700]})
+    s["windows"][0]["live-frame"] = [0, 25, 500, 700]
+    s["placements"][1]["space"] = 1
+    s["trees"].pop()
+    s["trees"][0].update({"windows": [11, 12], "expected": {str(w["id"]): w["live-frame"] for w in s["windows"]},
+                          "layout-modes": {"11": "tiles", "12": "tiles"}, "focus-targets": {"right": 12}})
+    return s
 
 
 class VirtualProperties(unittest.TestCase):
@@ -81,12 +93,82 @@ class VirtualProperties(unittest.TestCase):
         s["windows"][1].update({"live-frame": [50, 50, 600, 400], "parking-plan": None})
         self.assertEqual({}, fuzz.check_virtual(s))
 
+    def test_minimum_grows_only_constrained_dimensions_and_still_checks_frames(self):
+        s = snapshot()
+        s["minimum-sizes"]["11"] = [999, 699]
+        s["windows"][0]["live-frame"] = [0, 25, 100, 100]
+        self.assertIn(("layout", 11), fuzz.check_virtual(s))
+        s["minimum-sizes"]["11"] = [1020, 300]
+        s["windows"][0]["live-frame"] = [0, 25, 1020, 700]
+        coverage = fuzz.Counter()
+        self.assertEqual({}, fuzz.check_virtual(s, coverage))
+        self.assertEqual({"frames": 1, "minimum": 1}, coverage)
+        s["windows"][0]["live-frame"][0] = 50
+        self.assertIn(("layout", 11), fuzz.check_virtual(s))
+
+    def test_classification_and_orphan_placements(self):
+        s = snapshot()
+        s["placements"][0].update(floating=True, space=0)
+        s["trees"].pop(0)
+        self.assertEqual({}, fuzz.check_virtual(s))
+        self.assertIn(("classification", 11), fuzz.Intent().check(snapshot(), s))
+        s["windows"].pop(0)
+        self.assertIn(("placement", 11), fuzz.check_virtual(s))
+        s["placements"][0].update(floating=False, space=1)
+        self.assertIn(("placement", 11), fuzz.check_virtual(s))
+
+    def test_successful_no_op_commands_fail_their_postconditions(self):
+        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner.cli = Mock(return_value=True)
+        s = pair()
+        focus, ok = runner.action(s, 6)
+        self.assertTrue(ok)
+        runner.cli.assert_called_with("focus", "right", "--wrap-around")
+        self.assertIn(("follow", 12), focus.check(s, s))
+        after = copy.deepcopy(s)
+        after["focused"] = after["raw-focused"] = after["trees"][0]["focused"] = 12
+        self.assertEqual({}, focus.check(s, after))
+        layout, ok = runner.action(s, 7)
+        self.assertTrue(ok)
+        i, mode = layout.layout
+        runner.cli.assert_called_with("layout", "accordion", "--window-id", i)
+        self.assertIn(("mode", i), layout.check(s, s))
+        after["trees"][0]["layout-modes"][str(i)] = mode
+        self.assertEqual({}, layout.check(s, after))  # root can remain tiles
+
+    def test_no_follow_requires_successor_only_when_one_remains(self):
+        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner.cli = Mock(return_value=True)
+        before = pair()
+        before["focused"] = before["raw-focused"] = before["trees"][0]["focused"] = 12
+        move, _ = runner.action(before, 3)
+        runner.cli.assert_called_with("move-window-to-workspace", 2, "--window-id", 12)
+        after = snapshot()
+        self.assertEqual({}, move.check(before, after))
+        after["focused"] = after["raw-focused"] = 0
+        self.assertIn(("successor", 12), move.check(before, after))
+        before["windows"][0]["minimized"] = after["windows"][0]["minimized"] = True
+        self.assertEqual({}, move.check(before, after))
+
+    def test_switch_to_occupied_workspace_needs_visible_focus(self):
+        before, after = snapshot(), snapshot()
+        before["virtual-workspaces"]["active"]["vm"] = 2
+        after["focused"] = after["raw-focused"] = 0
+        self.assertIn(("switch-focus", 1), fuzz.Intent(here=1).check(before, after))
+
+    def test_focus_boundaries_are_not_test_targets(self):
+        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner.cli = runner.run = runner.mouse = runner.open_doc = Mock(return_value=True)
+        for step in range(6, 100):
+            intent, _ = runner.action(snapshot(), step)
+            self.assertFalse(intent.focus and not intent.move)
+
     def test_seeded_prefix_and_random_commands_are_virtual_only(self):
         def trace():
             runner = fuzz.VirtualFuzzer(123, "dinky")
             runner.run = Mock(return_value=True)
             runner.mouse = runner.open_doc = Mock(return_value=True)
-            for step in range(1, 151): runner.action(snapshot(), step)
+            for step in range(1, 151): runner.action(pair(), step)
             return [call[0] for call in runner.run.call_args_list]
         commands = trace()
         self.assertEqual(commands, trace())
