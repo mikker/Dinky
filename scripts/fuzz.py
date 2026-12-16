@@ -131,21 +131,39 @@ func landed(_ id: String) {
     if front() != id { fail("\\(id) did not become frontmost (frontmost: \\(front()))") }
 }
 
+func selectedTitle(_ list: AXUIElement) -> String? {
+    if let sel = attribute(list, kAXSelectedChildrenAttribute) as? [AXUIElement], let first = sel.first {
+        return attribute(first, kAXTitleAttribute) as? String
+    }
+    return nil
+}
 let args = CommandLine.arguments
 if args.count < 2 || args[1] == "front" { print(front()); exit(0) }
 let target = args[2]
 guard let name = app(target)?.localizedName else { fail("\\(target) is not running") }
 if args[1] == "cmdtab" {
     if front() == target { fail("\\(target) is already frontmost") }
+    let currentName = app(front())?.localizedName
     command(true)
     tab()
     usleep(300_000)
     var tabs = 1
     if let list = dockLists().first(where: { attribute($0, kAXSubroleAttribute) as? String == "AXProcessSwitcherList" }) {
         let titles = children(list).map { attribute($0, kAXTitleAttribute) as? String ?? "" }
-        guard let i = titles.firstIndex(of: name), i > 0 else { command(false); fail("\\(name) not in switcher \\(titles)") }
-        for _ in 1..<i { tab() }
-        tabs = i
+        guard let i = titles.firstIndex(of: name) else { command(false); fail("\\(name) not in switcher \\(titles)") }
+        if var selected = selectedTitle(list) {
+            while selected != name && tabs < titles.count {
+                tab()
+                usleep(60_000)
+                tabs += 1
+                selected = selectedTitle(list) ?? ""
+            }
+            if selected != name { command(false); fail("could not select \\(name) in switcher \\(titles) (selected: \\(selected))") }
+        } else {
+            let start = currentName.flatMap { titles.firstIndex(of: $0) } ?? 0
+            let extra = (i - start - 1 + titles.count) % titles.count
+            for _ in 0..<extra { tab(); tabs += 1 }
+        }
         print("switcher \\(titles)")
     } else {
         print("no switcher list exposed: one Tab")
@@ -159,12 +177,41 @@ if args[1] == "cmdtab" {
         .flatMap(children)
     guard let item = items.first(where: {
         attribute($0, kAXSubroleAttribute) as? String == "AXApplicationDockItem" && attribute($0, kAXTitleAttribute) as? String == name
-    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }),
-          let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { fail("no Dock tile for \\(name)") }
-    var origin = CGPoint.zero, size = CGSize.zero
-    AXValueGetValue(p as! AXValue, .cgPoint, &origin)
-    AXValueGetValue(s as! AXValue, .cgSize, &size)
-    let centre = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }) else { fail("no Dock tile for \\(name)") }
+    let screen = CGDisplayBounds(CGMainDisplayID())
+    func tileCentre(_ item: AXUIElement) -> CGPoint? {
+        guard let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        return CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    }
+    guard var centre = tileCentre(item) else { fail("no Dock tile frame for \\(name)") }
+    if centre.y >= screen.maxY - 6 || centre.x <= screen.minX + 6 || centre.x >= screen.maxX - 6 {
+        let away = CGPoint(x: min(max(centre.x, screen.minX + 20), screen.maxX - 20), y: screen.maxY - 40)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: away, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(60_000)
+        let edge = CGPoint(
+            x: min(max(centre.x, screen.minX + 20), screen.maxX - 20),
+            y: min(max(centre.y, screen.minY + 20), screen.maxY - 1)
+        )
+        var prev: CGPoint? = nil
+        for _ in 0..<30 {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: edge, mouseButton: .left)!.post(tap: .cghidEventTap)
+            usleep(60_000)
+            if let updated = tileCentre(item),
+               updated.y < screen.maxY - 20 && updated.x > screen.minX + 10 && updated.x < screen.maxX - 10 {
+                if let p = prev, abs(p.x - updated.x) < 1 && abs(p.y - updated.y) < 1 {
+                    centre = updated
+                    break
+                }
+                prev = updated
+                centre = updated
+            }
+        }
+        usleep(120_000)
+        if let updated = tileCentre(item) { centre = updated }
+    }
     let click: [(CGEventType, useconds_t)] = [(.mouseMoved, 150_000), (.leftMouseDown, 80_000), (.leftMouseUp, 0)]
     for (type, pause) in click {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: centre, mouseButton: .left)!.post(tap: .cghidEventTap)
@@ -251,6 +298,24 @@ func command(_ down: Bool) {
     e.post(tap: .cghidEventTap)
     usleep(60_000)
 }
+@_silgen_name("_AXUIElementGetWindow")
+func axGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+func axWindow(pid: pid_t, id: CGWindowID) -> AXUIElement? {
+    let appEl = AXUIElementCreateApplication(pid)
+    guard let windows = attribute(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+    for win in windows {
+        var wid: CGWindowID = 0
+        if axGetWindow(win, &wid) == .success && wid == id { return win }
+    }
+    return nil
+}
+func selectedTitle(_ list: AXUIElement) -> String? {
+    if let sel = attribute(list, kAXSelectedChildrenAttribute) as? [AXUIElement], let first = sel.first {
+        return attribute(first, kAXTitleAttribute) as? String
+    }
+    return nil
+}
 func landed(_ id: String) {
     for _ in 0..<40 where front() != id { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
     if front() != id { fail("\\(id) did not become frontmost (frontmost: \\(front()))") }
@@ -283,15 +348,27 @@ if cmd == "probe" {
     let target = args[1]
     guard let name = app(target)?.localizedName else { fail("\\(target) is not running") }
     if front() == target { fail("\\(target) is already frontmost") }
+    let currentName = app(front())?.localizedName
     command(true)
     tab()
     usleep(300_000)
     var tabs = 1
     if let list = dockLists().first(where: { attribute($0, kAXSubroleAttribute) as? String == "AXProcessSwitcherList" }) {
         let titles = children(list).map { attribute($0, kAXTitleAttribute) as? String ?? "" }
-        guard let i = titles.firstIndex(of: name), i > 0 else { command(false); fail("\\(name) not in switcher \\(titles)") }
-        for _ in 1..<i { tab() }
-        tabs = i
+        guard let i = titles.firstIndex(of: name) else { command(false); fail("\\(name) not in switcher \\(titles)") }
+        if var selected = selectedTitle(list) {
+            while selected != name && tabs < titles.count {
+                tab()
+                usleep(60_000)
+                tabs += 1
+                selected = selectedTitle(list) ?? ""
+            }
+            if selected != name { command(false); fail("could not select \\(name) in switcher \\(titles) (selected: \\(selected))") }
+        } else {
+            let start = currentName.flatMap { titles.firstIndex(of: $0) } ?? 0
+            let extra = (i - start - 1 + titles.count) % titles.count
+            for _ in 0..<extra { tab(); tabs += 1 }
+        }
         log("switcher \\(titles)")
     } else {
         log("no switcher list exposed: one Tab")
@@ -309,12 +386,41 @@ if cmd == "probe" {
         .flatMap(children)
     guard let item = items.first(where: {
         attribute($0, kAXSubroleAttribute) as? String == "AXApplicationDockItem" && attribute($0, kAXTitleAttribute) as? String == name
-    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }),
-          let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { fail("no Dock tile for \\(name)") }
-    var origin = CGPoint.zero, size = CGSize.zero
-    AXValueGetValue(p as! AXValue, .cgPoint, &origin)
-    AXValueGetValue(s as! AXValue, .cgSize, &size)
-    let centre = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }) else { fail("no Dock tile for \\(name)") }
+    let screen = CGDisplayBounds(CGMainDisplayID())
+    func tileCentre(_ item: AXUIElement) -> CGPoint? {
+        guard let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        return CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    }
+    guard var centre = tileCentre(item) else { fail("no Dock tile frame for \\(name)") }
+    if centre.y >= screen.maxY - 6 || centre.x <= screen.minX + 6 || centre.x >= screen.maxX - 6 {
+        let away = CGPoint(x: min(max(centre.x, screen.minX + 20), screen.maxX - 20), y: screen.maxY - 40)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: away, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(60_000)
+        let edge = CGPoint(
+            x: min(max(centre.x, screen.minX + 20), screen.maxX - 20),
+            y: min(max(centre.y, screen.minY + 20), screen.maxY - 1)
+        )
+        var prev: CGPoint? = nil
+        for _ in 0..<30 {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: edge, mouseButton: .left)!.post(tap: .cghidEventTap)
+            usleep(60_000)
+            if let updated = tileCentre(item),
+               updated.y < screen.maxY - 20 && updated.x > screen.minX + 10 && updated.x < screen.maxX - 10 {
+                if let p = prev, abs(p.x - updated.x) < 1 && abs(p.y - updated.y) < 1 {
+                    centre = updated
+                    break
+                }
+                prev = updated
+                centre = updated
+            }
+        }
+        usleep(120_000)
+        if let updated = tileCentre(item) { centre = updated }
+    }
     let click: [(CGEventType, useconds_t)] = [(.mouseMoved, 150_000), (.leftMouseDown, 80_000), (.leftMouseUp, 0)]
     for (type, pause) in click {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: centre, mouseButton: .left)!.post(tap: .cghidEventTap)
@@ -365,6 +471,23 @@ if cmd == "probe" {
             event.flags = [.maskControl, .maskSecondaryFn]
             event.post(tap: .cghidEventTap)
             usleep(50_000)
+        }
+    }
+    finish(0)
+} else if cmd == "ax-close" || cmd == "ax-minimize" || cmd == "ax-unminimize" {
+    guard args.count >= 3, let pid = pid_t(args[1]), let wid = CGWindowID(args[2]) else {
+        fail("usage: \\(cmd) <pid> <window-id>")
+    }
+    guard let win = axWindow(pid: pid, id: wid) else { fail("\\(cmd): window \\(wid) not found for pid \\(pid)") }
+    if cmd == "ax-close" {
+        guard let btn = attribute(win, kAXCloseButtonAttribute) else { fail("ax-close: no close button for \\(wid)") }
+        guard AXUIElementPerformAction(btn as! AXUIElement, kAXPressAction as CFString) == .success else {
+            fail("ax-close: press failed for \\(wid)")
+        }
+    } else {
+        let value: CFBoolean = (cmd == "ax-minimize") ? kCFBooleanTrue : kCFBooleanFalse
+        guard AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, value) == .success else {
+            fail("\\(cmd): set minimized failed for \\(wid)")
         }
     }
     finish(0)
@@ -1092,6 +1215,11 @@ class VirtualFuzzer(Fuzzer):
         time.sleep(1)
         return True
 
+    def ax_window(self, action, w):
+        if self.host_safe:
+            return self.helper(action, w["pid"], w["id"])[0]
+        return self.cli("debug", action, w["id"])
+
     def cleanup_owned(self):
         if not self.owned: return
         s = self.state()
@@ -1099,13 +1227,13 @@ class VirtualFuzzer(Fuzzer):
             by_ws = {}
             for w in s["windows"]:
                 if w["id"] in self.owned and w["bundle-id"] == TEXTEDIT:
-                    by_ws.setdefault(w["virtual-workspace"], []).append(w["id"])
-            for ws, ids in sorted(by_ws.items(), key=lambda item: (item[0] is None, item[0] or 0)):
+                    by_ws.setdefault(w["virtual-workspace"], []).append(w)
+            for ws, ws_wins in sorted(by_ws.items(), key=lambda item: (item[0] is None, item[0] or 0)):
                 if ws is not None and ws != active(s):
                     self.cli("workspace", ws)
                     time.sleep(0.5)
-                for wid in ids:
-                    self.cli("debug", "ax-close", wid)
+                for w in ws_wins:
+                    self.ax_window("ax-close", w)
                     time.sleep(0.2)
             self.cli("workspace", 1)
             time.sleep(0.5)
@@ -1240,8 +1368,9 @@ class VirtualFuzzer(Fuzzer):
             intent.opened = True
             return intent, self.open_doc(s)
         if name == "close":
-            intent.closed = self.rng.choice(visible)["id"]
-            return intent, self.cli("debug", "ax-close", intent.closed)
+            chosen = self.rng.choice(visible)
+            intent.closed = chosen["id"]
+            return intent, self.ax_window("ax-close", chosen)
         if name in ("minimize", "restore"):
             down = name == "minimize"
             chosen = self.rng.choice(visible if down else minimized)
@@ -1251,7 +1380,7 @@ class VirtualFuzzer(Fuzzer):
                 intent.here = None  # activation may follow a restored document
                 # Unminimizing a window promotes it in macOS's window order even when another app stays frontmost.
                 self.recent.pop(chosen["pid"], None)
-            return intent, self.cli("debug", "ax-minimize" if down else "ax-unminimize", i)
+            return intent, self.ax_window("ax-minimize" if down else "ax-unminimize", chosen)
         if name == "mouse": return intent, self.mouse(s)
         if name == "focus":
             direction, intent.focus = self.rng.choice(targets)

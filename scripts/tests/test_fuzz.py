@@ -510,10 +510,11 @@ class VirtualProperties(unittest.TestCase):
         runner.owned = {100, 101}
         runner.state = Mock(return_value=s)
         runner.cli = Mock(return_value=True)
-        with patch.object(fuzz.subprocess, "run") as sub_run:
+        with patch.object(fuzz, "run_helper_app", return_value=(0, "")) as run_h, \
+             patch.object(fuzz.subprocess, "run") as sub_run:
             runner.cleanup_owned()
-        closed = [call[0][2] for call in runner.cli.call_args_list if call[0][:2] == ("debug", "ax-close")]
-        self.assertEqual([100, 101], closed)
+        closed = [call[0][0] for call in run_h.call_args_list]
+        self.assertEqual([("ax-close", 7, 100), ("ax-close", 7, 101)], closed)
         self.assertEqual(("workspace", 1), runner.cli.call_args_list[-1][0])
         self.assertEqual(set(), runner.owned)
         sub_run.assert_called_once_with(["rm", "-rf", fuzz.DOCS], check=False)
@@ -540,6 +541,15 @@ class VirtualProperties(unittest.TestCase):
         with patch.object(fuzz, "run_helper_app", return_value=(0, "500 400")) as run_h:
             self.assertTrue(runner.mouse(away))
         self.assertEqual("mouse", run_h.call_args_list[-1][0][0][0])
+
+        s_pair = pair()
+        runner.owned = {11, 12}
+        with patch.object(fuzz, "run_helper_app", return_value=(0, "")) as run_h:
+            self.assertTrue(runner.ax_window("ax-minimize", s_pair["windows"][0]))
+            self.assertTrue(runner.ax_window("ax-unminimize", s_pair["windows"][0]))
+            self.assertTrue(runner.ax_window("ax-close", s_pair["windows"][1]))
+        self.assertEqual([("ax-minimize", 7, 11), ("ax-unminimize", 7, 11), ("ax-close", 7, 12)],
+                         [c[0][0] for c in run_h.call_args_list])
 
     def test_run_helper_app_invokes_open_and_reads_status_and_output(self):
         def fake_open(cmd, **kwargs):
