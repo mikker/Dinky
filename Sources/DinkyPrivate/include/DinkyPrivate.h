@@ -1,7 +1,5 @@
 #pragma once
 #import "query.h"
-#import "switch.h"
-#import "move.h"
-#import "spaces.h"
+#import "cursor.h"
 #import "events.h"
 #import "borders.h"

@@ -93,28 +93,6 @@ uint64_t dinky_current_space_id(CFStringRef displayUUID)
     return SLSManagedDisplayGetCurrentSpace(dinky_connection(), displayUUID);
 }
 
-NSArray<NSNumber *> *dinky_display_space_ids(CFStringRef displayUUID)
-{
-    // Poll fresh topology without resolving every display ID, current Space and Space type.
-    NSArray *managed = CFBridgingRelease(SLSCopyManagedDisplaySpaces(dinky_connection()));
-    for (NSDictionary *entry in managed) {
-        NSString *identifier = entry[@"Display Identifier"];
-        if ([identifier isEqualToString:@"Main"]) {
-            CGDirectDisplayID did;
-            identifier = real_uuid(identifier, &did);
-        }
-        if (![identifier isEqualToString:(__bridge NSString *)displayUUID]) continue;
-
-        NSArray *spaces = entry[@"Spaces"];
-        NSMutableArray *ids = [NSMutableArray arrayWithCapacity:spaces.count];
-        for (NSDictionary *space in spaces) [ids addObject:space[@"id64"] ?: @0];
-
-        return ids;
-    }
-
-    return @[];
-}
-
 NSArray<NSNumber *> *dinky_on_screen_window_ids(void)
 {
     CFArrayRef windows = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);

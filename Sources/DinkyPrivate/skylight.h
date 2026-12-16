@@ -20,7 +20,7 @@ extern uint64_t SLSWindowIteratorGetTags(CFTypeRef iterator);
 extern uint64_t SLSWindowIteratorGetAttributes(CFTypeRef iterator);
 extern int SLSWindowIteratorGetLevel(CFTypeRef iterator);
 
-// Moves dinky's own border windows only. PLAN.md: never a fallback for the bridged move of other apps' windows.
+// Moves dinky's own border windows only, onto the Space of the window they frame.
 extern void SLSMoveWindowsToManagedSpace(int cid, CFArrayRef window_list, uint64_t sid);
 
 extern CGError SLSGetWindowOwner(int cid, uint32_t wid, int *wcid);
@@ -29,11 +29,6 @@ extern CGError SLSGetConnectionIDForPSN(int cid, ProcessSerialNumber *psn, int *
 extern OSStatus _SLPSGetFrontProcess(ProcessSerialNumber *psn);
 extern CGError SLSFindWindowAndOwner(int cid, int zero, int one, int zero2, CGPoint *point, CGPoint *windowPoint, uint32_t *wid, int *ownerCid);
 extern CGError SLSGetWindowLevel(int cid, uint32_t wid, int32_t *level);
-
-// The bridged window management dispatchers are non-exported C++ statics in SkyLight. They cannot be
-// linked or dlsym'd; this finds one by walking SkyLight's Mach-O symbol table (yabai macho_find_symbol,
-// mimi mimi_macho_find_symbol). NULL if the symbol is missing.
-void *dinky_skylight_symbol(const char *mangledName);
 
 // The front app's connection (front PSN -> connection, JankyBorders get_front_window), 0 if unknown.
 int dinky_front_connection(void);

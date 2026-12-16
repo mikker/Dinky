@@ -36,9 +36,6 @@ NSArray<NSNumber *> *dinky_current_space_ids(void);
 
 uint64_t dinky_current_space_id(CFStringRef displayUUID);
 
-// Space IDs for one display, including full-screen Spaces, in Mission Control order.
-NSArray<NSNumber *> *dinky_display_space_ids(CFStringRef displayUUID);
-
 // On-screen windows in front-to-back order, without fetching their descriptions.
 NSArray<NSNumber *> *dinky_on_screen_window_ids(void);
 
