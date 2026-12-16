@@ -463,3 +463,64 @@ class VirtualProperties(unittest.TestCase):
         _, ok = runner3.action(s_min, len(fuzz.VirtualFuzzer.PREFIX) + 5)
         self.assertTrue(ok)
         self.assertNotIn(7, runner3.recent)
+
+    def test_host_safe_setup_never_kills_or_closes_foreign_windows(self):
+        base = snapshot()
+        # Add a Safari window (id 20) and keep pre-existing TextEdit windows (11, 12) as foreign user docs.
+        safari = copy.deepcopy(base["windows"][0])
+        safari.update(id=20, pid=99, **{"bundle-id": "com.apple.Safari", "virtual-workspace": 1})
+        base["windows"].append(safari)
+
+        def with_new_docs(count):
+            s = copy.deepcopy(base)
+            for k in range(count):
+                doc = copy.deepcopy(base["windows"][0])
+                doc.update(id=100 + k, pid=7, **{"virtual-workspace": 1})
+                s["windows"].append(doc)
+            return s
+
+        states = [base, base, with_new_docs(1), with_new_docs(1), with_new_docs(2), with_new_docs(2), with_new_docs(3)]
+        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner.state = Mock(side_effect=states)
+        runner.cli = Mock(return_value=True)
+        runner.open_doc = Mock(return_value=True)
+        with patch.object(fuzz.subprocess, "run") as sub_run, patch.object(fuzz.os, "makedirs"):
+            self.assertTrue(runner.setup())
+        for call in sub_run.call_args_list:
+            cmd = call[0][0]
+            self.assertNotIn("pkill", cmd)
+            self.assertNotIn("defaults", cmd)
+        for call in runner.cli.call_args_list:
+            self.assertNotIn("ax-close", call[0])
+        self.assertEqual({100, 101, 102}, runner.owned)
+        final = with_new_docs(3)
+        self.assertEqual([100, 101, 102], [w["id"] for w in runner.windows(final)])
+
+    def test_host_safe_cleanup_closes_only_owned_windows(self):
+        s = snapshot()
+        safari = copy.deepcopy(s["windows"][0])
+        safari.update(id=20, pid=99, **{"bundle-id": "com.apple.Safari", "virtual-workspace": 1})
+        owned1 = copy.deepcopy(s["windows"][0])
+        owned1.update(id=100, pid=7, **{"virtual-workspace": 1})
+        owned2 = copy.deepcopy(s["windows"][0])
+        owned2.update(id=101, pid=7, **{"virtual-workspace": 2})
+        s["windows"].extend([safari, owned1, owned2])
+
+        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner.owned = {100, 101}
+        runner.state = Mock(return_value=s)
+        runner.cli = Mock(return_value=True)
+        with patch.object(fuzz.subprocess, "run") as sub_run:
+            runner.cleanup_owned()
+        closed = [call[0][2] for call in runner.cli.call_args_list if call[0][:2] == ("debug", "ax-close")]
+        self.assertEqual([100, 101], closed)
+        self.assertEqual(("workspace", 1), runner.cli.call_args_list[-1][0])
+        self.assertEqual(set(), runner.owned)
+        sub_run.assert_called_once_with(["rm", "-rf", fuzz.DOCS], check=False)
+
+    def test_host_safe_mode_guard_precedes_setup_side_effects(self):
+        runner = fuzz.VirtualFuzzer(1, "unused", host_safe=True)
+        runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps({"virtual-mode": False})))
+        with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
+            runner.setup()
+        run.assert_not_called()

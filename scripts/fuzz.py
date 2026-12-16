@@ -824,9 +824,56 @@ class VirtualFuzzer(Fuzzer):
     # and the second of each finds them shown.
     PREFIX = ["switch", "activate", "switch", "cmdtab", "switch", "dock", "cmdtab", "dock", "move", "recover", "resume"]
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, host_safe=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.host_safe = host_safe
+        self.owned = set()  # TextEdit window IDs opened under DOCS in host-safe mode
         self.recent = {}  # pid -> the window last seen focused
+
+    def windows(self, s, where=lambda w: True):
+        if not self.host_safe: return super().windows(s, where)
+        return [w for w in s["windows"] if w["bundle-id"] == TEXTEDIT and w["id"] in self.owned and where(w)]
+
+    def adopt_docs(self, before, after):
+        prior = {w["id"] for w in before["windows"] if w["bundle-id"] == TEXTEDIT}
+        self.owned.update(w["id"] for w in after["windows"] if w["bundle-id"] == TEXTEDIT and w["id"] not in prior)
+
+    def setup(self):
+        if not self.host_safe: return super().setup()
+        if self.state() is None: return False  # guard mode before any actions
+        subprocess.run(["rm", "-rf", DOCS], check=False)
+        os.makedirs(DOCS, exist_ok=True)
+        self.owned.clear()
+        self.cli("workspace", 1)
+        time.sleep(1)
+        for _ in range(MIN_WINDOWS):
+            if (before := self.state()) is None: return False
+            self.open_doc(before)
+            time.sleep(1.5)
+            if (after := self.state()) is None: return False
+            self.adopt_docs(before, after)
+        time.sleep(1)
+        return True
+
+    def cleanup_owned(self):
+        if not self.owned: return
+        s = self.state()
+        if s is not None:
+            by_ws = {}
+            for w in s["windows"]:
+                if w["id"] in self.owned and w["bundle-id"] == TEXTEDIT:
+                    by_ws.setdefault(w["virtual-workspace"], []).append(w["id"])
+            for ws, ids in sorted(by_ws.items(), key=lambda item: (item[0] is None, item[0] or 0)):
+                if ws is not None and ws != active(s):
+                    self.cli("workspace", ws)
+                    time.sleep(0.5)
+                for wid in ids:
+                    self.cli("debug", "ax-close", wid)
+                    time.sleep(0.2)
+            self.cli("workspace", 1)
+            time.sleep(0.5)
+        self.owned.clear()
+        subprocess.run(["rm", "-rf", DOCS], check=False)
 
     def visible(self, s):
         return self.windows(s, lambda w: available(w) and w["virtual-workspace"] == active(s))
@@ -976,44 +1023,51 @@ class VirtualFuzzer(Fuzzer):
 
     def fuzz(self, steps, quick_launch=False):
         if steps < 5: raise ValueError("virtual fuzz needs at least 5 steps")
-        print(f"virtual seed {self.seed}, {steps} steps")
+        print(f"virtual seed {self.seed}, {steps} steps" + (" (host-safe)" if self.host_safe else ""))
         s = self.state() if self.setup() else None
         if not s:
+            if self.host_safe: self.cleanup_owned()
             self.died(0)
             return 1
-        coverage = Counter(frames=0, minimum=0, focus=0, layout=0, successor=0)
-        initial = check_virtual(s, coverage)
-        docs = [w for w in self.visible(s) if w["bundle-id"] == "com.apple.TextEdit"]
-        tree = active_tree(s)
-        if "layout-modes" not in tree or "focus-targets" not in tree:
-            initial["debug", 0] = "need debug-state with layout-modes and focus-targets"
-        if sum(w["id"] in tree.get("windows", []) for w in docs) < MIN_WINDOWS:
-            initial["layout", 0] = f"need {MIN_WINDOWS} tiled TextEdit documents"
-        if not s["enabled"] or active(s) != 1:
-            initial["setup", 0] = f"need {MIN_WINDOWS} visible TextEdit documents on workspace 1"
-        self.report(0, initial, s, s)
-        if initial: return 1
-        self.note_focus(s)
-        for step in range(0 if quick_launch else 1, steps + 1):
-            start = len(self.history)
-            intent, ok = self.quick_launch(s) if step == 0 else self.action(s, step, last=step == steps)
-            print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
-            stuck, early, idle, spaces = self.settle()
-            if not early or not idle:
-                self.died(step)
-                return 1
-            before = intent.start or s
-            checked = intent.check(before, idle, coverage)
-            checked.update(intent.check_trace(active(before), spaces))
-            if not ok: checked["command", 0] = "quick launch probe failed" if step == 0 else "command failed"
-            if stuck or idle["animating"]: checked["animation", 0] = "animation stuck"
-            if len(spaces) >= 3: checked["loop", 0] = f"workspace loop {spaces}"
-            if idle["enabled"]: checked.update(self.shifts(early, idle))
-            self.report(step, checked, before, idle)
-            if checked: return 1
-            s = idle
+        try:
+            coverage = Counter(frames=0, minimum=0, focus=0, layout=0, successor=0)
+            initial = check_virtual(s, coverage)
+            docs = [w for w in self.visible(s) if w["bundle-id"] == "com.apple.TextEdit"]
+            tree = active_tree(s)
+            if "layout-modes" not in tree or "focus-targets" not in tree:
+                initial["debug", 0] = "need debug-state with layout-modes and focus-targets"
+            if sum(w["id"] in tree.get("windows", []) for w in docs) < MIN_WINDOWS:
+                initial["layout", 0] = f"need {MIN_WINDOWS} tiled TextEdit documents"
+            if not s["enabled"] or active(s) != 1:
+                initial["setup", 0] = f"need {MIN_WINDOWS} visible TextEdit documents on workspace 1"
+            self.report(0, initial, s, s)
+            if initial: return 1
             self.note_focus(s)
-        return self.finish(steps, coverage)
+            for step in range(0 if quick_launch else 1, steps + 1):
+                start = len(self.history)
+                intent, ok = self.quick_launch(s) if step == 0 else self.action(s, step, last=step == steps)
+                print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
+                stuck, early, idle, spaces = self.settle()
+                if not early or not idle:
+                    self.died(step)
+                    return 1
+                before = intent.start or s
+                if self.host_safe:
+                    if intent.opened: self.adopt_docs(before, idle)
+                    if intent.closed: self.owned.discard(intent.closed)
+                checked = intent.check(before, idle, coverage)
+                checked.update(intent.check_trace(active(before), spaces))
+                if not ok: checked["command", 0] = "quick launch probe failed" if step == 0 else "command failed"
+                if stuck or idle["animating"]: checked["animation", 0] = "animation stuck"
+                if len(spaces) >= 3: checked["loop", 0] = f"workspace loop {spaces}"
+                if idle["enabled"]: checked.update(self.shifts(early, idle))
+                self.report(step, checked, before, idle)
+                if checked: return 1
+                s = idle
+                self.note_focus(s)
+            return self.finish(steps, coverage)
+        finally:
+            if self.host_safe: self.cleanup_owned()
 
     def finish(self, steps, coverage):
         print("checks:", dict(coverage))
@@ -1065,8 +1119,10 @@ if __name__ == "__main__":
     modes.add_argument("--virtual", action="store_true")
     modes.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
     parser.add_argument("--quick-launch", action="store_true", help="probe TextEdit activation within 300 ms (--virtual only)")
+    parser.add_argument("--host-safe", action="store_true", help="only open and close harness TextEdit docs under /tmp/dinky-fuzz (--virtual only)")
     args = parser.parse_args()
     if args.quick_launch and not args.virtual: parser.error("--quick-launch requires --virtual")
+    if args.host_safe and not args.virtual: parser.error("--host-safe requires --virtual")
     if args.steps < 1: parser.error("steps must be positive")
-    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky).fuzz(args.steps, args.quick_launch))
+    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky, host_safe=args.host_safe).fuzz(args.steps, args.quick_launch))
     sys.exit(Fuzzer(args.seed, args.dinky, args.switching).fuzz(args.steps))
