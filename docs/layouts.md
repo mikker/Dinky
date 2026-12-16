@@ -136,10 +136,10 @@ when a neighbour's minimum size narrows it.
 
 | Command | Changes | Of |
 |---|---|---|
-| `layout tiles\|accordion` | the mode | the focused window's container. In master the stack, in scrolling the column. |
-| `layout horizontal\|vertical\|auto` | the axis | the same container. |
-| `layout floating\|tiling` | tiled or not | the focused window. |
-| `workspace-layout dwindle\|master\|scrolling` | the workspace layout | the focused window's workspace, until the next switch. `fixed` comes from the config only. |
+| <code>layout tiles&#124;accordion</code> | the mode | the focused window's container. In master the stack, in scrolling the column. |
+| <code>layout horizontal&#124;vertical&#124;auto</code> | the axis | the same container. |
+| <code>layout floating&#124;tiling</code> | tiled or not | the focused window. |
+| <code>workspace-layout dwindle&#124;master&#124;scrolling</code> | the workspace layout | the focused window's workspace, until the next switch. `fixed` comes from the config only. |
 | `flatten-workspace-tree` | everything, back to the config | the workspace. |
 
 </div>

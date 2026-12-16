@@ -14,18 +14,18 @@ prints it.
 
 | Command | |
 |---|---|
-| `workspace <n\|prev\|next>` | Show a workspace and focus its display. `prev`/`next` step through the focused display's and don't wrap. |
+| <code>workspace &lt;n&#124;prev&#124;next&gt;</code> | Show a workspace and focus its display. `prev`/`next` step through the focused display's and don't wrap. |
 | `workspace-back-and-forth` | Switch to the previous workspace. |
-| `move-window-to-workspace <n\|prev\|next> [--follow] [--window-id <id>]` | Move the focused window or the window with the given ID. With `--follow`, switch to the destination. |
-| `move-window-to-display <next\|prev> [--follow] [--window-id <id>]` | Move the focused or selected window to another display's workspace. |
-| `focus <left\|down\|up\|right> [--boundaries <b>] [--boundaries-action <a>]` | Focus the nearest window. `--boundaries` is `workspace` (default) or `all-monitors-outer-frame`, which continues onto the next display. `--boundaries-action` is `stop` (default), `fail`, `wrap-around-the-workspace` (`--wrap-around`) or `wrap-around-all-monitors`, which needs `all-monitors-outer-frame`. |
-| `focus-monitor <left\|down\|up\|right\|next\|prev\|n>` | Focus a display. |
-| `move-mouse <monitor-lazy-center\|window-lazy-center>` | Move the cursor to the centre of the focused display or window, unless it is already there. |
-| `move <left\|down\|up\|right>` | Move the focused window in the tree. |
-| `join-with <left\|down\|up\|right>` | Put the focused window and its neighbour in a new container. |
-| `resize <smart\|width\|height> <+n\|-n>` | Resize by n points. |
-| `layout <tiles\|accordion\|horizontal\|vertical\|auto\|h_tiles\|v_tiles\|h_accordion\|v_accordion\|floating\|tiling>... [--window-id <id>]` | Set the layout of the focused or selected window's container, or float/tile the window. In a [master layout](configuration.md#master) the container is the stack, in a [scrolling layout](configuration.md#scrolling) the window's column. Given several, applies the one after the current one, so `layout floating tiling` and `layout tiles accordion` toggle. Tiles the window first if it floats, so it does nothing on an empty workspace without an ID. |
-| `workspace-layout <dwindle\|master\|scrolling>... [--window-id <id>]` | Switch the focused or selected window's workspace to its tree (`dwindle`, as its config gives it), to [master](configuration.md#master) with that window as the master, or to [scrolling](configuration.md#scrolling). The switch holds until the next. Given several, applies the one after the current one, so `workspace-layout dwindle master` toggles and `workspace-layout dwindle master scrolling` cycles. |
+| <code>move-window-to-workspace &lt;n&#124;prev&#124;next&gt; [--follow] [--window-id &lt;id&gt;]</code> | Move the focused window or the window with the given ID. With `--follow`, switch to the destination. |
+| <code>move-window-to-display &lt;next&#124;prev&gt; [--follow] [--window-id &lt;id&gt;]</code> | Move the focused or selected window to another display's workspace. |
+| <code>focus &lt;left&#124;down&#124;up&#124;right&gt; [--boundaries &lt;b&gt;] [--boundaries-action &lt;a&gt;]</code> | Focus the nearest window. `--boundaries` is `workspace` (default) or `all-monitors-outer-frame`, which continues onto the next display. `--boundaries-action` is `stop` (default), `fail`, `wrap-around-the-workspace` (`--wrap-around`) or `wrap-around-all-monitors`, which needs `all-monitors-outer-frame`. |
+| <code>focus-monitor &lt;left&#124;down&#124;up&#124;right&#124;next&#124;prev&#124;n&gt;</code> | Focus a display. |
+| <code>move-mouse &lt;monitor-lazy-center&#124;window-lazy-center&gt;</code> | Move the cursor to the centre of the focused display or window, unless it is already there. |
+| <code>move &lt;left&#124;down&#124;up&#124;right&gt;</code> | Move the focused window in the tree. |
+| <code>join-with &lt;left&#124;down&#124;up&#124;right&gt;</code> | Put the focused window and its neighbour in a new container. |
+| <code>resize &lt;smart&#124;width&#124;height&gt; &lt;+n&#124;-n&gt;</code> | Resize by n points. |
+| <code>layout &lt;tiles&#124;accordion&#124;horizontal&#124;vertical&#124;auto&#124;h_tiles&#124;v_tiles&#124;h_accordion&#124;v_accordion&#124;floating&#124;tiling&gt;... [--window-id &lt;id&gt;]</code> | Set the layout of the focused or selected window's container, or float/tile the window. In a [master layout](configuration.md#master) the container is the stack, in a [scrolling layout](configuration.md#scrolling) the window's column. Given several, applies the one after the current one, so `layout floating tiling` and `layout tiles accordion` toggle. Tiles the window first if it floats, so it does nothing on an empty workspace without an ID. |
+| <code>workspace-layout &lt;dwindle&#124;master&#124;scrolling&gt;... [--window-id &lt;id&gt;]</code> | Switch the focused or selected window's workspace to its tree (`dwindle`, as its config gives it), to [master](configuration.md#master) with that window as the master, or to [scrolling](configuration.md#scrolling). The switch holds until the next. Given several, applies the one after the current one, so `workspace-layout dwindle master` toggles and `workspace-layout dwindle master scrolling` cycles. |
 | `fullscreen` | Toggle filling the workspace (not macOS full screen). [`fullscreen-width`](configuration.md#top-level) narrows and centres it. |
 | `flatten-workspace-tree` | Put every window back into the workspace's layout, in order, undoing tree edits. A scrolling workspace keeps its column widths. |
 | `balance-sizes` | Give every window an equal share. |
@@ -34,7 +34,7 @@ prints it.
 | `clear-minimum-sizes` | Forget the minimum window sizes learned for every app and re-apply every layout. |
 | `mode <name>` | Switch binding mode. |
 | `reload-config` | Reload the config. |
-| `enable <on\|off\|toggle>` | Turn dinky on or off. Off brings the windows of hidden workspaces back on screen, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]` and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
+| <code>enable &lt;on&#124;off&#124;toggle&gt;</code> | Turn dinky on or off. Off brings the windows of hidden workspaces back on screen, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]` and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
 | `list-workspaces`, `list-windows`, `list-monitors`, `list-displays`, `list-modes` | See [Scripting](#scripting). `list-displays` = `list-monitors`. |
 | `debug-state` | Tiling state and dinky's Accessibility access as JSON, for bug reports. |
 | `exec-and-forget <shell command>` | Run with `/bin/sh -c` without waiting. Output goes to the log. |
@@ -84,7 +84,7 @@ CLI-only commands:
 |---|---|
 | `app` | Run the app in the foreground, logging to the terminal. |
 | `doctor [--config <path>]` | Check the config, Accessibility, which workspaces live on each display, and that no other tiling window manager is running. |
-| `debug events\|windows` | Print window events or windows, without the app. |
+| <code>debug events&#124;windows</code> | Print window events or windows, without the app. |
 | `skill` | Print the guide for coding agents. See [Agents](#agents). |
 | `version`, `-v`, `--version` | Print the version and build number. |
 
@@ -146,9 +146,9 @@ command name.
 
 | Query | Flags | Default format |
 |---|---|---|
-| `list-workspaces` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--visible [no]`, `--empty [no]`, `--format` | `%{workspace}` |
-| `list-windows` | `--all`, `--focused`, `--monitor <focused\|all\|n>...`, `--workspace <focused\|visible\|n>...`, `--app-bundle-id <id>` (or `--app-id`), `--format` | `%{window-id}%{right-padding} \| %{app-name}%{right-padding} \| %{window-title}` |
-| `list-monitors` | `--focused [no]`, `--format` | `%{monitor-id}%{right-padding} \| %{monitor-name}` |
+| `list-workspaces` | `--all`, `--focused`, <code>--monitor &lt;focused&#124;all&#124;n&gt;...</code>, `--visible [no]`, `--empty [no]`, `--format` | `%{workspace}` |
+| `list-windows` | `--all`, `--focused`, <code>--monitor &lt;focused&#124;all&#124;n&gt;...</code>, <code>--workspace &lt;focused&#124;visible&#124;n&gt;...</code>, `--app-bundle-id <id>` (or `--app-id`), `--format` | <code>%{window-id}%{right-padding} &#124; %{app-name}%{right-padding} &#124; %{window-title}</code> |
+| `list-monitors` | `--focused [no]`, `--format` | <code>%{monitor-id}%{right-padding} &#124; %{monitor-name}</code> |
 | `list-modes` | `--current` | Mode names, `main` first |
 
 </div>
