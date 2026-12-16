@@ -61,7 +61,7 @@ struct VirtualQueriesAndHooksTests {
 
     // MARK: - list-workspaces
 
-    @Test func `list-workspaces filters cleanly on a single display in virtual mode`() throws {
+    @Test func `list-workspaces filters cleanly on a single display`() throws {
         var config = Config()
         config.workspaces = 4
         let virtual = VirtualWorkspaces()

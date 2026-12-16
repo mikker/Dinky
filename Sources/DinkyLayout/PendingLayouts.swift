@@ -1,4 +1,4 @@
-/// Dirty Space trees coalesce while macOS presents an overview. Hidden trees wait for their Space.
+/// Dirty workspace trees coalesce while macOS presents an overview. Hidden trees wait for their workspace to show.
 public struct PendingLayouts {
     public var dirty: Set<UInt64> = []
     private var paused = false

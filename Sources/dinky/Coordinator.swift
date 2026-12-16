@@ -530,7 +530,7 @@ final class Coordinator {
             let new = window.isNormal ? key(of: window) : nil
             if old != new, heldTabs[window.id] == nil {
                 if let old { edit(old) { $0.remove(window.id) } }
-                // A window coming from another Space's tree is moving, not switching tabs: tabs share a Space.
+                // A window coming from another workspace's tree is moving, not switching tabs: tabs share a workspace.
                 if let new, old == nil, holdAsTab(window, in: new) { return }
                 if let new { edit(new) { $0.insert(window.id) } }
                 placements[window.id]!.space = new

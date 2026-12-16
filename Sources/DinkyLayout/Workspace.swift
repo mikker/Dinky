@@ -14,9 +14,9 @@ public enum FixedExpansion: Equatable, Sendable {
     case rows, columns, accordion
 }
 
-/// One Space's tiling state: the tree, focus, fullscreen and the geometry settings used to lay it out.
+/// One workspace's tiling state: the tree, focus, fullscreen and the geometry settings used to lay it out.
 public struct Workspace: Equatable, Sendable {
-    /// The Space's visible rect, top-left origin.
+    /// The workspace's visible rect on its display, top-left origin.
     public var bounds: CGRect { didSet { if bounds != oldValue { revealFocused() } } }
     public var gaps: Gaps { didSet { if gaps != oldValue { revealFocused() } } }
     public var accordionPadding: CGFloat { didSet { if accordionPadding != oldValue { revealFocused() } } }

@@ -475,7 +475,7 @@ public struct FollowAppActivation: Equatable {
         }
     }
 
-    /// Whether activating the app with this bundle ID switches to its Space.
+    /// Whether activating the app with this bundle ID shows the workspace of its window.
     public func follows(bundleID: String?) -> Bool {
         !(bundleID.map(excludeApps.contains) ?? false)
     }

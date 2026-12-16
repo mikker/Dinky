@@ -1520,15 +1520,16 @@ struct VirtualCoordinatorTests {
         #expect(applied.layout == f.coordinator.workspaces[1]?.layout())
     }
 
-    @Test func nativeSpacesLeaveAnEmptySpaceToMacOS() {
-        let display = Display(uuid: "native", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
+    @Test func aKeyThatIsNoWorkspaceHasNoRefocusTarget() {
+        let display = Display(uuid: "main", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
                               visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,
                               spaces: [900], userSpaces: [900], currentSpaceID: 900)
         let displays = DisplayModel(readSnapshot: { [display] })
         displays.reconcile()
         let coordinator = Coordinator(displays: displays, config: Config(),
                                       applier: FrameApplier(supportURL: FileManager.default.temporaryDirectory
-                                          .appendingPathComponent("dinky-native-\(UUID())")))
+                                          .appendingPathComponent("dinky-refocus-\(UUID())")))
+        // 900 is the display's native Space, never a workspace number.
         coordinator.workspaces[900] = Workspace(bounds: display.visibleArea)
         #expect(coordinator.refocusTarget(leaving: 7, space: 900) == nil)
     }
