@@ -11,10 +11,12 @@ Seven nouns. The rest of the manual is verbs.
 
 ## Workspace
 
-A numbered native Space. `workspaces = 5` gives you 1 to 5 across every display,
-and `workspace 3` switches there in about 70 ms. Each workspace has its own
-[layout](layouts.md). On macOS 26, [add the desktops in Mission Control](configuration.md#desktop-setup-on-macos-26)
-first; automatic desktop creation and removal require macOS 27 or later.
+A numbered set of windows. `workspaces = 5` gives you 1 to 5 across every
+display, and `workspace 3` switches there at once. Each workspace has its own
+[layout](layouts.md). Workspaces are dinky's own, not macOS Spaces: every window
+stays on the one desktop, and dinky hides the windows of the workspaces not
+showing by parking them in a bottom corner of their display, a sliver left on
+screen. There is nothing to set up in Mission Control.
 
 <figure class="wide">
 {% include figures/workspaces.svg %}
@@ -91,7 +93,7 @@ tile is the same one shown by an accordion or focused after moving a window away
 This also applies when quitting the
 focused app removes its window and leaves no key window, including when macOS
 brings Finder's desktop to the front with no Finder window open. A later key, click,
-focus command or Space switch takes precedence; dragging and merging tabs does not
+focus command or workspace switch takes precedence; dragging and merging tabs does not
 pull focus back. Another app's key window, or a key window on the original display,
 is left alone. Empty workspaces and native full-screen Spaces have no tile to focus.
 

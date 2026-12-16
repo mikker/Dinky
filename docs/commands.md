@@ -34,7 +34,7 @@ prints it.
 | `clear-minimum-sizes` | Forget the minimum window sizes learned for every app and re-apply every layout. |
 | `mode <name>` | Switch binding mode. |
 | `reload-config` | Reload the config. |
-| `enable <on\|off\|toggle>` | Turn dinky on or off. Off restores windows, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]`, Spaces and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
+| `enable <on\|off\|toggle>` | Turn dinky on or off. Off brings the windows of hidden workspaces back on screen, takes their borders away and turns key bindings off too, so turn it back on from the menu or with `dinky enable on`. While off, dinky leaves new windows, `[[rules]]` and workspaces alone; turning it on tiles what opened meanwhile, where it is. |
 | `list-workspaces`, `list-windows`, `list-monitors`, `list-displays`, `list-modes` | See [Scripting](#scripting). `list-displays` = `list-monitors`. |
 | `debug-state` | Tiling state and dinky's Accessibility access as JSON, for bug reports. |
 | `exec-and-forget <shell command>` | Run with `/bin/sh -c` without waiting. Output goes to the log. |
@@ -42,20 +42,11 @@ prints it.
 </div>
 
 Workspaces are numbered across displays; see
-[`[workspace-to-display]`](configuration.md#workspace-to-display). A full-screen
-app's Space has no number, nor does the Space of a display without workspaces.
-
-### If a workspace switch stalls
-
-Switches wait for macOS to report the posted destination before sending more
-input. If the log says `waiting for pending Space`, the request has timed out
-(2 s) while native movement may still be in flight; newer workspace commands
-queue behind it. If that display sees no Space change for 5 s (capped at 10 s
-after posting even if other Spaces change), dinky abandons the stalled switch
-(`abandoned stalled Space`) and drops any queued request rather than replaying
-it, so commands sent afterward and desktop arrangements resume on their own. If
-switches keep failing because the Dock is out of sync, restart the Dock
-(`killall Dock`).
+[`[workspace-to-display]`](configuration.md#workspace-to-display). They are
+dinky's own, not macOS Spaces: a switch hides the windows of the workspace
+leaving and shows those of the one arriving, at once, and answers once done.
+dinky hides a window by parking it in a bottom corner of its display, with a
+sliver of it left on screen. A native full-screen app's Space is no workspace.
 
 ### Targeting a window
 
@@ -66,11 +57,11 @@ Find IDs with `dinky list-windows --all`. Only managed windows on numbered
 workspaces can be targeted: tiled and floating windows, not minimized, hidden,
 native full-screen, system or border windows. A stale or ineligible ID is an error.
 Layout commands change the selected window's container or workspace without
-switching Spaces or focusing it.
+switching workspaces or focusing it.
 
 With an explicit ID, `move-window-to-workspace prev` and `next` step from the
 window's workspace, on its display, without wrapping. Without an ID, they step
-from the focused display's current or pending workspace, as `workspace` does.
+from the focused display's current workspace, as `workspace` does.
 Display moves always step from the window's display.
 
 Moving without `--follow` keeps focus where you are. Bringing a window to the
@@ -80,30 +71,6 @@ focus it, including when it is already there:
 ```sh
 dinky move-window-to-workspace 3 --window-id 12345 --follow
 ```
-
-### Moving to an adjacent desktop on macOS 27.3 or later
-
-Before macOS 27.3, `move-window-to-workspace` uses the native move operation.
-On macOS 27.3 or later, bindings and the CLI drag the window by its title bar
-and press Control-Left or Control-Right through System Events instead.
-Release the shortcut keys and leave the mouse still. Allow Accessibility and
-Automation → System Events for dinky, and enable both **Move left/right a
-space** shortcuts in Keyboard → Keyboard Shortcuts → Mission Control.
-
-This works only with dinky enabled, its input tap running, and a visible,
-focused, managed window on the current desktop alone. The destination must be
-immediately adjacent on that display in Mission Control, with no full-screen
-Space in between. A covered or custom title bar may have no safe drag point.
-If the window or destination doesn’t qualify, the command returns an error
-without trying the native move. A window already on the destination needs no
-drag, even with `--follow`. Rules and hooks still use the native operation.
-
-You'll see the desktop change. With `--follow`, dinky focuses the moved window;
-otherwise it switches back and refocuses the original desktop. Wait for the move
-to finish before switching or moving again. Disabling dinky cancels the drag,
-but an interrupted move may already have changed desktops or moved the window.
-Check `dinky list-windows --all` before retrying. `dinky doctor` checks for
-recent rejections of the normal move operation.
 
 ## Command line
 
@@ -116,8 +83,7 @@ CLI-only commands:
 | Command | |
 |---|---|
 | `app` | Run the app in the foreground, logging to the terminal. |
-| `doctor [--config <path>]` | Check the config, macOS settings, SkyLight bridged move availability (and recent `WindowManager` rejections on macOS 27.3+), and that no other tiling window manager is running. |
-| `recover` | Ask the running app to restore windows a crashed session left tiled. |
+| `doctor [--config <path>]` | Check the config, Accessibility, which workspaces live on each display, and that no other tiling window manager is running. |
 | `debug events\|windows` | Print window events or windows, without the app. |
 | `skill` | Print the guide for coding agents. See [Agents](#agents). |
 | `version`, `-v`, `--version` | Print the version and build number. |
@@ -159,20 +125,16 @@ only points the agent to `dinky skill`, so it stays current as dinky updates.
 
 ## Recovery
 
-dinky journals each window's original frame and Space before tiling it. `enable
-off`, quitting, `kill` and logging out put them all back. A window that can't
-be put back (display gone, app not answering) stays journaled and is tried again
-by the next disable, quit or `dinky recover`, unless you move it first. After a
-crash, the menu offers to restore them (or `dinky recover`); dinky stays off
-until `dinky enable on`.
+The windows of hidden workspaces are parked in a corner of their display, and
+dinky journals where each was before. `enable off`, quitting, `kill` and logging
+out bring them all back. After a crash, the next launch puts them back before
+tiling anything.
 
 While Mission Control or App Exposé is detected, automatic layout writes,
 animations and restacking pause. Visible workspaces apply their pending layout
 when the overview closes; hidden workspaces wait until shown. Disabling or
-quitting still restores the original windows during overview. While the overview
-is active and briefly as it closes, `follow-app-activation` ignores spurious app
-activations and workspace switches wait to post (cancelling if you switch Space
-in the overview, or giving up after 2 s if it stays open).
+quitting still brings parked windows back during overview. While the overview
+is active, `follow-app-activation` ignores app activations.
 
 ## Scripting
 
@@ -198,16 +160,16 @@ Cmd-W that the app keeps around. Format variables:
 
 - `%{right-padding}`, `%{newline}`, `%{tab}`
 - Workspaces: `workspace`, `workspace-is-focused`, `workspace-is-visible`,
-  `workspace-layout` (`dwindle`, `fixed`, `master` or `scrolling`, empty on a
-  full-screen Space), `monitor-id`, `monitor-name`, `monitor-is-main`
+  `workspace-layout` (`dwindle`, `fixed`, `master` or `scrolling`, empty for a
+  workspace that doesn't tile), `monitor-id`, `monitor-name`, `monitor-is-main`
 - Windows: `window-id`, `window-title`, `window-identifier`, `window-layout`,
   `window-parent-container-layout`, `window-is-floating`,
   `window-is-fullscreen`, `app-name`, `app-bundle-id`, `app-pid`, and the
   workspace variables
 
 `%{window-title}` is read through Accessibility, as rules read it. A window
-whose app doesn't answer, or one on a Space not shown since dinky started, lists
-with an empty title.
+whose app doesn't answer, or one on a native full-screen Space, lists with an
+empty title.
 
 `%{monitor-is-main}` tells a bar which workspaces are on the side display.
 
@@ -218,23 +180,15 @@ Drive a bar from the config's [hooks](configuration.md#hooks):
 ```toml
 [hooks]
 startup = ['exec-and-forget brew services restart sketchybar']
-workspace-changing = ['exec-and-forget sketchybar --trigger workspace_changing DINKY_DISPLAY=$DINKY_DISPLAY DINKY_WORKSPACE=$DINKY_WORKSPACE']
 workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change WORKSPACE=$DINKY_WORKSPACE']
 focus-changed = ['exec-and-forget sketchybar --trigger focus_changed']
 mode-changed = ['exec-and-forget sketchybar --trigger mode_changed MODE=$DINKY_MODE']
 ```
 
-The workspace hooks set `DINKY_WORKSPACE` (empty on a full-screen Space),
-`DINKY_PREV_WORKSPACE` and `DINKY_DISPLAY` (1-based). `workspace-changing`
-fires only for dinky's own switches, so draw the target there and the real
-state on `workspace-changed`, which always follows. `mode-changed` sets
+The workspace hooks set `DINKY_WORKSPACE` (empty on a display without
+workspaces), `DINKY_PREV_WORKSPACE` and `DINKY_DISPLAY` (1-based). `mode-changed` sets
 `DINKY_MODE` and `DINKY_PREV_MODE`; `dinky list-modes --current` prints the
 mode at any time. `exec-and-forget` has `dinky` and Homebrew on `PATH`.
-
-With `follow-space-order`, renumbering can send `workspace-changed` with equal
-`DINKY_WORKSPACE` and `DINKY_PREV_WORKSPACE`: the workspace contents changed even
-though the visible number did not. Bars should still refresh on that notification.
-See [hooks](configuration.md#hooks) for switch settlement and renumbering behavior.
 
 ### Docking
 

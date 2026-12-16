@@ -13,7 +13,7 @@ extension Command {
 
     public static let all: [Doc] = [
         Doc(syntax: "workspace <number|prev|next>",
-            description: "Show a workspace (a native Space), numbered from 1 across displays, and focus its display. "
+            description: "Show a workspace, numbered from 1 across displays, and focus its display. "
                 + "prev and next step through the focused display's workspaces."),
         Doc(syntax: "workspace-back-and-forth",
             description: "Switch to the workspace that was focused before the current one."),
@@ -76,7 +76,7 @@ extension Command {
         Doc(syntax: "reload-config",
             description: "Reload ~/.config/dinky/dinky.toml. On an error the previous config stays."),
         Doc(syntax: "enable <on|off|toggle>",
-            description: "Turn dinky on or off. Off stops tiling and restores every window to its original frame and Space."),
+            description: "Turn dinky on or off. Off stops tiling and brings the windows of hidden workspaces back on screen."),
         Doc(syntax: "list-workspaces [--all|--focused|--monitor <focused|all|n>...] [--visible [no]] [--empty [no]] [--format <format>]",
             description: "Print workspace numbers, one per line, of the focused display by default. --all covers every display. "
                 + "--focused prints the focused workspace. "

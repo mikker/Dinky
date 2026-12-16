@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**Upgrading:** Workspaces are now virtual: dinky no longer uses macOS Spaces. macOS 27.3 broke the private Space calls dinky switched and moved with, so every workspace is now dinky's own, on the one desktop, with nothing to set up in Mission Control. On macOS before 27.3, if you prefer native Spaces, stay on 0.34. `follow-space-order`, `[swipe]` and the `workspace-changing` hook are gone: like any unknown key they now fail the config with an error naming them, so remove them.
+
+### Workspaces
+
+- A workspace is a set of windows dinky shows or hides on its display. A switch parks the windows of the workspace leaving in a bottom corner of the display, a sliver left on screen, and brings back those of the one arriving, at once and without the Spaces slide.
+- `workspace`, `move-window-to-workspace` and `move-window-to-display` answer once the switch or move is done, including on macOS 27.3 or later, where moving a window no longer drags it by its title bar.
+- Cmd-Tab, Dock clicks and launchers show the workspace of an app whose windows are all hidden. macOS's "switch to a Space with open windows" setting no longer matters.
+- `enable off` and quitting bring parked windows back on screen, and so does the next launch after a crash. Windows are no longer put back at the frames they had before dinky tiled them.
+
+### Removed
+
+- `dinky recover` and the menu's Restore item: the next launch now puts back windows a crash left parked.
+- Trackpad swipe focus (`[swipe]`), `follow-space-order` and the `workspace-changing` hook.
+- Creating, numbering and removing desktops, the Desktop Setup… menu item and the first-run offer to turn off "switch to a Space with open windows".
+- Moving a new window to the focused display when its app opened it on another one.
+- `dinky doctor`'s checks of Spaces settings, desktop counts and bridged window moves.
+
 ## 0.34
 
 ### Fixes

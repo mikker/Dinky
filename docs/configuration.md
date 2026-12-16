@@ -35,31 +35,20 @@ menu.
 | Key | Default | |
 |---|---|---|
 | `start-at-login` | `true` | Register as a login item. |
-| `workspaces` | `5` | Workspaces across all displays, one native Space each. On macOS 27+, dinky creates and removes Spaces to match. On macOS 26, manage desktops in Mission Control; see [desktop setup](#desktop-setup-on-macos-26). |
-| `follow-space-order` | `false` | Set `true` to renumber workspaces when you reorder Spaces in Mission Control: on each display the leftmost Space becomes its lowest-numbered workspace, and windows stay where they are. Left `false`, a workspace keeps its number, and the next arrangement (a config reload, a display change, a Space removed) moves its windows back to that number's place. |
+| `workspaces` | `5` | Workspaces across all displays. dinky's own, not macOS Spaces: there is nothing to set up in Mission Control. |
 | `default-layout` | `'tiles'` | `'tiles'` (the existing dwindle layout), `'dwindle'`, `'accordion'`, `'fixed'`, `'scrolling'`, or `'master'`. |
 | `default-tiling` | `true` | Set `false` to leave workspaces untiled unless overridden. |
-| `follow-app-activation` | `true` | Cmd-Tab and Dock clicks switch Spaces the fast way. Needs the macOS "switch to a Space with open windows" setting off. Write it as a [`[follow-app-activation]`](#follow-app-activation) table to leave some apps unfollowed. |
+| `follow-app-activation` | `true` | When Cmd-Tab or a Dock click activates an app whose windows are all on hidden workspaces, show the workspace of its window. Write it as a [`[follow-app-activation]`](#follow-app-activation) table to leave some apps unfollowed. |
 | `float-windows-without-fullscreen` | `true` | Float windows that can't go full screen, such as Finder's copy progress, About This Mac and Calculator. Terminals and editors that can hide their title bar still tile. A `layout tiling` rule tiles a window anyway. |
 | `fullscreen-width` | `1.0` | The share of the width, inside the outer gaps, that a `fullscreen` window takes, centred. A window alone on a workspace takes it too unless `lone-window-width` is set. `0.1` to `1`. [`[display.<pattern>]`](#displaypattern) and [`[workspace.<number>]`](#workspacenumber) override it. |
 | `lone-window-width` | resolved `fullscreen-width` | The centred width of a window alone on a workspace, independently of `fullscreen`. `0.1` to `1`. Resolves from the workspace's tables, then the most specific matching display override, then the top level. If unset at every level, uses the resolved `fullscreen-width`. |
 
 </div>
 
-`follow-space-order` follows reordering **within each display**. Display assignments in
-`[workspace-to-display]` still win: dragging a Space onto another display does not reassign
-its workspace, and the next arrangement returns its windows to the configured display.
-Numbers are positional when following the Space order: `[workspace.2]` settings and commands
-or rules targeting workspace 2 apply to the newly numbered workspace 2, not to the Space
-that previously held that number. Enabling the option with `reload-config` also adopts
-the current order.
-
 ## `[follow-app-activation]`
 
 The table form of `follow-app-activation`, in place of the top-level line.
-Following works only while dinky is running and enabled. Turning it off does
-not restore macOS's persistent Space-switching preference; see
-[First run](index.md#first-run) to restore switching without dinky.
+Following works only while dinky is running and enabled.
 
 <div class="wide-table" markdown="1">
 
@@ -274,38 +263,6 @@ its own.
 
 </div>
 
-## Desktop setup on macOS 26
-
-dinky can number, switch and tile existing desktops on macOS 26, but cannot
-create or remove them automatically. The native lifecycle operations can leave
-WindowServer and Mission Control disagreeing about which desktops exist, so
-dinky does not call them on macOS versions before 27.
-
-Open Mission Control (Control–↑), move the pointer to the desktop strip at the
-top, and use **+** to add desktops. Create enough on each display for the
-workspaces assigned to it by `[workspace-to-display]`; unassigned workspaces
-need desktops on the main display. Full-screen apps do not count as desktops.
-`dinky doctor` reports how many are needed on each connected display.
-
-If there are too few desktops, the remaining workspaces have no Space and cannot
-be switched to. Existing workspace bindings on their display stay put; when no
-later free desktop exists, a waiting workspace falls back to an earlier free
-desktop (reusing a desktop freed by a workspace moving to another display in the
-same pass) without moving windows onto an occupied desktop. A workspace waiting
-to move to a display without a free desktop stays on its old Space. Adding a
-desktop in Mission Control lets dinky bind it automatically. Lowering
-`workspaces` leaves extra desktops untouched; remove them in Mission Control if
-you no longer want them.
-
-dinky explains this once at startup on macOS 26. You can reopen the explanation
-from **Desktop Setup…** in its menu. Missing workspaces also appear in that menu
-and add **!** to the workspace number. Automatic desktop management remains
-available on macOS 27 and later.
-
-If an earlier dinky version has already left unreachable desktops, quit dinky,
-restart the Dock once (`killall Dock`), and check the desktop strip in Mission
-Control before reopening dinky. dinky does not restart the Dock to manage desktops.
-
 ## `[workspace-to-display]`
 
 Which display a workspace lives on, by number from 1 to `workspaces`. A
@@ -322,38 +279,10 @@ wins and the other is ignored, with a warning.
 4 = ['dell', 'lg']
 ```
 
-When a display comes or goes, dinky moves the workspace's windows, layout
-included, to a Space on its display. On macOS 27+, it removes the empty Space
-left behind and other empty leftover Spaces; ones with windows are left alone,
-unnumbered. On macOS 26, existing desktops are reused but never created or removed
-by dinky; [add enough desktops yourself](#desktop-setup-on-macos-26). A
-display with no workspaces keeps one unnumbered Space. Windows macOS piles onto
-another workspace when a display goes away, as around sleep, go back to their
-own workspace once the displays settle.
-
-Workspaces already on a display that stays connected keep their Space IDs, even
-when macOS merges the departing display's Spaces after or between them. This can
-leave workspace numbers out of Mission Control order. That preservation survives
-config reloads. Dinky captures the old workspace/Space/display identities before
-waiting for the new snapshot to settle. Chained callbacks share that original
-ownership snapshot rather than recapturing temporary hosts. Temporarily unlisted
-Spaces can still be preserved when they reappear on their old display. If macOS
-removes a Space itself, dinky reuses a replacement for that workspace, or creates
-one on macOS 27+.
-Changing a workspace's display assignment still moves it. A later reorder of the
-display's existing Spaces restores the usual numeric-order policy
-(or renumbers them with `follow-space-order`). On macOS 27+, a visible leftover Space is removed
-only after WindowServer confirms a switch to another numbered Space; an unknown
-current Space, failed switch or timeout leaves it alone. While disabled, dinky
-also waits for transiently unlisted Spaces before numbering them without taking
-any actions; that finishes the topology transition so later deliberate reorders
-are followed normally, without needing to enable dinky first.
-
-Display connect/disconnect and arrangement logs include millisecond timestamps
-and before/after snapshots: display name/UUID, main status, current native Space
-ID and ordered Space IDs with workspace bindings. Switch logs describe what
-WindowServer reports, not proof that the physical screen rendered successfully.
-These diagnostics are always enabled; include them when reporting docking issues.
+When a display comes or goes, dinky moves its workspaces, windows and layout
+included, to the displays now connected: to the main display when their own
+leaves, and back when it returns. A display with no workspaces assigned shows
+none.
 
 ## `[display.<pattern>]`
 
@@ -418,15 +347,15 @@ Regexes are case-insensitive searches; use anchors for an exact match. A missing
 identifier never matches a positive selector and never triggers an exclusion.
 
 Reloading border settings updates **existing** windows without moving/resizing
-them, replaying `[[rules]]` commands, or rearranging Spaces. This guarantee is for
+them, replaying `[[rules]]` commands, or rearranging workspaces. This guarantee is for
 border-only changes; changing layout/workspace settings in the same reload still
-applies those settings. Reloading an unchanged config still retries workspace
-arrangement and reapplies layout, as before. Placement rules remain one-shot
+applies those settings. Reloading an unchanged config still reapplies layout, as
+before. Placement rules remain one-shot
 rules for new windows.
 Decoration facts are cached at classification and refreshed for border rules on
 reload, window creation/title changes and settled window updates, not each animation
 frame. Incomplete opening AX facts get a bounded one-second retry; unsupported
-identifiers remain missing. Unreachable windows (such as on a hidden Space) keep
+identifiers remain missing. Unreachable windows (such as on a native full-screen Space) keep
 their last snapshot until a later refresh succeeds. Unknown kind/identifier facts
 never match their positive selectors; an unreadable title is treated as empty,
 as in placement rules. App-only selectors work even
@@ -438,46 +367,9 @@ when AX is unavailable.
 
 | Key | Default | |
 |---|---|---|
-| `enabled` | `false` | Focus the managed window the pointer rests on. Ignored while a button is down or a menu is open, and until the pointer moves to another window after Cmd-Tab or a Space change. |
+| `enabled` | `false` | Focus the managed window the pointer rests on. Ignored while a button is down or a menu is open, and until the pointer moves to another window after Cmd-Tab or a workspace switch. |
 | `delay-ms` | `100` | How long the pointer must rest. |
 | `accordion-edges` | `true` | Resting on a peeking accordion edge focuses that window. |
-
-</div>
-
-## `[swipe]`
-
-With `enabled = true`, the trackpad swipe that switches Spaces also moves focus
-between a tiled workspace's windows: scrolling columns, accordion children or tiles.
-In `'instant'` mode on macOS before 27, dinky keeps the swipe from the Dock and
-switches Space only past the last window. In `'native'` mode, macOS receives the
-whole swipe: a short swipe can move focus, and a full, quick swipe can both move
-focus and switch Space, even before the last window.
-The swipe is whichever macOS uses to switch Spaces: three fingers, or four if
-**System Settings › Trackpad › More Gestures › Swipe between full-screen
-applications** says so. The swipe follows the content, as the Spaces do: move
-your fingers left to go to the window on the right.
-
-With `vertical = true`, swipes up and down also move focus between windows
-above and below. These always use native mode: a full, quick swipe can both
-move focus and open Mission Control or App Exposé, not just past the last window.
-To turn off the down swipe's App Exposé action, use **System
-Settings › Trackpad › More Gestures › App Exposé**. Mission Control keeps the
-swipe up.
-
-dinky reads the swipe from the Dock's private events, as it already switches
-Spaces with them, so a macOS update can break it. This feature is off by default.
-On macOS 27 and later, `'instant'` falls back to `'native'`: dinky does not suppress
-swipes with attached IOHID payloads. Each swipe moves at most one window.
-On a workspace with one window or none tiled, or while dinky is disabled, the
-swipe is macOS's own.
-
-<div class="wide-table" markdown="1">
-
-| Key | Default | |
-|---|---|---|
-| `enabled` | `false` | Sideways swipes focus the windows of tiled workspaces. |
-| `space-switch` | `'instant'` | Before macOS 27, `'instant'` keeps the swipe from macOS and switches Space past the last window once your fingers lift. `'native'` passes the whole swipe to macOS, so a full, quick swipe can both focus and switch Space. On macOS 27+, both settings use native mode. |
-| `vertical` | `false` | Swipes up and down focus the windows below and above too, before Mission Control and App Exposé. They always go the `'native'` way. |
 
 </div>
 
@@ -546,18 +438,13 @@ environment `exec-and-forget` gets.
 | Key | Runs |
 |---|---|
 | `startup` | Once, after dinky has read the windows and displays. |
-| `workspace-changing` | When a dinky switch starts, before it lands, and again when a burst of switches changes the target. |
-| `workspace-changed` | When a display's workspace changes, or a switch gives up. With `follow-space-order`, also when a reorder renumbers a display's workspaces, even if the number it shows stays the same, so a bar listing workspaces redraws. |
+| `workspace-changed` | When a display's workspace changes. |
 | `focus-changed` | When focus changes, debounced 50 ms. |
 | `focused-display-changed` | When focus moves to another display: a window there takes focus, or `focus-monitor` or a workspace switch focuses an empty one. Debounced 50 ms. Sets `DINKY_DISPLAY` and `DINKY_PREV_DISPLAY`, numbered as `list-monitors` numbers them. `move-mouse monitor-lazy-center` here makes the cursor follow focus, as AeroSpace's `on-focused-monitor-changed` does. |
 | `mode-changed` | When the binding mode changes, including back to `main` when the config reloads. Sets `DINKY_MODE` and `DINKY_PREV_MODE`. |
-| `display-changed` | When a display connects or disconnects, once the displays have settled and dinky has moved the workspaces to them, about a second later. Sets `DINKY_DISPLAYS` and `DINKY_PREV_DISPLAYS`, how many displays there are now and were before. |
+| `display-changed` | When a display connects or disconnects, once dinky has moved the workspaces to the displays now connected. Sets `DINKY_DISPLAYS` and `DINKY_PREV_DISPLAYS`, how many displays there are now and were before. |
 
 </div>
-
-During a dinky switch, `workspace-changed` reports the destination or where the switch
-gives up, not intermediate Spaces. A reorder during the switch is included in that
-final notification.
 
 ## `[[rules]]`
 
