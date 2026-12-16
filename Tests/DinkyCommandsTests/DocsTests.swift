@@ -10,17 +10,22 @@ struct DocsTests {
         return try! String(contentsOf: url, encoding: .utf8)
     }()
 
-    /// The contents of every `backticked` span in `text`.
+    /// The contents of every `backticked` span and `<code>` element in `text`. A table cell writes code that has a
+    /// `|` in it as `<code>`, with `&#124;` for the pipe, since kramdown keeps the backslash of `\|` in a code span.
     private static func spans(_ text: some StringProtocol) -> [String] {
-        text.split(separator: "`", omittingEmptySubsequences: false).enumerated().filter { $0.offset % 2 == 1 }.map { String($0.element) }
+        let backticked = text.split(separator: "`", omittingEmptySubsequences: false).enumerated().filter { $0.offset % 2 == 1 }.map { String($0.element) }
+        let elements = String(text).matches(of: #/<code>(.*?)</code>/#).map { match in
+            [("&#124;", "|"), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")].reduce(String(match.1)) { $0.replacing($1.0, with: $1.1) }
+        }
+        return backticked + elements
     }
 
     @Test func `Command table lists every command`() {
         // The first table's rows, up to the first line that isn't one.
         let rows = Self.commands.split(separator: "\n").drop { !$0.hasPrefix("|") }.prefix { $0.hasPrefix("|") }
         let names = rows.flatMap { row in
-            // Cells split at unescaped pipes; `\|` separates alternatives inside a command.
-            let firstCell = row.replacing("\\|", with: "").split(separator: "|", omittingEmptySubsequences: false)[1]
+            // Cells split at pipes; a command's alternatives are `&#124;` inside `<code>`.
+            let firstCell = row.split(separator: "|", omittingEmptySubsequences: false)[1]
             return Self.spans(firstCell).map { String($0.prefix { $0 != " " }) }
         }
         #expect(!names.isEmpty)
