@@ -21,7 +21,7 @@ first switch to an empty workspace and launch TextEdit within 300 ms, before the
 """
 from collections import Counter
 from dataclasses import dataclass, field
-import argparse, json, os, random, subprocess, sys, time
+import argparse, json, os, random, subprocess, sys, tempfile, time
 
 APPS = {"com.apple.TextEdit", "com.apple.finder", "com.apple.Safari"}
 MIN_WINDOWS, MAX_WINDOWS = 3, 8
@@ -177,6 +177,242 @@ if args[1] == "cmdtab" {
 }
 """
 TEXTEDIT = "com.apple.TextEdit"
+HELPER_APP = os.path.expanduser("~/Applications/DinkyFuzzHelper.app")
+HELPER_IDENTITY = os.environ.get("DINKY_HELPER_IDENTITY", "Apple Development: Mikkel Malmberg (VAW8MWER4W)")
+HELPER_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>DinkyFuzzHelper</string>
+  <key>CFBundleIdentifier</key><string>com.brnbw.dinky.fuzzhelper</string>
+  <key>CFBundleName</key><string>DinkyFuzzHelper</string>
+  <key>CFBundleDisplayName</key><string>DinkyFuzzHelper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+"""
+HELPER_SOURCE = """
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+var outPath: String? = nil
+var statusPath: String? = nil
+var outLines: [String] = []
+
+func log(_ message: String) {
+    outLines.append(message)
+    print(message)
+}
+
+func finish(_ code: Int32) -> Never {
+    let text = outLines.joined(separator: "\\n") + (outLines.isEmpty ? "" : "\\n")
+    if let p = outPath { try? text.write(toFile: p, atomically: true, encoding: .utf8) }
+    if let p = statusPath { try? "\\(code)\\n".write(toFile: p, atomically: true, encoding: .utf8) }
+    exit(code)
+}
+
+func fail(_ message: String) -> Never {
+    outLines.append(message)
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    finish(1)
+}
+
+func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
+func app(_ id: String) -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: id).first }
+func attribute(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success ? value : nil
+}
+func children(_ e: AXUIElement) -> [AXUIElement] { attribute(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+func dockLists() -> [AXUIElement] {
+    guard AXIsProcessTrusted() else { fail("not trusted for Accessibility") }
+    guard let dock = app("com.apple.dock") else { fail("the Dock is not running") }
+    return children(AXUIElementCreateApplication(dock.processIdentifier)).filter {
+        attribute($0, kAXRoleAttribute) as? String == "AXList"
+    }
+}
+func tab() {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: down)!
+        e.flags = .maskCommand
+        e.post(tap: .cghidEventTap)
+        usleep(40_000)
+    }
+}
+func command(_ down: Bool) {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: down)!
+    e.type = .flagsChanged
+    e.flags = down ? .maskCommand : []
+    e.post(tap: .cghidEventTap)
+    usleep(60_000)
+}
+func landed(_ id: String) {
+    for _ in 0..<40 where front() != id { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    if front() != id { fail("\\(id) did not become frontmost (frontmost: \\(front()))") }
+}
+
+var args = Array(CommandLine.arguments.dropFirst())
+while args.count >= 2 && (args[0] == "--out" || args[0] == "--status") {
+    if args[0] == "--out" { outPath = args[1] } else { statusPath = args[1] }
+    args.removeFirst(2)
+}
+if args.isEmpty { finish(0) }
+let cmd = args[0]
+
+if cmd == "probe" {
+    let prompt = args.contains("--prompt")
+    if prompt {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+        _ = CGRequestPostEventAccess()
+    }
+    let ax = AXIsProcessTrusted()
+    let post = CGPreflightPostEventAccess()
+    log("AX=\\(ax) Post=\\(post)")
+    finish((ax && post) ? 0 : 2)
+} else if cmd == "front" {
+    log(front())
+    finish(0)
+} else if cmd == "cmdtab" {
+    guard args.count >= 2 else { fail("usage: cmdtab <bundle-id>") }
+    let target = args[1]
+    guard let name = app(target)?.localizedName else { fail("\\(target) is not running") }
+    if front() == target { fail("\\(target) is already frontmost") }
+    command(true)
+    tab()
+    usleep(300_000)
+    var tabs = 1
+    if let list = dockLists().first(where: { attribute($0, kAXSubroleAttribute) as? String == "AXProcessSwitcherList" }) {
+        let titles = children(list).map { attribute($0, kAXTitleAttribute) as? String ?? "" }
+        guard let i = titles.firstIndex(of: name), i > 0 else { command(false); fail("\\(name) not in switcher \\(titles)") }
+        for _ in 1..<i { tab() }
+        tabs = i
+        log("switcher \\(titles)")
+    } else {
+        log("no switcher list exposed: one Tab")
+    }
+    usleep(150_000)
+    command(false)
+    landed(target)
+    log("Cmd-Tab x\\(tabs) to \\(name)")
+    finish(0)
+} else if cmd == "dock" {
+    guard args.count >= 2 else { fail("usage: dock <bundle-id>") }
+    let target = args[1]
+    guard let name = app(target)?.localizedName else { fail("\\(target) is not running") }
+    let items = dockLists().filter { attribute($0, kAXSubroleAttribute) as? String != "AXProcessSwitcherList" }
+        .flatMap(children)
+    guard let item = items.first(where: {
+        attribute($0, kAXSubroleAttribute) as? String == "AXApplicationDockItem" && attribute($0, kAXTitleAttribute) as? String == name
+    }) ?? items.first(where: { attribute($0, kAXTitleAttribute) as? String == name }),
+          let p = attribute(item, kAXPositionAttribute), let s = attribute(item, kAXSizeAttribute) else { fail("no Dock tile for \\(name)") }
+    var origin = CGPoint.zero, size = CGSize.zero
+    AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+    AXValueGetValue(s as! AXValue, .cgSize, &size)
+    let centre = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+    let click: [(CGEventType, useconds_t)] = [(.mouseMoved, 150_000), (.leftMouseDown, 80_000), (.leftMouseUp, 0)]
+    for (type, pause) in click {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: centre, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(pause)
+    }
+    landed(target)
+    log("Dock click on \\(name) at \\(Int(centre.x)),\\(Int(centre.y))")
+    finish(0)
+} else if cmd == "mouse" {
+    if args.count < 3 {
+        let p = CGEvent(source: nil)!.location
+        log("\\(Int(p.x)) \\(Int(p.y))")
+        finish(0)
+    }
+    let x = Double(args[1])!, y = Double(args[2])!
+    let steps = args.count > 3 ? Int(args[3])! : 1
+    let from = CGEvent(source: nil)!.location
+    for i in 1...steps {
+        let t = Double(i) / Double(steps)
+        let p = CGPoint(x: from.x + (x - from.x) * t, y: from.y + (y - from.y) * t)
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+        usleep(10_000)
+    }
+    finish(0)
+} else if cmd == "drag" {
+    guard args.count >= 5 else { fail("usage: drag x1 y1 x2 y2") }
+    let a = args.dropFirst().compactMap { Double($0) }
+    let (from, to) = (CGPoint(x: a[0], y: a[1]), CGPoint(x: a[2], y: a[3]))
+    func post(_ type: CGEventType, _ p: CGPoint) {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+    }
+    post(.mouseMoved, from); usleep(100_000)
+    post(.leftMouseDown, from); usleep(100_000)
+    for i in 1...20 {
+        let t = Double(i) / 20
+        post(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)); usleep(16_000)
+    }
+    usleep(200_000)
+    post(.leftMouseUp, to)
+    finish(0)
+} else if cmd == "keys" {
+    guard args.count >= 2 else { fail("usage: keys left|right [count]") }
+    let key: CGKeyCode = args[1] == "left" ? 123 : 124
+    let count = args.count > 2 ? (Int(args[2]) ?? 1) : 1
+    for _ in 0..<count {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
+            event.flags = [.maskControl, .maskSecondaryFn]
+            event.post(tap: .cghidEventTap)
+            usleep(50_000)
+        }
+    }
+    finish(0)
+} else {
+    fail("unknown command: \\(cmd)")
+}
+"""
+
+
+def build_helper_app(app_path=HELPER_APP, identity=HELPER_IDENTITY):
+    """Builds and signs DinkyFuzzHelper.app so LaunchServices attributes TCC prompts to its own bundle ID."""
+    binary = os.path.join(app_path, "Contents", "MacOS", "DinkyFuzzHelper")
+    src = os.path.join(app_path, "Contents", "Resources", "source.swift")
+    plist = os.path.join(app_path, "Contents", "Info.plist")
+    if os.path.exists(binary) and os.path.exists(src) and open(src).read() == HELPER_SOURCE:
+        return app_path
+    os.makedirs(os.path.dirname(binary), exist_ok=True)
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    with open(plist, "w") as f: f.write(HELPER_PLIST)
+    with open(src, "w") as f: f.write(HELPER_SOURCE)
+    subprocess.run(["swiftc", "-O", src, "-o", binary], check=True)
+    sign = subprocess.run(["codesign", "--force", "--sign", identity, app_path], capture_output=True, text=True)
+    if sign.returncode != 0:
+        subprocess.run(["codesign", "--force", "--sign", "-", app_path], check=True)
+    return app_path
+
+
+def run_helper_app(args, app_path=HELPER_APP, timeout=20):
+    """Runs DinkyFuzzHelper.app via `open -W -n -a`, returning (exit_code, output)."""
+    build_helper_app(app_path)
+    with tempfile.TemporaryDirectory(prefix="dinky-helper-") as tmp:
+        out_path, status_path = os.path.join(tmp, "out.txt"), os.path.join(tmp, "status.txt")
+        cmd = ["open", "-W", "-n", "-a", app_path, "--args", "--out", out_path, "--status", status_path,
+               *(str(a) for a in args)]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, "(helper timed out)"
+        if os.path.exists(out_path):
+            with open(out_path) as f: output = f.read().strip()
+        else:
+            output = res.stderr.strip()
+        if os.path.exists(status_path):
+            with open(status_path) as f: raw = f.read().strip()
+            code = int(raw) if raw.lstrip("-").isdigit() else 1
+        else:
+            code = 1
+        return code, output
 
 
 class Fuzzer:
@@ -882,22 +1118,46 @@ class VirtualFuzzer(Fuzzer):
         w = next((w for w in s["windows"] if w["id"] == s["focused"]), None)
         if w: self.recent[w["pid"]] = w["id"]
 
+    def helper(self, *args, record=True):
+        if record:
+            self.history.append("DinkyFuzzHelper " + " ".join(str(a) for a in args))
+        code, output = run_helper_app(args)
+        if code != 0 and record and output:
+            self.history.append(f"(helper exit {code}: {output})")
+        return code == 0, output
+
     def front(self):
         """The frontmost app's bundle id, unrecorded."""
+        if self.host_safe:
+            _, out = self.helper("front", record=False)
+            return out.strip()
         try:
             return subprocess.run([self.tool(SWITCH, SWITCH_SOURCE), "front"], capture_output=True, text=True,
                                   timeout=10).stdout.strip()
         except subprocess.TimeoutExpired:
             return ""
 
+    def mouse(self, s):
+        if not self.host_safe: return super().mouse(s)
+        ws = [w for w in self.visible(s) if w["live-frame"]]
+        if ws and self.rng.random() < 0.5:
+            f = self.rng.choice(ws)["live-frame"]
+            x, y = int(f[0] + f[2] * self.rng.uniform(0.2, 0.8)), int(f[1] + f[3] * self.rng.uniform(0.2, 0.8))
+            return self.helper("mouse", x, y, self.rng.choice([1, 5, 20]))[0]
+        _, out = self.helper("mouse", record=False)
+        parts = out.split()
+        x, y = (int(parts[0]), int(parts[1])) if len(parts) == 2 else (500, 400)
+        return self.helper("mouse", x + self.rng.randint(-4, 4), y + self.rng.randint(-4, 4))[0]
+
     def direct(self, s, how, pid, at_front):
         """Activates TextEdit as a hand does, by Cmd-Tab or a Dock click. macOS only activates an app that is not
         frontmost, so when TextEdit is, Cmd-Tab to Finder first (it has no windows in virtual runs, so nothing
         follows) and read the state again; with `at_front`, a Dock click goes to the frontmost TextEdit as is."""
-        self.tool(SWITCH, SWITCH_SOURCE)
+        if not self.host_safe: self.tool(SWITCH, SWITCH_SOURCE)
+        switch_run = (lambda *a: self.helper(*a)[0]) if self.host_safe else (lambda *a: self.run(SWITCH, *a))
         intent = Intent(here=None, activate=pid, direct=how, start=s)
         if self.front() == TEXTEDIT and not (how == "dock" and at_front):
-            if not self.run(SWITCH, "cmdtab", "com.apple.finder"): return intent, False
+            if not switch_run("cmdtab", "com.apple.finder"): return intent, False
             time.sleep(0.8)
             away = self.state()
             if away is None: return intent, False
@@ -912,7 +1172,7 @@ class VirtualFuzzer(Fuzzer):
         intent.among, intent.target = expected
         self.history.append(f"{how} from workspace {active(s)}: expect workspace {'/'.join(map(str, sorted(intent.among)))}, "
                             f"focus {intent.target or 'any shown TextEdit window'}")
-        return intent, self.run(SWITCH, how, TEXTEDIT)
+        return intent, switch_run(how, TEXTEDIT)
 
     def action(self, s, step, last=False):
         # Always exercise parking, activation from an empty workspace, move and disable/rescue.
@@ -1120,7 +1380,13 @@ if __name__ == "__main__":
     modes.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
     parser.add_argument("--quick-launch", action="store_true", help="probe TextEdit activation within 300 ms (--virtual only)")
     parser.add_argument("--host-safe", action="store_true", help="only open and close harness TextEdit docs under /tmp/dinky-fuzz (--virtual only)")
+    parser.add_argument("--probe-helper", action="store_true", help="build/launch DinkyFuzzHelper.app to check Accessibility and PostEvent access")
+    parser.add_argument("--prompt", action="store_true", help="with --probe-helper, trigger macOS permission prompts")
     args = parser.parse_args()
+    if args.probe_helper:
+        code, out = run_helper_app(["probe", *(["--prompt"] if args.prompt else [])])
+        if out: print(out)
+        sys.exit(code)
     if args.quick_launch and not args.virtual: parser.error("--quick-launch requires --virtual")
     if args.host_safe and not args.virtual: parser.error("--host-safe requires --virtual")
     if args.steps < 1: parser.error("steps must be positive")

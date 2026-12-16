@@ -524,3 +524,35 @@ class VirtualProperties(unittest.TestCase):
         with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
             runner.setup()
         run.assert_not_called()
+
+    def test_host_safe_uses_helper_app_for_direct_switches_and_mouse(self):
+        away = on(pair(), 2)
+        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner.owned = {11, 12}
+        runner.state = Mock(return_value=away)
+        runner.recent = {7: 12}
+        with patch.object(fuzz, "run_helper_app", side_effect=[(0, "Cmd-Tab x1 to Finder"), (0, "Cmd-Tab x1 to TextEdit")]) as run_h:
+            intent, ok = runner.direct(away, "cmdtab", 7, False)
+        self.assertTrue(ok)
+        self.assertEqual([("cmdtab", "com.apple.finder"), ("cmdtab", fuzz.TEXTEDIT)], [c[0][0] for c in run_h.call_args_list])
+        self.assertEqual((frozenset({1}), 12, "cmdtab"), (intent.among, intent.target, intent.direct))
+
+        with patch.object(fuzz, "run_helper_app", return_value=(0, "500 400")) as run_h:
+            self.assertTrue(runner.mouse(away))
+        self.assertEqual("mouse", run_h.call_args_list[-1][0][0][0])
+
+    def test_run_helper_app_invokes_open_and_reads_status_and_output(self):
+        def fake_open(cmd, **kwargs):
+            out_path = cmd[cmd.index("--out") + 1]
+            status_path = cmd[cmd.index("--status") + 1]
+            with open(out_path, "w") as f: f.write("AX=true Post=true\n")
+            with open(status_path, "w") as f: f.write("0\n")
+            return Mock(returncode=0, stdout="", stderr="")
+
+        with patch.object(fuzz, "build_helper_app", return_value="/tmp/Fake.app"), \
+             patch.object(fuzz.subprocess, "run", side_effect=fake_open) as sub_run:
+            code, out = fuzz.run_helper_app(["probe", "--prompt"], app_path="/tmp/Fake.app")
+        self.assertEqual((0, "AX=true Post=true"), (code, out))
+        cmd = sub_run.call_args[0][0]
+        self.assertEqual(["open", "-W", "-n", "-a", "/tmp/Fake.app", "--args"], cmd[:6])
+        self.assertEqual(["probe", "--prompt"], cmd[-2:])
