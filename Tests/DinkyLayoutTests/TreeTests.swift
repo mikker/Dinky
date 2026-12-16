@@ -212,6 +212,14 @@ struct FixedLayoutTests {
         #expect(ws.layout().frames[4] == rect(600, 450, 600, 450), "the reserved cell is still there")
     }
 
+    @Test func `A layout command for another window changes its container and keeps the focus`() {
+        var ws = workspace(4, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 1, columns: 2, expand: .accordion))
+        ws.focus(1)
+        ws.setLayout(.accordion, .vertical, of: 3)
+        #expect(shape(ws.root) == "h[v[1] v[av[2 3 4]]]")
+        #expect(ws.focused == 1)
+    }
+
     @Test func `Reorienting the overflow accordion keeps the template`() {
         var ws = workspace(4, bounds: rect(0, 0, 1200, 900), algorithm: .fixed(rows: 1, columns: 2, expand: .accordion))
         ws.focus(3)

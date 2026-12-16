@@ -96,15 +96,13 @@ extension Coordinator {
         return WorkspaceLayoutName.describing(algorithm).rawValue
     }
 
-    /// Runs a command on the tree of a window (the focused one by default), focused in that tree, and applies
-    /// what changed. Nil if the window is not tiled.
+    /// Runs a command on the tree of a window (the focused one by default) and applies what changed. The tree's
+    /// focus is left alone: it follows macOS's, so a command that moved it would be laid out twice, once for it
+    /// and once when the focus is synced back. Nil if the window is not tiled.
     func command<T>(on id: WindowID? = nil, _ change: (inout Workspace) -> T) -> T? {
         let id = id ?? effectiveFocusedWindow
         guard let key = placements[id]?.space else { return nil }
-        let result = edit(key) {
-            $0.focus(id)
-            return change(&$0)
-        }
+        let result = edit(key, change)
         flush()
         return result
     }

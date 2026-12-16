@@ -421,15 +421,15 @@ public struct Workspace: Equatable, Sendable {
     /// Set the orientation of the focused window's parent container, and remember that it was chosen.
     public mutating func setOrientation(_ orientation: ContainerOrientation) { setLayout(nil, orientation) }
 
-    /// Set the mode, the orientation or both of the focused window's parent container, then tidy the tree once,
-    /// so the container is not merged into its parent halfway. With `autoOrientAccordions`, a container becoming
-    /// an accordion turns `auto` unless a command chose its orientation, and remembers its previous orientation
-    /// so switching back to tiles restores it.
-    public mutating func setLayout(_ mode: LayoutMode?, _ orientation: ContainerOrientation?) {
+    /// Set the mode, the orientation or both of the parent container of `window` (the focused one by default),
+    /// then tidy the tree once, so the container is not merged into its parent halfway. Focus stays where it is.
+    /// With `autoOrientAccordions`, a container becoming an accordion turns `auto` unless a command chose its
+    /// orientation, and remembers its previous orientation so switching back to tiles restores it.
+    public mutating func setLayout(_ mode: LayoutMode?, _ orientation: ContainerOrientation?, of window: WindowID? = nil) {
         isFullscreen = false
         if isMasterTree { return setStackLayout(mode, orientation) }
         // The strip itself stays a row of columns; a window alone in its column has no container to change.
-        guard let focused, let path = root.path(of: focused), !(isScrolling && path.count == 1) else { return }
+        guard let window = window ?? focused, let path = root.path(of: window), !(isScrolling && path.count == 1) else { return }
         root.modify(at: Array(path.dropLast())) { c in
             if let mode {
                 if mode == .accordion, c.mode != .accordion, orientation == nil, autoOrientAccordions, !c.orientationChosen {
@@ -448,7 +448,7 @@ public struct Workspace: Equatable, Sendable {
             }
         }
         normalize()
-        reveal(focused)
+        if let focused { reveal(focused) }
     }
 
     /// Toggle fullscreen for the focused window. The tree is not changed.

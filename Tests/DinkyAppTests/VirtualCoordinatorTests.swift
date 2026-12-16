@@ -1484,6 +1484,26 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.refocusTarget(leaving: n.id, space: 3) == .window(w.id))
     }
 
+    /// Fuzz seed 17: `layout accordion --window-id` for a window that is not focused laid the accordion out with
+    /// that window on top, and once macOS's focus was synced back to the tree, laid it out again, idle.
+    @Test func aLayoutCommandForAnotherWindowKeepsTheFocusedOne() throws {
+        let f = try Fixture()
+        let a = f.makeWindow(id: 1, frame: CGRect(x: 0, y: 24, width: 600, height: 776))
+        let b = f.makeWindow(id: 2, frame: CGRect(x: 600, y: 24, width: 600, height: 776))
+        f.addTiled(a, to: 1)
+        f.addTiled(b, to: 1)
+        f.coordinator.edit(1) { $0.focus(b.id) }
+        f.appliedLayouts.removeAll()
+
+        f.coordinator.command(on: a.id) { $0.setLayout(.accordion, nil, of: a.id) }
+
+        #expect(f.coordinator.layoutName(of: a.id).hasSuffix("accordion"))
+        #expect(f.coordinator.workspaces[1]?.focused == b.id)
+        let applied = try #require(f.appliedLayouts.last)
+        #expect(applied.layout.order.first == b.id, "the focused window stays on top of the accordion")
+        #expect(applied.layout == f.coordinator.workspaces[1]?.layout())
+    }
+
     @Test func nativeSpacesLeaveAnEmptySpaceToMacOS() {
         let display = Display(uuid: "native", id: 1, frame: CGRect(x: 0, y: 0, width: 1200, height: 800),
                               visibleArea: CGRect(x: 0, y: 24, width: 1200, height: 776), isMain: true,

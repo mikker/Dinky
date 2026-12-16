@@ -368,7 +368,7 @@ enum Dispatcher {
             coordinator.setFloating(id, name == .floating)
         default:
             if floating { coordinator.setFloating(id, false) }
-            coordinator.command(on: id) { $0.setLayout(name.mode, name.orientation) }
+            coordinator.command(on: id) { $0.setLayout(name.mode, name.orientation, of: id) }
         }
         return .ok("layout \(name.rawValue)")
     }
