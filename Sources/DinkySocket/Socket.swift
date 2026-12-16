@@ -15,12 +15,7 @@ public final class SocketServer {
     private let queue = DispatchQueue(label: "dinky.socket")
 
     /// `handle` runs on the main queue. Replaces a stale socket at the supplied path.
-    public convenience init?(path: String, handle: @escaping (String) -> Reply) {
-        self.init(path: path, handleAsync: { line, finish in finish(handle(line)) })
-    }
-
-    /// Called on main. Finish once on main, either inline or after asynchronous work.
-    public init?(path: String, handleAsync: @escaping (String, @escaping (Reply) -> Void) -> Void) {
+    public init?(path: String, handle: @escaping (String) -> Reply) {
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0, withAddress(path, { Darwin.bind(fd, $0, $1) }) == 0, listen(fd, 8) == 0 else {
@@ -29,34 +24,21 @@ public final class SocketServer {
             return nil
         }
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
+        source.setEventHandler {
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
+            defer { close(client) }
             configureSocket(client, receiveTimeout: 2)
-            let line: String
+            let reply: Reply
             do {
-                line = try readAll(client).trimmingCharacters(in: .whitespacesAndNewlines)
+                let line = try readAll(client).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Empty connections include appIsRunning probes, not commands.
+                guard !line.isEmpty else { return }
+                reply = DispatchQueue.main.sync { handle(line) }
             } catch {
-                sendReply(.error(String(describing: error)), to: client)
-                return
+                reply = .error(String(describing: error))
             }
-            // Empty connections include appIsRunning probes, not commands.
-            guard !line.isEmpty else { close(client); return }
-
-            // Keep one request in flight. Leave other connections in the bounded listen backlog.
-            source.suspend()
-            DispatchQueue.main.async {
-                var finished = false
-                handleAsync(line) { reply in
-                    guard !finished else { return }
-                    finished = true
-                    self.queue.async {
-                        sendReply(reply, to: client)
-                        self.source.resume()
-                    }
-                }
-            }
+            try? writeAll(client, (reply.ok ? "ok\n" : "error\n") + reply.text)
         }
         source.setCancelHandler {
             close(fd)
@@ -66,11 +48,6 @@ public final class SocketServer {
     }
 
     public func stop() { source.cancel() }
-}
-
-private func sendReply(_ reply: Reply, to client: Int32) {
-    defer { close(client) }
-    try? writeAll(client, (reply.ok ? "ok\n" : "error\n") + reply.text)
 }
 
 public func appIsRunning(path: String) -> Bool {
