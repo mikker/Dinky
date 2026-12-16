@@ -78,7 +78,10 @@ to the signature, so ad-hoc builds lose it on every rebuild.
 ## First run
 
 dinky writes `~/.config/dinky/dinky.toml` and asks for Accessibility. There are
-no desktops to set up: the workspaces are dinky's own.
+no desktops to set up: the workspaces are dinky's own. On macOS 27.3 or later,
+Choose Apps is not enough: without access to all apps dinky can't tile or use
+key bindings. If dinky loses its access, it pauses, says so in the menu and
+shows the steps again, then carries on once access is back, without a relaunch.
 
 The menu bar shows the current workspace. Its menu has the everyday commands
 (workspaces, focus, move, join, resize, layout, displays and modes), each with

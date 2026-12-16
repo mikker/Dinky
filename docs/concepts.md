@@ -96,6 +96,9 @@ brings Finder's desktop to the front with no Finder window open. A later key, cl
 focus command or workspace switch takes precedence; dragging and merging tabs does not
 pull focus back. Another app's key window, or a key window on the original display,
 is left alone. Empty workspaces and native full-screen Spaces have no tile to focus.
+When the last window of a workspace closes or is minimized, or you switch to an
+empty one, the keyboard goes to the empty desktop, never to a window on a hidden
+workspace.
 
 The input snapshot is taken when the departure is observed. A minimize that macOS
 redirects to the app's window on another display is left alone: a late minimize

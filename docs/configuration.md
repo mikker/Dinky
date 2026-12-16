@@ -330,7 +330,7 @@ else to `[borders]`'s `active-width` (or `width`).
 All supplied selectors must match; the **last matching rule wins**. With no match,
 document windows keep their borders. Global `[borders].enabled = false` and
 `exclude-apps` always veto per-window enabling. Rules cannot add borders to
-non-document windows or otherwise change the usual visibility/Space checks.
+non-document windows or otherwise change the usual visibility checks.
 
 ```toml
 [[borders.rules]]
@@ -391,13 +391,15 @@ including when you follow a window with `move-window-to-workspace --follow`.
 
 Drag a tiled window's edge to resize it; the other tiles make room, and in the
 scrolling layout its column takes the new width. Drag the window itself and
-drop it on another tile to swap the two; dropped anywhere else, it goes back.
+drop it on another tile to swap the two. Dropped on another display, it moves to
+the workspace showing there, which takes focus, and joins its layout as a new
+window would. Dropped anywhere else, it goes back.
 In the scrolling layout, swapping keeps each column's width in place.
 With `split-trigger = 'hold'`, hold it still over a tile for `split-delay-ms`
 before dropping, or with a key like `split-trigger = 'ctrl'`, hold that key,
 and it splits that tile instead: the outline shrinks to the half the pointer is
-in, left, right, top or bottom, and the window lands there. The fixed, master
-and scrolling layouts only swap.
+in, left, right, top or bottom, and the window lands there, on another display
+too. The fixed, master and scrolling layouts only swap.
 While dinky is off, dragging neither swaps nor resizes tiles and shows no drop
 outlines.
 
@@ -464,8 +466,8 @@ folders opened from the Desktop tile normally. Rules run once, after that wait;
 fixed-size windows still float. A `layout floating` or `layout tiling` command
 during the wait is remembered and takes precedence over the rule's layout choice.
 
-New windows open on the focused display, whichever display the app picked. A
-rule that moves the window, such as `move-window-to-workspace`, decides where
+A new window joins the workspace showing on the display the app opened it on.
+A rule that moves the window, such as `move-window-to-workspace`, decides where
 it goes instead.
 
 <div class="wide-table" markdown="1">
