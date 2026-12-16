@@ -81,7 +81,7 @@ extension Coordinator {
     }
 
     private func crossMonitorDestination(for window: Window, from originKey: UInt64) -> (display: Display, key: UInt64)? {
-        guard let originDisplay = display(forWorkspace: originKey),
+        guard let originDisplay = virtualWorkspaces.display(for: originKey),
               let targetDisplay = dragTargetDisplay(for: window),
               targetDisplay.uuid != originDisplay.uuid,
               let targetKey = virtualWorkspaces.current(on: targetDisplay) else { return nil }

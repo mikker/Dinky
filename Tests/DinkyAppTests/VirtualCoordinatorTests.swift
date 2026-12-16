@@ -668,11 +668,11 @@ struct VirtualCoordinatorTests {
         )
         let f = try Fixture(windows: [w1], workspaceCount: 4)
         #expect(f.displayModel.display(containingSpace: 1) == nil)
-        #expect(f.coordinator.display(forWorkspace: 1)?.uuid == f.displayA.uuid)
-        #expect(f.coordinator.display(forWorkspace: 2)?.uuid == f.displayA.uuid)
-        #expect(f.coordinator.visibleWorkspaceKeys == [1])
-        #expect(f.coordinator.isWorkspaceVisible(1))
-        #expect(!f.coordinator.isWorkspaceVisible(2))
+        #expect(f.virtualWorkspaces.display(for: 1)?.uuid == f.displayA.uuid)
+        #expect(f.virtualWorkspaces.display(for: 2)?.uuid == f.displayA.uuid)
+        #expect(f.virtualWorkspaces.visibleKeys == [1])
+        #expect(f.virtualWorkspaces.visibleKeys.contains(1))
+        #expect(!f.virtualWorkspaces.visibleKeys.contains(2))
 
         // Tracking a pre-placed tiled window admits it to logical key 1 (not Space 900).
         f.coordinator.placements[w1.id] = Placement(floating: false, space: nil)

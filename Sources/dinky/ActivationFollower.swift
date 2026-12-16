@@ -247,12 +247,12 @@ private func followVirtualActivation(of app: NSRunningApplication, direct: Bool,
           follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
     let pid = app.processIdentifier
     func present(confirmed: Window.Identity? = nil) {
-        let before = coordinator.visibleWorkspaceKeys
+        let before = coordinator.virtualWorkspaces.visibleKeys
         coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier, confirmed: confirmed,
                                             main: { mainWindowID(of: pid) },
                                             ordered: { normalWindows(of: pid, [.optionAll]) })
         // Activation follows present directly, bypassing the workspace command hook.
-        if coordinator.visibleWorkspaceKeys != before { virtualGate.interrupt(at: uptime()) }
+        if coordinator.virtualWorkspaces.visibleKeys != before { virtualGate.interrupt(at: uptime()) }
     }
     if direct { return present() }
 
