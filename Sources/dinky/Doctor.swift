@@ -71,9 +71,14 @@ func runDoctor(_ args: [String]) -> Int32 {
     let tilers = runningOtherTilers()
     tilers.isEmpty ? ok("no other tiling window manager is running") : warn(otherTilersWarning(tilers))
 
-    ok(AXIsProcessTrusted() ? "this terminal has Accessibility (the app needs its own grant)" : "this terminal has no Accessibility grant; only the app needs one")
     if let reply = sendToApp("list-monitors --focused --format '%{monitor-name}'"), reply.ok {
         ok("app is running, focused display: \(reply.text)")
+        // The app's own grant, not this terminal's: on macOS 27.3 only the app can tell chosen apps from all.
+        let state = sendToApp("debug-state").flatMap { $0.ok ? $0.text.data(using: .utf8) : nil }
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if let status = Access.doctorStatus(state?["accessibility"] as? String, os: os) {
+            status.error ? fail(status.message) : ok(status.message)
+        }
     } else {
         warn("app is not running (\(socketPath))")
     }

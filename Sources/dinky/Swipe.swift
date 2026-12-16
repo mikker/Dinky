@@ -151,7 +151,7 @@ extension SwipeFocus.Context {
                 SpaceDragGesture.cancel()
                 return nil
             }
-            guard AppState.shared.enabled, !MissionControl.shared.active,
+            guard AppState.shared.running, !MissionControl.shared.active,
                   let display = AppState.shared.displays.displays.first(where: { $0.frame.contains(point) }),
                   SpaceSwitcher.shared.target(on: display.uuid) == nil,
                   dinky_current_space_id(display.uuid as CFString) == display.currentSpaceID,
@@ -163,7 +163,7 @@ extension SwipeFocus.Context {
             guard AppState.shared.displays.displays.contains(where: { $0.uuid == token.display }) else { return nil }
             return .init(display: token.display, space: dinky_current_space_id(token.display as CFString),
                          switching: SpaceSwitcher.shared.target(on: token.display) != nil,
-                         enabled: AppState.shared.enabled, missionControl: MissionControl.shared.active)
+                         enabled: AppState.shared.running, missionControl: MissionControl.shared.active)
         },
         focus: { token, direction in
             guard let coordinator = AppState.shared.coordinator,

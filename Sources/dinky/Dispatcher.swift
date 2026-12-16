@@ -94,7 +94,7 @@ enum Dispatcher {
            let reply = VirtualCommand.run(command, window: window, spaces: spaces,
                                           displays: { app.displays.displays }, focusedDisplay: { app.displays.focusedDisplay() },
                                           focusedWindow: focusedWindowID, identity: virtualIdentity,
-                                          present: app.enabled ? app.presentVirtualChange : nil) {
+                                          present: app.running ? app.presentVirtualChange : nil) {
             return reply
         }
         switch command {
@@ -186,8 +186,8 @@ enum Dispatcher {
             let names = state.config.modes.keys.sorted()
             return .ok((names.filter { $0 == "main" } + names.filter { $0 != "main" }).joined(separator: "\n"))
         case .debugState:
-            guard let coordinator = AppState.shared.coordinator else { return .error("tiling is not running") }
-            return .ok(coordinator.debugState())
+            guard let coordinator = AppState.shared.coordinator else { return .ok(debugStateBeforeTiling(access: Access.current())) }
+            return .ok(coordinator.debugState(access: Access.current()))
         case .execAndForget(let shell):
             exec(["/bin/sh", "-c", shell], env: env)
             return .ok("")

@@ -253,7 +253,7 @@ private func schedulePendingFollowPoll(pid: pid_t, name: String, originSpace: UI
             log("activate \(name): not followed, no window appeared")
             return
         }
-        guard AppState.shared.enabled, AppState.shared.config.followAppActivation.enabled else {
+        guard AppState.shared.running, AppState.shared.config.followAppActivation.enabled else {
             clearPendingFollow()
             return
         }
@@ -383,7 +383,7 @@ private func followVirtualActivation(of app: NSRunningApplication, direct: Bool,
     }
     guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow,
                                              emptyWorkspaceFocus: emptyWorkspaceFocus),
-          AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+          AppState.shared.running, app.isActive, !MissionControl.shared.active,
           follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
     let pid = app.processIdentifier
     func present(confirmed: Window.Identity? = nil) {
@@ -400,7 +400,7 @@ private func followVirtualActivation(of app: NSRunningApplication, direct: Bool,
     // infer intent from main-window or stacking order, only actual keyboard focus.
     let overview = MissionControl.shared.generation
     DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
-        guard AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+        guard AppState.shared.running, app.isActive, !MissionControl.shared.active,
               MissionControl.shared.generation == overview else { return }
         let focused = coordinator.readFocusedWindow()
         guard let identity = virtualGate.confirmedTarget(
@@ -442,7 +442,7 @@ func installActivationFollower() {
         clearPendingFollow()
         let name = app.localizedName ?? "?"
         let follow = AppState.shared.config.followAppActivation
-        guard AppState.shared.enabled, follow.enabled else { return }
+        guard AppState.shared.running, follow.enabled else { return }
         let isDirectSwitch = consumeDirectSwitchCommit(at: uptime(), bundleID: app.bundleIdentifier)
         guard follow.follows(bundleID: app.bundleIdentifier) else { return log("activate \(name): not followed, excluded by config") }
         guard uptime() >= pausedUntil else { return log("activate \(name): not followed, following is paused") }
@@ -463,7 +463,7 @@ func noteGoneWindows(in model: WindowModel) {
             if pid != 0 { lastGone = (pid, uptime()) }
         }
         guard event.change != .removed, let window = event.window, pendingFollow.entry != nil else { return }
-        let enabled = AppState.shared.enabled && AppState.shared.config.followAppActivation.enabled
+        let enabled = AppState.shared.running && AppState.shared.config.followAppActivation.enabled
         let spaceID = window.spaceID != 0 ? window.spaceID : dinky_window_space_id(window.id)
         switch pendingFollow.handleWindow(window, spaceID: spaceID, enabled: enabled,
                                           currentActivation: activations, now: uptime()) {

@@ -2,8 +2,9 @@ import AppKit
 import DinkyPrivate
 import ServiceManagement
 
-// First-run flow. Step 1 waits for Accessibility, which dinky needs to move windows and to install its
-// event tap. Then, each shown once, offers to turn off macOS's own "switch to a Space with open windows"
+// First-run flow. Step 1 waits for Accessibility (on macOS 27.3, System & App Protection Override for all
+// apps), which dinky needs to move windows and to install its event taps; the app comes back to it if that
+// access is lost. Then, each shown once, offers to turn off macOS's own "switch to a Space with open windows"
 // and explains manual desktop setup on systems without automatic Space lifecycle support.
 final class Onboarding: NSObject {
     private static let swooshAskedKey = "onboarding-asked-auto-swoosh"
@@ -11,15 +12,12 @@ final class Onboarding: NSObject {
     private var window: NSWindow?
     private var timer: Timer?
     private var onTrusted: () -> Void = {}
+    private var shownAccess: AccessLevel?
 
-    // Calls `onTrusted` once Accessibility is granted, right away if it already is.
+    // Calls `onTrusted` once dinky has the access it needs, right away if it already has.
     func run(onTrusted: @escaping () -> Void) {
         self.onTrusted = onTrusted
-        if isTrusted() { trusted() } else { showAccessibilityStep() }
-    }
-
-    private func isTrusted() -> Bool {
-        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): false] as CFDictionary)
+        waitForAccess { [weak self] in self?.trusted() }
     }
 
     private func trusted() {
@@ -29,19 +27,43 @@ final class Onboarding: NSObject {
 
     // MARK: Step 1, Accessibility
 
-    private func showAccessibilityStep() {
-        show(title: "dinky needs Accessibility",
-             text: "dinky moves and tiles windows through the Accessibility API. Turn dinky on under "
-                 + "Privacy & Security, Accessibility. This window moves on by itself once it is allowed.",
-             buttons: [button("Open Accessibility Settings", #selector(openAccessibility))])
+    /// Shows the access step until dinky has access to all apps, then calls `done`; right away if it has.
+    /// Polls once a second: granting needs no relaunch, and the step follows the access as it changes.
+    func waitForAccess(_ done: @escaping () -> Void) {
+        timer?.invalidate()
+        timer = nil
+        shownAccess = nil
+        if accessGranted() { return done() }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self, self.isTrusted() else { return }
+            guard let self, self.accessGranted() else { return }
             self.timer?.invalidate()
-            self.trusted()
+            self.timer = nil
+            self.shownAccess = nil
+            done()
         }
     }
 
+    /// Brings the access step back while waiting for access, after its window was closed.
+    func showAccessAgain() {
+        guard timer != nil else { return }
+        shownAccess = nil
+        _ = accessGranted()
+    }
+
+    /// Whether dinky has access to all apps. If not, shows the step for the access it has.
+    private func accessGranted() -> Bool {
+        let level = Access.current()
+        guard level != .allApps else { return true }
+        if level != shownAccess {
+            shownAccess = level
+            let step = AccessStep.for(level, os: ProcessInfo.processInfo.operatingSystemVersion)
+            show(title: step.title, text: step.text, buttons: [button(step.button, #selector(openAccessibility))])
+        }
+        return false
+    }
+
     @objc private func openAccessibility() {
+        // On macOS 27.3 this opens System & App Protection Override.
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
@@ -143,7 +165,7 @@ final class Onboarding: NSObject {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    private func close() {
+    func close() {
         window?.close()
         window = nil
     }

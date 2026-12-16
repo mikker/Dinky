@@ -2,8 +2,9 @@ import AppKit
 import DinkyLayout
 import DinkyPrivate
 
-// `debug-state`: the coordinator's view of the world as JSON, for the fuzzer (scripts/fuzz.py) and bug
-// reports. Frames are [x, y, width, height] in global coordinates, top-left origin. `live-frame` and
+// `debug-state`: the coordinator's view of the world as JSON, for the fuzzer (scripts/fuzz.py), `dinky doctor`
+// and bug reports. `accessibility` is the app's own access: none, per-app or all-apps. Before tiling has
+// started, only that is reported, with `tiling: false`. Frames are [x, y, width, height] in global coordinates, top-left origin. `live-frame` and
 // `live-space` are read from WindowServer now; `frame` and `space` are what the model last saw. `hidden` is
 // whether the window's app is hidden now.
 extension Coordinator {
@@ -11,6 +12,7 @@ extension Coordinator {
         displays: DisplayModel = AppState.shared.displays,
         numbers: [Int: UInt64] = AppState.shared.numbers.binding,
         virtual: VirtualWorkspaces? = AppState.shared.virtualWorkspaces,
+        access: AccessLevel? = nil,
         liveWindow: ((UInt32) -> (frame: [CGFloat], space: UInt64))? = nil
     ) -> String {
         displays.reconcile()
@@ -117,9 +119,17 @@ extension Coordinator {
                 "homes": homes,
             ] as [String: Any]
         }
+        if let access { state["accessibility"] = access.rawValue }
         let data = try! JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }
+}
+
+/// `debug-state` while dinky waits for access, before the coordinator exists.
+func debugStateBeforeTiling(access: AccessLevel) -> String {
+    let data = try! JSONSerialization.data(withJSONObject: ["accessibility": access.rawValue, "tiling": false] as [String: Any],
+                                           options: [.sortedKeys])
+    return String(decoding: data, as: UTF8.self)
 }
 
 /// Missing and transient WindowServer frames use the same empty array, never non-JSON floating-point values.

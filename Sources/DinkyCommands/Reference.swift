@@ -93,7 +93,7 @@ extension Command {
             description: "Print the binding modes in the config, one per line, main first. --current prints the mode dinky is in."),
         Doc(syntax: "debug-state",
             description: "Print the tiling state as JSON: displays, each workspace's tree and expected frames, "
-                + "placements and windows. For tests and bug reports."),
+                + "placements, windows and dinky's own Accessibility access. For tests and bug reports."),
         Doc(syntax: "exec-and-forget <shell command>",
             description: "Run the rest of the line with /bin/sh -c without waiting. Its output goes to dinky's log."),
     ]

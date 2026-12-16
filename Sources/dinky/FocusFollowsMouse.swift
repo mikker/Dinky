@@ -30,6 +30,8 @@ final class HoverFocus {
     private var lastSpaces: [UInt64] = []
     private var dwell: DispatchWorkItem?
     private var observing = false
+    /// While dinky lacks access, the tap stays down whatever the config says.
+    private var suspended = false
 
     private let throttle: UInt64 = 50_000_000
     /// How long after hover's own activation the activation notification may arrive.
@@ -50,7 +52,15 @@ final class HoverFocus {
         }
         lastSpaces = currentSpaces()
         park()
-        if config.enabled { start() } else { stop() }
+        if config.enabled, !suspended { start() } else { stop() }
+    }
+
+    /// Takes the tap down while dinky lacks access, and creates a fresh one once it has it again.
+    func setSuspended(_ on: Bool) {
+        guard on != suspended else { return }
+        suspended = on
+        cancel()
+        if on { stop() } else if config.enabled { start() }
     }
 
     private func start() {
@@ -133,7 +143,7 @@ final class HoverFocus {
     /// The window under the pointer, if it is tracked and hover may focus it now.
     private func hoverable(_ under: WindowID?) -> WindowID? {
         let state = AppState.shared
-        guard state.enabled, !MissionControl.shared.active,
+        guard state.running, !MissionControl.shared.active,
               !CGEventSource.buttonState(.combinedSessionState, button: .left),
               let coordinator = state.coordinator, let id = under, coordinator.placements[id] != nil,
               !coordinator.isParked(id),

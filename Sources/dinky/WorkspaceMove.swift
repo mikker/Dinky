@@ -27,7 +27,7 @@ struct WorkspaceMove {
 
     private var valid: Bool {
         let app = AppState.shared
-        return app.enabled && generation == SpaceDragGesture.gate.generation &&
+        return app.running && generation == SpaceDragGesture.gate.generation &&
             app.coordinator?.model.windows[window.id]?.identity == window && app.numbers.space(of: number) == target
     }
 

@@ -42,6 +42,7 @@ final class HotkeyEngine: @unchecked Sendable {
     private var frontObserver: NSObjectProtocol?
     private var tap: CFMachPort?
     private var tapThread: Thread?
+    private var tapRunLoop: CFRunLoop?
     private var _onAppSwitcherCommit: (() -> Void)?
     private var _onLeftMouseUp: ((CGPoint) -> Void)?
     // Shared by the event tap and main-thread tile drag recognition. Both Space
@@ -163,9 +164,10 @@ final class HotkeyEngine: @unchecked Sendable {
                                           eventsOfInterest: mask, callback: hotkeyCallback,
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         let ready = DispatchSemaphore(value: 0)
-        let thread = Thread {
+        let thread = Thread { [weak self] in
             let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            self?.lock.withLock { self?.tapRunLoop = CFRunLoopGetCurrent() }
             CGEvent.tapEnable(tap: tap, enable: true)
             ready.signal()
             CFRunLoopRun()
@@ -180,6 +182,20 @@ final class HotkeyEngine: @unchecked Sendable {
         thread.start()
         ready.wait()
         return true
+    }
+
+    /// Removes the tap and ends its thread, so the next `start` creates a fresh one. A tap made under access
+    /// that has since been lost does not come back by itself.
+    func stop() {
+        let (tap, loop): (CFMachPort?, CFRunLoop?) = lock.withLock {
+            defer { (self.tap, tapThread, tapRunLoop) = (nil, nil, nil) }
+            return (self.tap, tapRunLoop)
+        }
+        guard let tap else { return }
+        CGEvent.tapEnable(tap: tap, enable: false)
+        CFMachPortInvalidate(tap)
+        if let loop { CFRunLoopStop(loop) }
+        switcher.reset()
     }
 
     func match(_ press: KeyPress) -> (commands: [String], predicted: Bool)? {

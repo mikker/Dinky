@@ -450,6 +450,7 @@ class Fuzzer:
         out = self.ask("debug-state")
         if out is None or out.returncode != 0: return None
         s = json.loads(out.stdout)
+        if s.get("tiling") is False: return None  # waiting for Accessibility
         if bool(s.get("virtual-mode")) != self.virtual:
             raise ValueError(f"seed {self.seed}: expected virtual-mode={self.virtual}; refusing to run")
         if self.virtual:

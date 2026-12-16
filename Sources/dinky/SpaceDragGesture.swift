@@ -151,7 +151,7 @@ enum SpaceDragGesture {
         try gate.begin(expected: generation)
         defer { gate.end() }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
-            throw Failure("Allow dinky in Privacy & Security → Accessibility.")
+            throw Failure("Allow dinky in Privacy & Security → \(Access.settingName()).")
         }
         guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,

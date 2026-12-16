@@ -39,7 +39,8 @@ Status: early, in daily use by its author on macOS 27. Expect rough edges.
 
 - macOS 15 or later on Apple silicon or Intel. Intel Macs support macOS through 26.
   Developed and used daily on macOS 27.
-- Accessibility permission. The first run asks.
+- Accessibility permission. On macOS 27.3 or later, that is System & App Protection
+  Override with Override System Protections; the first run shows the steps.
 
 ## Install
 
@@ -111,8 +112,8 @@ use [`dinky fullscreen`](commands.md) instead.
 
 Quit dinky, delete the app, `~/.config/dinky`,
 `~/Library/Application Support/dinky` and `~/Library/Logs/dinky.log`, run
-`defaults delete com.brnbw.dinky`, and remove it from Accessibility and Login
-Items. To get the Cmd-Tab slide back:
+`defaults delete com.brnbw.dinky`, and remove it from Accessibility (System & App Protection
+Override on macOS 27.3 or later) and Login Items. To get the Cmd-Tab slide back:
 
 ```sh
 defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock

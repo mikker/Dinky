@@ -98,7 +98,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
     private func reconcileSoon(after delay: Double = 1) {
         pendingReconcile?.cancel()
         let work = DispatchWorkItem {
-            guard AppState.shared.enabled else { return }
+            guard AppState.shared.running else { return }
             AppState.shared.displays.reconcile()
             AppState.shared.coordinator?.reconcile()
         }
@@ -112,11 +112,11 @@ final class WorkspaceNumbers: WorkspaceNumbering {
     func arrange() {
         guard AppState.shared.virtualWorkspaces == nil, !arranging else { return }
         // A swipe in flight would land on a Space this may remove. Disabled numbering removes nothing.
-        guard !AppState.shared.enabled || !SpaceSwitcher.shared.switching else { return arrangeSoon(after: 0.3) }
+        guard !AppState.shared.running || !SpaceSwitcher.shared.switching else { return arrangeSoon(after: 0.3) }
         withArrangement {
             waitForListedSpaces()
             guard arrangementIsCurrent else { return }
-            if AppState.shared.enabled {
+            if AppState.shared.running {
                 arrangeSpaces()
             } else {
                 numberInPlace()
@@ -220,7 +220,7 @@ final class WorkspaceNumbers: WorkspaceNumbering {
             guard binding != start else { return }
             print("\(stamp()) workspaces: renumbered to follow the Space order")
             // Layout settings go by workspace number, so each Space's are resolved again.
-            if AppState.shared.enabled { AppState.shared.coordinator?.reconcile() }
+            if AppState.shared.running { AppState.shared.coordinator?.reconcile() }
         }
         fflush(stdout)
     }

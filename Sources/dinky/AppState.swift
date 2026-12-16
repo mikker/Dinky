@@ -29,6 +29,11 @@ final class AppState {
     /// The last load error, shown first in the status item's menu. Nil once a load succeeds.
     private(set) var configError: ConfigError?
     private(set) var enabled = true
+    /// Set while dinky lacks the access it needs, after it has started: tiling, key bindings and event taps
+    /// stop without restoring windows, which needs that access, and resume when it is back.
+    private(set) var accessPaused = false
+    /// Enabled and not paused for access: what tiling, focus following and swipes go by.
+    var running: Bool { enabled && !accessPaused }
     /// Displays and their Spaces, started on first use.
     private(set) lazy var displays: DisplayModel = {
         let model = DisplayModel()
@@ -92,7 +97,7 @@ final class AppState {
             MissionControl.shared.observe { active in if active { SpaceDragGesture.cancel() } }
         }
         // A disable sent before Accessibility was granted had no coordinator to reach.
-        coordinator.enabled = enabled
+        coordinator.enabled = running
         // Journal the frames the model read before the first arrange writes any. Disabled, nothing is tiled, so
         // nothing is journaled until enabling resumes it; a restore on quit would move windows dinky never touched.
         coordinator.start {
@@ -145,6 +150,20 @@ final class AppState {
         return on || virtualWorkspaces != nil ? "" : recovery.restore()
     }
 
+    func setAccessPaused(_ paused: Bool) {
+        guard paused != accessPaused else { return }
+        accessPaused = paused
+        if paused, virtualWorkspaces == nil { SpaceDragGesture.cancel() }
+        // Taps made before access was lost would stay dead, so they are made again on resume.
+        if paused { hotkeys.stop() }
+        hoverFocus.setSuspended(paused)
+        propagateEnabled()
+        if !paused {
+            _ = hotkeys.start()
+            if enabled, coordinator != nil { numbers.arrange() }
+        }
+    }
+
     /// `dinky recover` and the menu's restore item: after a crash, stops tiling and restores every
     /// journaled window, including those the crashed session left tiled.
     func recover() -> Reply {
@@ -193,8 +212,9 @@ final class AppState {
     /// when they decide.
     private func propagateEnabled() {
         // Invalidate swipe actions before coordinator enable/restore paths can reenter the run loop.
-        if virtualWorkspaces == nil { swipeFocus.setEnabled(enabled) }
-        hotkeys.enabled = enabled
-        coordinator?.enabled = enabled
+        let on = running
+        if virtualWorkspaces == nil { swipeFocus.setEnabled(on) }
+        hotkeys.enabled = on
+        coordinator?.enabled = on
     }
 }

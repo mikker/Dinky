@@ -51,6 +51,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var socket: SocketServer?
     private let onboarding = Onboarding()
     private var signals: [DispatchSourceSignal] = []
+    private var accessWatch = AccessWatch()
     // Only a bundle carries the feed URL; a bare debug binary would otherwise show an "Unable to Check
     // For Updates" alert at launch that blocks the socket until dismissed.
     private let updater = SPUStandardUpdaterController(startingUpdater: Bundle.main.infoDictionary?["SUFeedURL"] != nil,
@@ -101,11 +102,34 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTimer.tolerance = 0.2
         let tilerTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkOtherTilers() }
         tilerTimer.tolerance = 1.0
+        let accessTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkAccess() }
+        accessTimer.tolerance = 0.5
         checkOtherTilers()
         refresh()
         print("app: status item up, listening on \(socketPath)")
         print("STATUS:READY")  // fut's run extension watches for this line
         fflush(stdout)
+    }
+
+    /// Pauses tiling, key bindings and event taps when access is lost or narrowed to chosen apps, shows the
+    /// access step, and resumes once access to all apps is back. Onboarding polls while paused.
+    private func checkAccess() {
+        guard case .pause(let level)? = accessWatch.note(Access.current()) else { return }
+        print("app: paused, access is \(level.rawValue), needs all-apps")
+        AppState.shared.setAccessPaused(true)
+        refresh()
+        onboarding.waitForAccess { [weak self] in
+            guard let self else { return }
+            _ = self.accessWatch.note(.allApps)
+            self.onboarding.close()
+            AppState.shared.setAccessPaused(false)
+            print("app: access to all apps is back, resumed")
+            self.refresh()
+        }
+    }
+
+    @objc private func showAccessStep(_ sender: NSMenuItem) {
+        onboarding.showAccessAgain()
     }
 
     /// The next refresh shows the result. Runs off the main thread so scanning every process never stalls input.
@@ -124,14 +148,16 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh() {
         let state = AppState.shared
         let workspace = state.displays.focusedDisplay().flatMap(state.currentWorkspace(on:))
-        // Tries again on every refresh until the tap exists; once it does, this returns at once.
-        let keys = state.hotkeys.start()
+        // Tries again on every refresh until the tap exists; once it does, this returns at once. Paused for
+        // access, the tap is left down.
+        let keys = state.accessPaused ? hotkeysActive : state.hotkeys.start()
         if keys != hotkeysActive {
             hotkeysActive = keys
             print(keys ? "app: key bindings on" : "app: key bindings off, could not create the keyboard event tap (Accessibility?)")
         }
         let missingDesktops = state.virtualWorkspaces == nil && !dinky_can_manage_spaces() && !state.numbers.missing.isEmpty
         let trouble = state.configError != nil || !state.config.warnings.isEmpty || !otherTilers.isEmpty || !hotkeysActive || missingDesktops
+            || state.accessPaused
         guard let button = statusItem.button else { return }
         let title = (workspace.map { "\($0)" } ?? "?") + (trouble ? "!" : "")
         let disabled = !state.enabled
@@ -177,8 +203,13 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !otherTilers.isEmpty {
             menu.addItem(withTitle: otherTilersWarning(otherTilers), action: nil, keyEquivalent: "")
         }
-        if !hotkeysActive {
-            menu.addItem(withTitle: "Key bindings are off: dinky can't read the keyboard. Check Accessibility in System Settings.",
+        if state.accessPaused {
+            let paused = NSMenuItem(title: Access.pausedTitle(),
+                                    action: #selector(showAccessStep(_:)), keyEquivalent: "")
+            paused.target = self
+            menu.addItem(paused)
+        } else if !hotkeysActive {
+            menu.addItem(withTitle: "Key bindings are off: dinky can't read the keyboard. Check \(Access.settingName()) in System Settings.",
                          action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
