@@ -121,6 +121,8 @@ struct VirtualCoordinatorTests {
 
             coordinator.reconcileWindows = {}
             coordinator.readFocusedWindow = { 0 }
+            // The app's key window and the front-to-back read agree unless a test says otherwise.
+            coordinator.readKeyWindow = { [unowned self] _ in self.coordinator.readFocusedWindow() }
             coordinator.refreshWindow = { [unowned self] id in
                 guard var window = self.model.windows[id], let frame = self.liveFrames[id] else { return nil }
                 window.frame = frame
@@ -350,10 +352,13 @@ struct VirtualCoordinatorTests {
 
     /// What the follower does when the user activates `pid` by `path` with `focused` holding its keyboard: Cmd-Tab
     /// and a Dock click are gestures and present at once; a launcher's activation waits for its grace and is
-    /// followed only on the gate's confirmation.
-    private func activate(_ f: Fixture, pid: pid_t, via path: ActivationPath, focused: WindowID) {
+    /// followed only on the gate's confirmation. `stacked` is the app's front window by WindowServer order, when
+    /// the app has not yet ordered its key window to the front.
+    private func activate(_ f: Fixture, pid: pid_t, via path: ActivationPath, focused: WindowID,
+                          stacked: WindowID? = nil) {
         let c = f.coordinator
-        c.readFocusedWindow = { focused }
+        c.readFocusedWindow = { stacked ?? focused }
+        c.readKeyWindow = { _ in focused }
         var switches = DirectSwitchGate()
         switch path {
         case .cmdTab: switches.noteAppSwitcherCommit(at: 1_000)
@@ -372,7 +377,8 @@ struct VirtualCoordinatorTests {
             return c.followVirtualActivation(pid: pid, bundleID: "com.apple.TextEdit",
                                              main: { focused }, ordered: { [focused] + windows.keys.sorted() })
         }
-        guard let confirmed = gate.confirmedTarget(ticket, sameSession: true, activePID: pid, focused: focused,
+        guard let confirmed = gate.confirmedTarget(ticket, sameSession: true, activePID: pid,
+                                                   focused: c.readKeyWindow(pid) ?? 0,
                                                    windows: windows, parked: { c.parkedWindows[$0]?.identity })
         else { return }
         c.followVirtualActivation(pid: pid, bundleID: "com.apple.TextEdit", confirmed: confirmed,
@@ -416,6 +422,49 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.isParked(b.id))
         #expect(f.focusedIDs.count == focused + 1)
         #expect(f.focusedIDs.last == a.id)
+    }
+
+    /// Real desktop, macOS 27.3 (fuzz seeds 1 step 85 and 42 step 47): TextEdit's B is the only window on
+    /// workspace 3, shown, and A is parked on 1. Minimizing B makes A TextEdit's key window, and dinky gives the
+    /// empty workspace to Finder. B is unminimized with Finder still in front; TextEdit orders B in front of A but
+    /// A stays its key window. Activating TextEdit then gives A the keyboard, and only once TextEdit handles the
+    /// activation does it order A to the front: when the activation is reported, the front-to-back order still
+    /// shows B. Taking that for the keyboard left it on parked A. It must stay and focus B.
+    @Test(arguments: ActivationPath.allCases)
+    func activatingAnAppAfterItsOnlyShownWindowCameBackFromTheDockFocusesThatWindow(path: ActivationPath) throws {
+        let (f, a, b) = try shownSiblingFixture()
+        let c = f.coordinator
+        f.addTiled(b, to: 3)
+        try #require(f.run(.workspace(.number(3))).ok)
+        c.readFocusedWindow = { b.id }
+        c.focus(b.id)
+        try #require(c.isParked(a.id) && !c.isParked(b.id))
+
+        // Minimized: A takes TextEdit's keyboard, which reads as no window here, and dinky activates Finder.
+        var minimized = b
+        minimized.isMinimized = true
+        minimized.isOrderedIn = false
+        minimized.spaceID = 0
+        c.readFocusedWindow = { a.id }
+        c.handle(WindowEvent(kind: .windowUpdate, change: .updated, window: minimized, pid: b.pid,
+                             spaceID: 0, time: Date()))
+        c.applier.activateApp = { _ in }
+        c.applier.activate(pid: 88)
+        c.readFocusedWindow = { 0 }
+        c.handle(WindowEvent(kind: .frontApp, change: .none, window: nil, pid: 88, spaceID: 0, time: Date()))
+        try #require(c.ownActivationLanded(pid: 88, direct: false))
+
+        // Unminimized behind Finder.
+        c.handle(WindowEvent(kind: .windowUpdate, change: .updated, window: b, pid: b.pid,
+                             spaceID: 900, time: Date()))
+        try #require(c.placements[b.id]?.space == 3 && !c.isParked(b.id))
+
+        let focused = f.focusedIDs.count
+        activate(f, pid: a.pid, via: path, focused: a.id, stacked: b.id)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        #expect(c.isParked(a.id))
+        #expect(f.focusedIDs.count == focused + 1)
+        #expect(f.focusedIDs.last == b.id)
     }
 
     /// The shown window already holding the keyboard is left alone.

@@ -75,6 +75,13 @@ func frontWindowID() -> UInt32 {
 /// nil means unknown, not permission to activate another app.
 func keyboardWindowID() -> UInt32? {
     guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    return keyWindowID(of: app)
+}
+
+/// The window `app` gives the keyboard to: its focused window as the app itself has it, 0 for none, nil when it
+/// could not be read. Unlike the front-to-back order, this is right the moment the app's activation is reported,
+/// before the app has ordered that window to the front.
+func keyWindowID(of app: NSRunningApplication) -> UInt32? {
     let element = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(element, 0.25)
     var value: CFTypeRef?

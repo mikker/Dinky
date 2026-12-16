@@ -379,7 +379,7 @@ private func followVirtualActivation(of app: NSRunningApplication, direct: Bool,
         guard let display = coordinator.displays.focusedDisplay(),
               let key = coordinator.virtualWorkspaces?.current(on: display),
               coordinator.bestFocusTarget(on: key) == nil else { return nil }
-        return coordinator.parkedWindows[coordinator.readFocusedWindow()]?.identity
+        return coordinator.parkedWindows[coordinator.readKeyWindow(app.processIdentifier) ?? 0]?.identity
     }
     guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow,
                                              emptyWorkspaceFocus: emptyWorkspaceFocus),
@@ -396,13 +396,13 @@ private func followVirtualActivation(of app: NSRunningApplication, direct: Bool,
     }
     if direct { return present() }
 
-    // Allow a newly opened document to take focus here. Without a gesture, never
-    // infer intent from main-window or stacking order, only actual keyboard focus.
+    // Allow a newly opened document to take focus here. Without a gesture, never infer intent from main-window or
+    // stacking order, only the app's key window: the one the activation gave the keyboard.
     let overview = MissionControl.shared.generation
     DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
         guard AppState.shared.running, app.isActive, !MissionControl.shared.active,
               MissionControl.shared.generation == overview else { return }
-        let focused = coordinator.readFocusedWindow()
+        let focused = coordinator.readKeyWindow(pid) ?? 0
         guard let identity = virtualGate.confirmedTarget(
             ticket, sameSession: coordinator.enabledSince == enabledSince, activePID: pid, focused: focused,
             windows: coordinator.model.windows, parked: { coordinator.parkedWindows[$0]?.identity }

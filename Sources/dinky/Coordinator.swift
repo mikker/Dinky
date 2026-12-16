@@ -59,6 +59,10 @@ final class Coordinator {
     var refreshWindow: (WindowID) -> Window?
     var readLiveFrame: (WindowID) -> CGRect?
     var readFocusedWindow: () -> WindowID = { dinky_border_focused_window() }
+    /// The window `pid`'s app gives the keyboard to, nil when unreadable. See `keyWindowID(of:)`.
+    var readKeyWindow: (pid_t) -> WindowID? = { pid in
+        NSRunningApplication(processIdentifier: pid).flatMap(keyWindowID(of:))
+    }
     var readRefocusInput: () -> RefocusInput = { .current }
     /// The clock `focus(_:)`'s grace runs on.
     var now: () -> Date = Date.init
@@ -163,7 +167,9 @@ final class Coordinator {
     /// keyboard). macOS gives the keyboard to the app's main window, which can be a parked one, as it is after the
     /// app's shown window was minimized and came back. With a window shown, that one is focused and the workspace
     /// stays; only an app with every window parked brings the workspace of the one with the keyboard, or else of
-    /// its main or frontmost one.
+    /// its main or frontmost one. The keyboard is the app's key window: when its activation is reported the app
+    /// may not have ordered that window to the front yet, so the front-to-back order can still show a shown window
+    /// in front of the parked one taking the keyboard.
     func followVirtualActivation(pid: pid_t, bundleID: String?, confirmed: Window.Identity? = nil,
                                  main: () -> WindowID, ordered: () -> [WindowID]) {
         let follow = config.followAppActivation
@@ -174,8 +180,8 @@ final class Coordinator {
         let windows = model.windows.values.filter { $0.pid == pid && $0.isNormal && !$0.isMinimized }
         let shown = Set(windows.filter { !isParked($0.id) && spaces.key(for: $0.identity).map(visible.contains) == true }
             .map(\.id))
+        let keyboard = readKeyWindow(pid) ?? 0
         if !shown.isEmpty {
-            let keyboard = readFocusedWindow()
             guard !shown.contains(keyboard) else { return }
             if let id = shownActivationTarget(shown, ordered: ordered) { focus(id) }
             return
@@ -190,13 +196,12 @@ final class Coordinator {
         }
         guard !candidates.isEmpty else { return }
 
-        // focusedWindow deliberately masks parked IDs, so read the keyboard raw. Never choose by dictionary
-        // iteration order.
+        // Never choose by dictionary iteration order.
         let target: Window.Identity?
         if let confirmed {
             guard candidates[confirmed.id] == confirmed else { return }
             target = confirmed
-        } else if let focused = candidates[readFocusedWindow()] {
+        } else if let focused = candidates[keyboard] {
             target = focused
         } else {
             target = candidates.count == 1 ? candidates.values.first
