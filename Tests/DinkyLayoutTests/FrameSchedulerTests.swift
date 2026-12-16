@@ -210,7 +210,7 @@ struct FrameSchedulerTests {
         scheduler.cancel()
         #expect(scheduler.waitUntilIdle([1], timeout: 0.1) == false)
         #expect(fake.writes(to: 10).isEmpty)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { hold.signal() }
+        DispatchQueue(label: "release").asyncAfter(deadline: .now() + 0.1) { hold.signal() }
         #expect(scheduler.waitUntilIdle([1, 2], timeout: 2))
         #expect(fake.writes(to: 10).map(\.minX) == [7])  // landed before the wait returned
         #expect(scheduler.waitUntilIdle([3], timeout: 0))  // no queue, nothing to wait for

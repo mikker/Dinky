@@ -57,6 +57,9 @@ public final class FrameScheduler: @unchecked Sendable {
     private let alive: (Int32) -> Bool
 
     private let lock = NSLock()
+    /// Position deadlines and completions. A serial queue of its own always gets a thread; the global queue
+    /// gets none while busy higher-priority threads fill every core.
+    private let callbacks = DispatchQueue(label: "dinky.frames.callbacks")
     private var apps: [Int32: App] = [:]
     private var minimums: [WindowID: CGSize] = [:]
     /// The last refusal of each window: a minimum once a pass asking for another size sees the same one.
@@ -156,7 +159,7 @@ public final class FrameScheduler: @unchecked Sendable {
                 }
             }
         }
-        DispatchQueue.global().asyncAfter(deadline: batch.deadline) { [weak batch] in
+        callbacks.asyncAfter(deadline: batch.deadline) { [weak batch] in
             guard let batch else { return }
             self.lock.withLock { self.finish(batch) }
         }
@@ -200,7 +203,7 @@ public final class FrameScheduler: @unchecked Sendable {
     /// Completion, deadline and cancellation race to remove the same batch. Under the lock.
     private func finish(_ batch: Positions) {
         guard positions.removeValue(forKey: ObjectIdentifier(batch)) != nil else { return }
-        DispatchQueue.global().async { batch.completion(batch.frames) }
+        callbacks.async { batch.completion(batch.frames) }
     }
 
     private final class Positions {
