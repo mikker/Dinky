@@ -528,16 +528,12 @@ private func sideFault(_ session: MasterSession) -> String? {
     for (near, far) in zip(row, row.dropFirst()) where abs(near.maxX + gap - far.minX) > 1 {
         return "the master on the \(workspace.masterSide) and its stacks are out of order or apart: \(row)"
     }
-    let children = workspace.root.children, available = area.width - gap * CGFloat(children.count - 1)
-    let preferred = children.map {
-        $0.minimumExtent(.horizontal, gap: gap, padding: workspace.accordionPadding, floor: Container.usableExtent, workspace.minimumSizes)
-    }
-    let required = children.map { $0.minimumExtent(.horizontal, gap: gap, padding: 0, workspace.minimumSizes) }
+    // The master keeps its share unless the minimums the row enforces push a tile wider than its share gives it.
+    let available = area.width - gap * CGFloat(workspace.root.children.count - 1)
+    let minimums = workspace.root.tileMinimums(along: .horizontal, available: available, gap: gap,
+                                               padding: workspace.accordionPadding, minimums: workspace.minimumSizes)
     let widths = workspace.root.ratios.map { available * CGFloat($0) }
-    let pressed = [preferred, required].contains { minimums in
-        minimums.reduce(0, +) <= available && zip(widths, minimums).contains { $0 < $1 }
-    }
-    guard !pressed else { return nil }
+    guard !zip(widths, minimums).contains(where: { $0 < $1 - 0.5 }) else { return nil }
     return abs(frame.width - available * CGFloat(share)) <= 1 ? nil
         : "the master is \(frame.width) wide with a share of \(share) of \(available)"
 }
@@ -634,6 +630,16 @@ struct MasterPropertyTests {
         await propertyCheck(count: 250, input: masterScripts(sizes: configurableSizes, algorithms: [.master])) { script in
             recordFirstFault(in: script, [windowFault, shapeFault, frameFault, sideFault])
         }
+    }
+
+    // A 700 pt minimum in a five-window row stack leaves too little room for the others' usable 100 pt, so the
+    // row reserves a point for each instead and the stack takes 704 pt, pushing the 0.35 master down to 376.
+    @Test func `A stack window's minimum that only fits with a point for each sibling still narrows the master`() {
+        let script = MasterScript(bounds: CGRect(x: 1600, y: -300, width: 1080, height: 1920), gaps: .zero,
+                                  autoOrientAccordions: false, algorithm: .master, side: .left, size: 0.35,
+                                  commands: [.insert, .setLayout(nil, .horizontal), .insert, .insert, .insert, .insert,
+                                             .setMinimumSize(windowAt: 1, width: 700, height: 0), .insert])
+        recordFirstFault(in: script, [windowFault, shapeFault, frameFault, sideFault])
     }
 
     @Test func `Switching between master and the other layouts keeps the documented order, mode and focus`() async {
