@@ -22,12 +22,12 @@
 
     <div class="shell">
       <aside aria-label="Documentation sections">
-        <a {% if page.url == '/' %}aria-current="page"{% endif %} href="{{ '/' | relative_url }}">00 / Introduction</a>
-        <a {% if page.url contains '/concepts/' %}aria-current="page"{% endif %} href="{{ '/concepts/' | relative_url }}">01 / Concepts</a>
-        <a {% if page.url contains '/layouts/' %}aria-current="page"{% endif %} href="{{ '/layouts/' | relative_url }}">02 / Layouts</a>
-        <a {% if page.url contains '/configuration/' %}aria-current="page"{% endif %} href="{{ '/configuration/' | relative_url }}">03 / Configuration</a>
-        <a {% if page.url contains '/commands/' %}aria-current="page"{% endif %} href="{{ '/commands/' | relative_url }}">04 / Commands</a>
-        <a {% if page.url contains '/changelog/' %}aria-current="page"{% endif %} href="{{ '/changelog/' | relative_url }}">05 / Changelog</a>
+        <a {% if page.url == '/' %}aria-current="page"{% endif %} href="{{ '/' | relative_url }}"><span class="num">00</span> Introduction</a>
+        <a {% if page.url contains '/concepts/' %}aria-current="page"{% endif %} href="{{ '/concepts/' | relative_url }}"><span class="num">01</span> Concepts</a>
+        <a {% if page.url contains '/layouts/' %}aria-current="page"{% endif %} href="{{ '/layouts/' | relative_url }}"><span class="num">02</span> Layouts</a>
+        <a {% if page.url contains '/configuration/' %}aria-current="page"{% endif %} href="{{ '/configuration/' | relative_url }}"><span class="num">03</span> Configuration</a>
+        <a {% if page.url contains '/commands/' %}aria-current="page"{% endif %} href="{{ '/commands/' | relative_url }}"><span class="num">04</span> Commands</a>
+        <a {% if page.url contains '/changelog/' %}aria-current="page"{% endif %} href="{{ '/changelog/' | relative_url }}"><span class="num">05</span> Changelog</a>
       </aside>
 
       <main id="content">
