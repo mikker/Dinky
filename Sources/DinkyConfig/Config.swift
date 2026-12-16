@@ -7,20 +7,18 @@ import TOMLDecoder
 
 public struct Config: Equatable {
     public var startAtLogin = true
-    /// Workspaces across all displays, numbered from 1. Each is one native Space.
+    /// Workspaces across all displays, numbered from 1.
     public var workspaces = 5
     /// `[workspace-to-display]`: by workspace number, the display patterns it lives on, the first that matches
     /// a connected display winning. Other workspaces, and these when no pattern matches, live on the main display.
     public var workspaceDisplays: [Int: [MonitorPattern]] = [:]
-    /// Renumber workspaces when their Spaces are reordered, rather than moving windows back to keep the numbers.
-    public var followSpaceOrder = false
     /// Workspace layout, with 'tiles' retained as the old name for dwindle.
     public var defaultLayout = LayoutKind.tiles
     /// Whether dinky tiles numbered workspaces unless overridden.
     public var defaultTiling = true
     /// Workspace numbers (1-based) with their own tiling settings, resolved against the top-level defaults.
     public var workspaceLayouts: [Int: WorkspaceSettings] = [:]
-    /// Cmd-Tab and Dock clicks go through the fast switch.
+    /// Cmd-Tab and Dock clicks show the workspace of the app's window.
     public var followAppActivation = FollowAppActivation()
     /// Float standard windows whose fullscreen button is missing or disabled, as AeroSpace does.
     public var floatWindowsWithoutFullscreen = true
@@ -37,7 +35,6 @@ public struct Config: Equatable {
     public var displays: [DisplayOverride] = []
     public var borders = Borders()
     public var focusFollowsMouse = FocusFollowsMouse()
-    public var swipe = Swipe()
     public var animations = Animations()
     public var drag = Drag()
     public var modifiers = ModifierSides()
@@ -147,7 +144,6 @@ public struct Config: Equatable {
             }
             try assignments.done()
         }
-        followSpaceOrder = try t.bool("follow-space-order") ?? followSpaceOrder
         defaultLayout = try t.choice("default-layout") ?? defaultLayout
         defaultTiling = try t.bool("default-tiling") ?? defaultTiling
         if let workspacesTable = try t.table("workspace") {
@@ -174,7 +170,6 @@ public struct Config: Equatable {
         }
         borders = try t.table("borders").map(Borders.init) ?? borders
         focusFollowsMouse = try t.table("focus-follows-mouse").map(FocusFollowsMouse.init) ?? focusFollowsMouse
-        swipe = try t.table("swipe").map(Swipe.init) ?? swipe
         animations = try t.table("animations").map(Animations.init) ?? animations
         drag = try t.table("drag").map(Drag.init) ?? drag
         modifiers = try t.table("modifiers").map(ModifierSides.init) ?? modifiers
@@ -504,32 +499,6 @@ public struct FocusFollowsMouse: Equatable {
     }
 }
 
-/// `[swipe]`: the trackpad swipe that switches Spaces (three fingers, or four if macOS is set so) moves focus
-/// between a tiled workspace's windows first, and switches Space only past the last one.
-public struct Swipe: Equatable {
-    public var enabled = false
-    /// How a swipe past the last window switches Space.
-    public var spaceSwitch = SpaceSwitch.instant
-    /// Whether the swipe up and down, Mission Control's and App Exposé's, focuses the windows below and above first.
-    public var vertical = false
-
-    public init() {}
-
-    init(_ t: Table) throws {
-        enabled = try t.bool("enabled") ?? enabled
-        spaceSwitch = try t.choice("space-switch") ?? spaceSwitch
-        vertical = try t.bool("vertical") ?? vertical
-        try t.done()
-    }
-}
-
-/// `instant`: before macOS 27, dinky owns the swipe and switches past the edge once the fingers lift.
-/// `native`: macOS receives the whole swipe, so a full swipe can both move focus and switch Space.
-/// On macOS 27+, instant falls back to native; attached IOHID payload suppression is not validated.
-public enum SpaceSwitch: String, CaseIterable {
-    case instant, native
-}
-
 /// `[animations]`: windows glide to their tiles instead of jumping. Off while macOS's Reduce Motion is on.
 public struct Animations: Equatable {
     public var enabled = true
@@ -599,9 +568,7 @@ public struct ModifierSides: Equatable {
 public struct Hooks: Equatable {
     /// Once, after dinky has first read the windows and displays.
     public var startup: [String] = []
-    /// When dinky starts switching a display to a workspace, or a switch in flight gets a new target.
-    public var workspaceChanging: [String] = []
-    /// When a display's current workspace changes, by dinky or natively, and when a dinky switch gives up.
+    /// When a display's current workspace changes.
     public var workspaceChanged: [String] = []
     /// When the focused window changes.
     public var focusChanged: [String] = []
@@ -616,7 +583,6 @@ public struct Hooks: Equatable {
 
     init(_ t: Table) throws {
         startup = try t.commands("startup", allowEmpty: true) ?? startup
-        workspaceChanging = try t.commands("workspace-changing", allowEmpty: true) ?? workspaceChanging
         workspaceChanged = try t.commands("workspace-changed", allowEmpty: true) ?? workspaceChanged
         focusChanged = try t.commands("focus-changed", allowEmpty: true) ?? focusChanged
         focusedDisplayChanged = try t.commands("focused-display-changed", allowEmpty: true) ?? focusedDisplayChanged

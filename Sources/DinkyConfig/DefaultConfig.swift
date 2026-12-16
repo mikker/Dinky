@@ -9,11 +9,10 @@ extension Config {
     # Every key and command: https://dinky.rodeo/configuration/
 
     start-at-login = true
-    workspaces = 5                  # across all displays, one native Space each
-    follow-space-order = false      # true renumbers workspaces when you reorder Spaces in Mission Control
+    workspaces = 5                  # across all displays
     default-layout = 'tiles'        # tiles (dwindle) | dwindle | accordion | fixed | scrolling | master
     default-tiling = true           # false leaves workspaces untiled unless overridden
-    follow-app-activation = true    # Cmd-Tab and Dock clicks switch Spaces the fast way
+    follow-app-activation = true    # Cmd-Tab and Dock clicks show the workspace of the app's window
     float-windows-without-fullscreen = true   # progress windows, About, Calculator and the like float
     fullscreen-width = 1.0          # share of the width a fullscreen window, or a window alone, takes, centred
     # lone-window-width = 0.75      # lone windows only; omitted uses the resolved fullscreen-width
@@ -83,11 +82,6 @@ extension Config {
     enabled = false
     delay-ms = 100                  # how long the pointer rests on a window before it takes focus
     accordion-edges = true          # resting on a peeking accordion edge focuses that window
-
-    [swipe]
-    enabled = false                 # the Spaces swipe focuses the next window of a tiled workspace first
-    space-switch = 'instant'        # instant (focus, then switch past the edge) | native (macOS also acts); native on macOS 27+
-    vertical = false                # up and down too; always native, so macOS may also open an overview
 
     [animations]
     enabled = true                  # windows glide to their tiles; off while Reduce Motion is on

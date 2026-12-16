@@ -5,8 +5,8 @@ import Testing
 
 private let modeNames = ["main", "resize", "service"]
 private let keys = ["a", "b", "c", "d"]
-private let hookNames = ["startup", "workspace-changing", "workspace-changed", "focus-changed", "focused-display-changed",
-                         "mode-changed", "display-changed"]
+private let hookNames = ["startup", "workspace-changed", "focus-changed", "focused-display-changed", "mode-changed",
+                         "display-changed"]
 
 private struct CommandSites: Sendable, CustomStringConvertible {
     var modes: [[[String]]?]
@@ -41,12 +41,11 @@ private struct CommandSites: Sendable, CustomStringConvertible {
             return rule
         }
         config.hooks.startup = hooks[0]
-        config.hooks.workspaceChanging = hooks[1]
-        config.hooks.workspaceChanged = hooks[2]
-        config.hooks.focusChanged = hooks[3]
-        config.hooks.focusedDisplayChanged = hooks[4]
-        config.hooks.modeChanged = hooks[5]
-        config.hooks.displayChanged = hooks[6]
+        config.hooks.workspaceChanged = hooks[1]
+        config.hooks.focusChanged = hooks[2]
+        config.hooks.focusedDisplayChanged = hooks[3]
+        config.hooks.modeChanged = hooks[4]
+        config.hooks.displayChanged = hooks[5]
         return config
     }
 

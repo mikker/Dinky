@@ -49,7 +49,6 @@ struct SchemaTests {
     private static let everyKey = """
         start-at-login = false
         workspaces = 4
-        follow-space-order = true
         default-layout = 'accordion'
         default-tiling = true
         float-windows-without-fullscreen = false
@@ -143,11 +142,6 @@ struct SchemaTests {
         delay-ms = 50
         accordion-edges = false
 
-        [swipe]
-        enabled = true
-        space-switch = 'native'
-        vertical = true
-
         [animations]
         enabled = true
         duration-ms = 100
@@ -165,7 +159,6 @@ struct SchemaTests {
 
         [hooks]
         startup = 'exec-and-forget true'
-        workspace-changing = ['exec-and-forget true']
         workspace-changed = []
         focus-changed = 'exec-and-forget true'
         focused-display-changed = 'move-mouse monitor-lazy-center'

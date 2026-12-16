@@ -15,12 +15,7 @@
       "type": "integer",
       "minimum": 1,
       "default": 5,
-      "description": "Workspaces across all displays, numbered from 1, one native Space each. On macOS 27+, dinky creates and removes Spaces to match. On macOS 26, add and remove desktops in Mission Control."
-    },
-    "follow-space-order": {
-      "type": "boolean",
-      "default": false,
-      "description": "Renumber workspaces when Spaces are reordered within a display in Mission Control. Windows stay put; workspace settings follow the new numbers. Display assignments still win across displays. False keeps each workspace's number and moves its windows back at the next arrangement."
+      "description": "Workspaces across all displays, numbered from 1. dinky shows one per display at a time and keeps the windows of the others out of sight."
     },
     "workspace-to-display": {
       "type": "object",
@@ -67,7 +62,7 @@
     },
     "follow-app-activation": {
       "default": true,
-      "description": "When Cmd-Tab or a Dock click activates an app on another Space, switch there with the fast switch. A table also names apps not to follow.",
+      "description": "When Cmd-Tab or a Dock click activates an app whose windows are all on hidden workspaces, show the workspace of its window. A table also names apps not to follow.",
       "oneOf": [
         { "type": "boolean" },
         {
@@ -235,24 +230,6 @@
         }
       }
     },
-    "swipe": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "Opt-in trackpad swipe focus between tiled windows. Native swipes can also switch Space or open Mission Control/App Exposé before the last window.",
-      "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "space-switch": {
-          "enum": ["instant", "native"],
-          "default": "instant",
-          "description": "Instant switches Space past the last window once the fingers lift. Native passes the whole swipe to macOS, so a full, quick swipe can both focus and switch Space. On macOS 27+, instant falls back to native."
-        },
-        "vertical": {
-          "type": "boolean",
-          "default": false,
-          "description": "Swipes up and down focus windows below and above. Always passes the whole swipe to macOS, which can also open Mission Control or App Exposé before the last window, regardless of space-switch."
-        }
-      }
-    },
     "animations": {
       "type": "object",
       "additionalProperties": false,
@@ -309,13 +286,9 @@
       "description": "dinky commands run on events. Shell goes through exec-and-forget.",
       "properties": {
         "startup": { "$ref": "#/definitions/hook", "description": "Once, when dinky starts, after it has read the windows and displays." },
-        "workspace-changing": {
-          "$ref": "#/definitions/hook",
-          "description": "As soon as dinky starts switching a display, and again when a burst of switches changes the target. exec-and-forget gets DINKY_WORKSPACE (the target), DINKY_PREV_WORKSPACE and DINKY_DISPLAY."
-        },
         "workspace-changed": {
           "$ref": "#/definitions/hook",
-          "description": "When a display's workspace changes or a switch settles or gives up, not on intermediate Spaces. With follow-space-order, also after renumbering even if the visible number is unchanged. exec-and-forget gets DINKY_WORKSPACE, DINKY_PREV_WORKSPACE and DINKY_DISPLAY."
+          "description": "When a display's workspace changes. exec-and-forget gets DINKY_WORKSPACE, DINKY_PREV_WORKSPACE and DINKY_DISPLAY."
         },
         "focus-changed": { "$ref": "#/definitions/hook", "description": "When the focused window changes, debounced by 50 ms." },
         "focused-display-changed": { "$ref": "#/definitions/hook", "description": "When focus moves to another display, debounced by 50 ms. exec-and-forget gets DINKY_DISPLAY and DINKY_PREV_DISPLAY, numbered as list-monitors numbers them." },

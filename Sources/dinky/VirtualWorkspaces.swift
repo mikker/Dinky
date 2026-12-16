@@ -41,7 +41,7 @@ final class VirtualWorkspaces {
     func configure(displays: [Display], config: Config, name: (Display) -> String = { $0.name }) {
         let planDisplays = displays.map { display in
             let monitor = Monitor(name: name(display), isMain: display.isMain, count: displays.count)
-            return PlanDisplay(uuid: display.uuid, monitor: monitor, spaces: [], current: 0)
+            return PlanDisplay(uuid: display.uuid, monitor: monitor)
         }
         let homes = WorkspacePlan(config).homes(planDisplays)
         state.homes = [:]

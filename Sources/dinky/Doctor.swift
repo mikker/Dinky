@@ -37,8 +37,7 @@ func runDoctor(_ args: [String]) -> Int32 {
     let connected = dinky_displays()
     let displays = connected.map { d in
         PlanDisplay(uuid: d.uuid, monitor: Monitor(name: screen(of: d.displayID)?.localizedName ?? "",
-                                                   isMain: CGDisplayIsMain(d.displayID) != 0, count: connected.count),
-                    spaces: [], current: 0)
+                                                   isMain: CGDisplayIsMain(d.displayID) != 0, count: connected.count))
     }
     let homes = WorkspacePlan(config).homes(displays)
     for (i, display) in displays.enumerated() {

@@ -18,7 +18,6 @@ struct ConfigTests {
         #expect(config == Config.default)
         #expect(config.startAtLogin)
         #expect(config.workspaces == 5)
-        #expect(!config.followSpaceOrder)
         #expect(config.defaultLayout == .tiles)
         #expect(config.defaultTiling)
         #expect(config.followAppActivation == FollowAppActivation())
@@ -137,14 +136,12 @@ struct ConfigTests {
         let config = try Config.parse("""
         start-at-login = false
         workspaces = 3
-        follow-space-order = true
         default-layout = 'accordion'
         follow-app-activation = false
         float-windows-without-fullscreen = false
         """)
         #expect(!config.startAtLogin)
         #expect(config.workspaces == 3)
-        #expect(config.followSpaceOrder)
         #expect(config.defaultLayout == .accordion)
         #expect(!config.followAppActivation.enabled)
         #expect(!config.floatWindowsWithoutFullscreen)
@@ -683,7 +680,6 @@ struct ConfigTests {
         let hooks = try Config.parse("""
         [hooks]
         startup = 'exec-and-forget brew services restart sketchybar'
-        workspace-changing = 'exec-and-forget sketchybar --trigger workspace_changing'
         workspace-changed = ['exec-and-forget sketchybar --trigger workspace_change']
         focus-changed = []
         focused-display-changed = 'move-mouse monitor-lazy-center'
@@ -691,7 +687,6 @@ struct ConfigTests {
         display-changed = 'layout accordion'
         """).hooks
         #expect(hooks.startup == ["exec-and-forget brew services restart sketchybar"])
-        #expect(hooks.workspaceChanging == ["exec-and-forget sketchybar --trigger workspace_changing"])
         #expect(hooks.workspaceChanged == ["exec-and-forget sketchybar --trigger workspace_change"])
         #expect(hooks.focusChanged == [])
         #expect(hooks.focusedDisplayChanged == ["move-mouse monitor-lazy-center"])
@@ -722,23 +717,10 @@ struct ConfigTests {
         assertError("[focus-follows-mouse]\naccordion = true\n", path: "focus-follows-mouse.accordion", line: 2, contains: "unknown key")
     }
 
-    @Test func `Trackpad swipe`() throws {
-        let defaults = Config.default.swipe
-        #expect(defaults == Swipe())
-        #expect(!defaults.enabled)
-        #expect(defaults.spaceSwitch == .instant)
-        #expect(!defaults.vertical)
-        let swipe = try Config.parse("""
-        [swipe]
-        enabled = true
-        space-switch = 'native'
-        vertical = true
-        """).swipe
-        #expect(swipe.enabled)
-        #expect(swipe.spaceSwitch == .native)
-        #expect(swipe.vertical)
-        assertError("[swipe]\nspace-switch = 'slide'\n", path: "swipe.space-switch", line: 2, contains: "'instant', 'native'")
-        assertError("[swipe]\nfingers = 3\n", path: "swipe.fingers", line: 2, contains: "unknown key")
+    @Test func `Keys of native Spaces are unknown`() {
+        assertError("follow-space-order = true\n", path: "follow-space-order", line: 1, contains: "unknown key")
+        assertError("[swipe]\nenabled = true\n", path: "swipe", line: 1, contains: "unknown key")
+        assertError("[hooks]\nworkspace-changing = []\n", path: "hooks.workspace-changing", line: 2, contains: "unknown key")
     }
 
     @Test func `Animations and drag`() throws {
