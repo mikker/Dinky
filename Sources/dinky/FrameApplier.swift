@@ -30,7 +30,7 @@ final class FrameApplier {
     /// Activations dinky asked of macOS that it has not reported yet. See `claimActivation`.
     private var activations = OwnActivations()
     /// Asks macOS to activate an app. A seam for tests.
-    var activateApp: (pid_t) -> Void = { NSRunningApplication(processIdentifier: $0)?.activate() }
+    var activateApp: (pid_t) -> Void = { dinky.activateApp($0) }
     /// A pass's raise waits for its slowest app, so a newer pass can raise first; the older one is then skipped.
     private let passes = LatestPasses()
     private let writes = FrameWrites()

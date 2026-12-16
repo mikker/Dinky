@@ -124,40 +124,73 @@ func focusWindow(pid: pid_t, id: UInt32) {
     }
 }
 
+/// Who takes the keyboard on a virtual workspace with no window to focus.
+enum VirtualDesktopFocus: Equatable {
+    /// It is on a window shown there, or already on no window.
+    case stay
+    /// Finder, whose desktop it is: it has no window to bring forward.
+    case finder
+    /// dinky, which has no window: activating Finder would give the keyboard to one of its windows, all of which
+    /// share the one physical Space, parked or not.
+    case none
+
+    enum Front { case finder, dinky, other }
+
+    /// `keyboard` is the front app's key window, 0 for none (Finder's desktop), nil when it could not be read.
+    static func decide(front: Front, keyboard: UInt32?, shownHere: Bool, finderHasWindow: Bool) -> Self {
+        if shownHere || front == .dinky { return .stay }
+        if front == .finder { return (keyboard ?? 0) == 0 ? .stay : .none }
+        return finderHasWindow ? .none : .finder
+    }
+}
+
 /// Activates Finder when `display` has no window to focus, as macOS does on an empty Space with the desktop shown.
 /// Without the desktop, or with separate Spaces per display, macOS can leave active an app whose window is on another
 /// Space. Left alone when activating Finder would bring one of its windows forward: one on screen, or one anywhere
-/// when macOS switches to a Space with the app's windows. Supersedes any focus in flight; with Finder already in front,
-/// one whose activation macOS already has lands after this returns and is undone then (`ownActivationLanded`).
+/// when macOS switches to a Space with the app's windows. With virtual workspaces every window shares the one physical
+/// Space, so that would put the keyboard on a parked Finder window; dinky, which has none, takes it instead (see
+/// `VirtualDesktopFocus`). Supersedes any focus in flight; with Finder already in front, one whose activation macOS
+/// already has lands after this returns and is undone then (`ownActivationLanded`).
 func focusDesktop(of display: Display) {
     AppState.shared.coordinator?.applier.supersedeFocus()
-    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
-          let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != finder.processIdentifier else { return }
+    guard let front = NSWorkspace.shared.frontmostApplication else { return }
+    let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
     let app = front.localizedName ?? "the front app"
     if let virtual = AppState.shared.virtualWorkspaces {
         let coordinator = AppState.shared.coordinator
-        let frontID = frontWindowID()
-        if frontID != 0, coordinator?.isParked(frontID) != true,
-           let window = coordinator?.model.windows[frontID],
-           let key = virtual.key(for: window.identity),
-           virtual.current(on: display) == key {
-            return
+        let keyboard = keyboardWindowID()
+        let shownHere = keyboard.map { id in
+            guard id != 0, coordinator?.isParked(id) != true, let window = coordinator?.model.windows[id],
+                  let key = virtual.key(for: window.identity) else { return false }
+            return virtual.current(on: display) == key
+        } ?? false
+        let kind: VirtualDesktopFocus.Front = front.processIdentifier == getpid() ? .dinky
+            : front.processIdentifier == finder?.processIdentifier ? .finder : .other
+        let finderHasWindow = finder.map { finder in
+            coordinator?.model.windows.values.contains { $0.pid == finder.processIdentifier && $0.isNormal }
+                ?? !normalWindows(of: finder.processIdentifier, [.optionOnScreenOnly]).isEmpty
+        } ?? true
+        let activate: (pid_t) -> Void = { pid in
+            if let applier = coordinator?.applier { applier.activate(pid: pid) } else { activateApp(pid) }
         }
-        // Any normal Finder window (including parked ones, since they share the physical Space)
-        // would be brought forward by activating Finder.
-        let hasFinderWindow = coordinator?.model.windows.values.contains { w in
-            w.pid == finder.processIdentifier && w.isNormal
-        } ?? !normalWindows(of: finder.processIdentifier, [.optionOnScreenOnly]).isEmpty
-        guard !hasFinderWindow else {
-            print("\(stamp()) focus: left the keyboard with \(app), activating Finder would show its window")
+        switch VirtualDesktopFocus.decide(front: kind, keyboard: keyboard, shownHere: shownHere,
+                                          finderHasWindow: finderHasWindow) {
+        case .stay:
+            return
+        case .finder:
+            guard let finder else { return }
+            print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
             fflush(stdout)
-            return
+            activate(finder.processIdentifier)
+        case .none:
+            print("\(stamp()) focus: took the keyboard from \(app), which has no window here; "
+                + "activating Finder would give it a parked window")
+            fflush(stdout)
+            activate(getpid())
         }
-        print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
-        fflush(stdout)
-        finder.activate()
         return
     }
+    guard let finder, front.processIdentifier != finder.processIdentifier else { return }
     guard dinky_window_space_id(frontWindowID()) != display.currentSpaceID else { return }
     let swoosh = dockSetting("workspaces-auto-swoosh") ?? true
     guard normalWindows(of: finder.processIdentifier, swoosh ? [.optionAll] : [.optionOnScreenOnly]).isEmpty else {
@@ -169,4 +202,13 @@ func focusDesktop(of display: Display) {
     fflush(stdout)
     noteOwnSwitch()
     finder.activate()
+}
+
+/// Asks macOS to activate an app; dinky itself, which runs without a Dock tile, by the one call that activates it.
+func activateApp(_ pid: pid_t) {
+    if pid == getpid() {
+        NSApp.activate(ignoringOtherApps: true)
+    } else {
+        NSRunningApplication(processIdentifier: pid)?.activate()
+    }
 }

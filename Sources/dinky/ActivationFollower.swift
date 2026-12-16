@@ -107,6 +107,14 @@ struct DirectSwitchGate {
         if hitDock { dockClickAt = max(dockClickAt, recordedAt) }
     }
 
+    /// A Dock click no activation took: macOS activates nothing for the tile of the app already in front, only asks
+    /// it to reopen, so nothing else reports it. Taken once; a newer click or an activation since takes it instead.
+    mutating func takeUnconsumedDockClick(recordedAt: UInt64) -> Bool {
+        guard dockClickAt == recordedAt else { return false }
+        dockClickAt = 0
+        return true
+    }
+
     mutating func takeForConsume(at now: UInt64) -> Consumption {
         let hadSwitcher = appSwitcherAt > 0 && now >= appSwitcherAt && now - appSwitcherAt < window
         let hadDock = dockClickAt > 0 && now >= dockClickAt && now - dockClickAt < window
@@ -141,7 +149,35 @@ func noteLeftMouseUp(at point: CGPoint) {
         guard directSwitchLock.withLock({ directSwitchGate.hasPendingClick(recordedAt: now) }) else { return }
         let hit = pointHitsDock(point)
         directSwitchLock.withLock { directSwitchGate.resolvePendingClick(recordedAt: now, hitDock: hit) }
+        if hit { onDockClick?(point, now) }
     }
+}
+
+/// Called on the main queue with a click the Dock took, and when. Set by the virtual workspace follower.
+private var onDockClick: ((CGPoint, UInt64) -> Void)?
+
+/// Whether a Dock click no activation followed was on the tile of the app that was and still is in front: macOS only
+/// asks that app to reopen. Finder's own tile counts; the Trash and folders, which open in Finder, have tiles of
+/// their own.
+func dockClickReopensFront(frontAtClick: pid_t, front: pid_t?, frontURL: URL?, tile: URL?) -> Bool {
+    guard let front, front == frontAtClick, let frontURL, let tile else { return false }
+    return frontURL.standardizedFileURL.path == tile.standardizedFileURL.path
+}
+
+/// The application a Dock tile at `point` stands for, nil for the Trash, a folder, a separator or no tile.
+private func dockTileURL(at point: CGPoint) -> URL? {
+    guard let dockPID = DockPIDCache.shared.current() else { return nil }
+    let dock = AXUIElementCreateApplication(dockPID)
+    AXUIElementSetMessagingTimeout(dock, 0.25)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(dock, Float(point.x), Float(point.y), &hit) == .success, let hit else {
+        return nil
+    }
+    var subrole: CFTypeRef?, url: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(hit, kAXSubroleAttribute as CFString, &subrole) == .success,
+          subrole as? String == "AXApplicationDockItem",
+          AXUIElementCopyAttributeValue(hit, kAXURLAttribute as CFString, &url) == .success else { return nil }
+    return (url as? URL) ?? (url as? String).flatMap(URL.init(string:))
 }
 
 private func consumeDirectSwitchCommit(at now: UInt64, bundleID: String?) -> Bool {
@@ -277,17 +313,15 @@ struct VirtualActivationGate {
         return generation
     }
 
+    /// The parked window of the activated app still holding the keyboard after the grace: the activation left it
+    /// there. Which window that calls for, one shown here or this one's workspace, is the coordinator's to decide.
     func confirmedTarget(_ ticket: Int, sameSession: Bool, activePID: pid_t, focused: WindowID,
                          windows: [WindowID: Window], parked: (WindowID) -> Window.Identity?) -> Window.Identity? {
         guard ticket == generation, sameSession, let target = windows[focused],
               arrivalFocus == nil || arrivalFocus == target.identity,
               target.pid == activePID, target.isNormal, !target.isMinimized,
               parked(focused) == target.identity else { return nil }
-        // A launcher can open a sibling here before keyboard focus catches up.
-        let hasSibling = windows.values.contains {
-            $0.pid == activePID && $0.isNormal && !$0.isMinimized && parked($0.id) != $0.identity
-        }
-        return hasSibling ? nil : target.identity
+        return target.identity
     }
 }
 
@@ -316,42 +350,64 @@ private func installVirtualActivationFollower() {
         let now = uptime()
         let direct = consumeDirectSwitchCommit(at: now, bundleID: app.bundleIdentifier)
         if coordinator.ownActivationLanded(pid: app.processIdentifier, direct: direct) { return }
-        let enabledSince = coordinator.enabledSince
-        let follow = coordinator.config.followAppActivation
-        func emptyWorkspaceFocus() -> Window.Identity? {
-            guard let display = coordinator.displays.focusedDisplay(),
-                  let key = coordinator.virtualWorkspaces?.current(on: display),
-                  coordinator.bestFocusTarget(on: key) == nil else { return nil }
-            return coordinator.parkedWindows[coordinator.readFocusedWindow()]?.identity
+        followVirtualActivation(of: app, direct: direct, at: now, coordinator: coordinator)
+    }
+    // A click on the Dock tile of the app in front is as much the user's as one on any other, but activates
+    // nothing. Once an activation would have taken it, it is that app's.
+    onDockClick = { point, clickedAt in
+        guard let front = NSWorkspace.shared.frontmostApplication else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(appSwitcherWindow))) {
+            guard directSwitchLock.withLock({ directSwitchGate.takeUnconsumedDockClick(recordedAt: clickedAt) }),
+                  let coordinator = AppState.shared.coordinator,
+                  let app = NSWorkspace.shared.frontmostApplication,
+                  dockClickReopensFront(frontAtClick: front.processIdentifier, front: app.processIdentifier,
+                                        frontURL: app.bundleURL, tile: dockTileURL(at: point)) else { return }
+            print("\(stamp()) activate \(app.localizedName ?? "?"): Dock click on the app in front")
+            fflush(stdout)
+            followVirtualActivation(of: app, direct: true, at: uptime(), coordinator: coordinator)
         }
-        guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow,
-                                                 emptyWorkspaceFocus: emptyWorkspaceFocus),
-              AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
-              follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
-        let pid = app.processIdentifier
-        func present(confirmed: Window.Identity? = nil) {
-            let before = coordinator.visibleWorkspaceKeys
-            coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier, confirmed: confirmed,
-                                                main: { mainWindowID(of: pid) },
-                                                ordered: { normalWindows(of: pid, [.optionAll]) })
-            // Activation follows present directly, bypassing the workspace command hook.
-            if coordinator.visibleWorkspaceKeys != before { virtualGate.interrupt(at: uptime()) }
-        }
-        if direct { return present() }
+    }
+}
 
-        // Allow a newly opened document to take focus here. Without a gesture, never
-        // infer intent from main-window or stacking order, only actual keyboard focus.
-        let overview = MissionControl.shared.generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
-            guard AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
-                  MissionControl.shared.generation == overview else { return }
-            let focused = coordinator.readFocusedWindow()
-            guard let identity = virtualGate.confirmedTarget(
-                ticket, sameSession: coordinator.enabledSince == enabledSince, activePID: pid, focused: focused,
-                windows: coordinator.model.windows, parked: { coordinator.parkedWindows[$0]?.identity }
-            ) else { return }
-            present(confirmed: identity)
-        }
+/// Follows `app`'s activation, by a gesture (`direct`) at once, else once its grace confirms the keyboard is on
+/// one of its parked windows.
+private func followVirtualActivation(of app: NSRunningApplication, direct: Bool, at now: UInt64,
+                                     coordinator: Coordinator) {
+    let enabledSince = coordinator.enabledSince
+    let follow = coordinator.config.followAppActivation
+    func emptyWorkspaceFocus() -> Window.Identity? {
+        guard let display = coordinator.displays.focusedDisplay(),
+              let key = coordinator.virtualWorkspaces?.current(on: display),
+              coordinator.bestFocusTarget(on: key) == nil else { return nil }
+        return coordinator.parkedWindows[coordinator.readFocusedWindow()]?.identity
+    }
+    guard let ticket = virtualGate.activated(direct: direct, at: now, sinceEnable: -enabledSince.timeIntervalSinceNow,
+                                             emptyWorkspaceFocus: emptyWorkspaceFocus),
+          AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+          follow.enabled, follow.follows(bundleID: app.bundleIdentifier) else { return }
+    let pid = app.processIdentifier
+    func present(confirmed: Window.Identity? = nil) {
+        let before = coordinator.visibleWorkspaceKeys
+        coordinator.followVirtualActivation(pid: pid, bundleID: app.bundleIdentifier, confirmed: confirmed,
+                                            main: { mainWindowID(of: pid) },
+                                            ordered: { normalWindows(of: pid, [.optionAll]) })
+        // Activation follows present directly, bypassing the workspace command hook.
+        if coordinator.visibleWorkspaceKeys != before { virtualGate.interrupt(at: uptime()) }
+    }
+    if direct { return present() }
+
+    // Allow a newly opened document to take focus here. Without a gesture, never
+    // infer intent from main-window or stacking order, only actual keyboard focus.
+    let overview = MissionControl.shared.generation
+    DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(windowGrace))) {
+        guard AppState.shared.enabled, app.isActive, !MissionControl.shared.active,
+              MissionControl.shared.generation == overview else { return }
+        let focused = coordinator.readFocusedWindow()
+        guard let identity = virtualGate.confirmedTarget(
+            ticket, sameSession: coordinator.enabledSince == enabledSince, activePID: pid, focused: focused,
+            windows: coordinator.model.windows, parked: { coordinator.parkedWindows[$0]?.identity }
+        ) else { return }
+        present(confirmed: identity)
     }
 }
 

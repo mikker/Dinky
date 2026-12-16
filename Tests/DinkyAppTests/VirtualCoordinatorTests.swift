@@ -346,6 +346,98 @@ struct VirtualCoordinatorTests {
         #expect(own.claim(8, generation: 1, at: OwnActivations.lifetime) == nil)
     }
 
+    enum ActivationPath: CaseIterable { case cmdTab, dock, launcher }
+
+    /// What the follower does when the user activates `pid` by `path` with `focused` holding its keyboard: Cmd-Tab
+    /// and a Dock click are gestures and present at once; a launcher's activation waits for its grace and is
+    /// followed only on the gate's confirmation.
+    private func activate(_ f: Fixture, pid: pid_t, via path: ActivationPath, focused: WindowID) {
+        let c = f.coordinator
+        c.readFocusedWindow = { focused }
+        var switches = DirectSwitchGate()
+        switch path {
+        case .cmdTab: switches.noteAppSwitcherCommit(at: 1_000)
+        case .dock:
+            switches.noteLeftMouseUp(at: CGPoint(x: 600, y: 790), time: 1_000)
+            switches.resolvePendingClick(recordedAt: 1_000, hitDock: true)
+        case .launcher: break
+        }
+        let direct = switches.takeForConsume(at: 2_000) != .none
+        #expect(direct == (path != .launcher))
+        guard !c.ownActivationLanded(pid: pid, direct: direct) else { return }
+        var gate = VirtualActivationGate()
+        guard let ticket = gate.activated(direct: direct, at: 2_000, sinceEnable: 10) else { return }
+        let windows = f.model.windows
+        if direct {
+            return c.followVirtualActivation(pid: pid, bundleID: "com.apple.TextEdit",
+                                             main: { focused }, ordered: { [focused] + windows.keys.sorted() })
+        }
+        guard let confirmed = gate.confirmedTarget(ticket, sameSession: true, activePID: pid, focused: focused,
+                                                   windows: windows, parked: { c.parkedWindows[$0]?.identity })
+        else { return }
+        c.followVirtualActivation(pid: pid, bundleID: "com.apple.TextEdit", confirmed: confirmed,
+                                  main: { focused }, ordered: { [focused] + windows.keys.sorted() })
+    }
+
+    /// TextEdit's doc A is on workspace 1, shown, and doc B on workspace 3. Another app's window on 1 holds focus.
+    private func shownSiblingFixture() throws -> (f: Fixture, a: Window, b: Window) {
+        func window(_ id: WindowID, pid: pid_t, app: String, bundle: String) -> Window {
+            Window(identity: .init(id: id, pid: pid, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
+                   appName: app, bundleID: bundle, frame: CGRect(x: 100, y: 100, width: 500, height: 400),
+                   level: 0, spaceID: 900, isOrderedIn: true, isDocument: true, isVisible: true)
+        }
+        let a = window(10, pid: 77, app: "TextEdit", bundle: "com.apple.TextEdit")
+        let b = window(11, pid: 77, app: "TextEdit", bundle: "com.apple.TextEdit")
+        let other = window(12, pid: 88, app: "Finder", bundle: "com.apple.finder")
+        let f = try Fixture(windows: [a, b, other])
+        for w in [a, b, other] {
+            f.virtualWorkspaces.admit(w.identity, on: f.displayA)
+            f.addFloating(w)
+        }
+        _ = try f.virtualWorkspaces.move(b.identity, to: 3, follow: false)
+        try #require(f.run(.workspace(.number(3))).ok)
+        try #require(f.run(.workspace(.number(1))).ok)
+        f.coordinator.focus(a.id)
+        f.coordinator.focus(other.id)
+        try #require(f.coordinator.isParked(b.id) && !f.coordinator.isParked(a.id))
+        return (f, a, b)
+    }
+
+    /// Fuzz seeds 42 (Cmd-Tab), 555 (Dock) and 8 (`open -a`): with TextEdit's A shown here and parked B its main
+    /// window, activating TextEdit stayed here and left the keyboard on B. It must stay and focus A, whatever the
+    /// keyboard reads as when a gesture lands.
+    @Test(arguments: [(ActivationPath.cmdTab, true), (.cmdTab, false), (.dock, true), (.dock, false), (.launcher, true)])
+    func activatingAnAppWithAWindowShownHereFocusesItAndNeverAParkedOne(path: ActivationPath,
+                                                                         keyboardOnParked: Bool) throws {
+        let (f, a, b) = try shownSiblingFixture()
+        let focused = f.focusedIDs.count
+        activate(f, pid: a.pid, via: path, focused: keyboardOnParked ? b.id : 0)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 1)
+        #expect(f.coordinator.isParked(b.id))
+        #expect(f.focusedIDs.count == focused + 1)
+        #expect(f.focusedIDs.last == a.id)
+    }
+
+    /// The shown window already holding the keyboard is left alone.
+    @Test(arguments: ActivationPath.allCases)
+    func activatingAnAppWhoseShownWindowHasTheKeyboardChangesNothing(path: ActivationPath) throws {
+        let (f, a, _) = try shownSiblingFixture()
+        let focused = f.focusedIDs.count
+        activate(f, pid: a.pid, via: path, focused: a.id)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 1)
+        #expect(f.focusedIDs.count == focused)
+    }
+
+    /// All its windows parked: activating it switches to the workspace of its most recent one and focuses it.
+    @Test(arguments: ActivationPath.allCases)
+    func activatingAnAppWithEveryWindowParkedFollowsTheOneWithTheKeyboard(path: ActivationPath) throws {
+        let (f, a, b) = try shownSiblingFixture()
+        try #require(f.run(.workspace(.number(2))).ok)
+        activate(f, pid: a.pid, via: path, focused: b.id)
+        #expect(f.virtualWorkspaces.current(on: f.displayA) == 3)
+        #expect(f.focusedIDs.last == b.id)
+    }
+
     @Test func timedOutTileRestoreRetriesOnlyFromAttemptedPositionAndOriginalSize() throws {
         let w = try Fixture().makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))
         let f = try Fixture(windows: [w])

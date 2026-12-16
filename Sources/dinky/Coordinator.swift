@@ -159,6 +159,11 @@ final class Coordinator {
         return parkingJournal.awaitingRescue(window, displays: displays.displays)
     }
 
+    /// The user activated `pid`'s app (or, delayed, a launcher did and `confirmed` is the parked window that took its
+    /// keyboard). macOS gives the keyboard to the app's main window, which can be a parked one, as it is after the
+    /// app's shown window was minimized and came back. With a window shown, that one is focused and the workspace
+    /// stays; only an app with every window parked brings the workspace of the one with the keyboard, or else of
+    /// its main or frontmost one.
     func followVirtualActivation(pid: pid_t, bundleID: String?, confirmed: Window.Identity? = nil,
                                  main: () -> WindowID, ordered: () -> [WindowID]) {
         let follow = config.followAppActivation
@@ -167,6 +172,15 @@ final class Coordinator {
 
         let visible = spaces.visibleKeys
         let windows = model.windows.values.filter { $0.pid == pid && $0.isNormal && !$0.isMinimized }
+        let shown = Set(windows.filter { !isParked($0.id) && spaces.key(for: $0.identity).map(visible.contains) == true }
+            .map(\.id))
+        if !shown.isEmpty {
+            let keyboard = readFocusedWindow()
+            guard !shown.contains(keyboard) else { return }
+            if let id = shownActivationTarget(shown, ordered: ordered) { focus(id) }
+            return
+        }
+
         var candidates: [WindowID: Window.Identity] = [:]
         for window in windows {
             guard parkedWindows[window.id]?.identity == window.identity,
@@ -176,8 +190,8 @@ final class Coordinator {
         }
         guard !candidates.isEmpty else { return }
 
-        // focusedWindow deliberately masks parked IDs. Only a positive focus read should
-        // pull us away from a visible sibling; never choose by dictionary iteration order.
+        // focusedWindow deliberately masks parked IDs, so read the keyboard raw. Never choose by dictionary
+        // iteration order.
         let target: Window.Identity?
         if let confirmed {
             guard candidates[confirmed.id] == confirmed else { return }
@@ -185,7 +199,6 @@ final class Coordinator {
         } else if let focused = candidates[readFocusedWindow()] {
             target = focused
         } else {
-            guard !windows.contains(where: { !isParked($0.id) }) else { return }
             target = candidates.count == 1 ? candidates.values.first
                 : candidates[main()] ?? ordered().lazy.compactMap { candidates[$0] }.first
         }
@@ -193,6 +206,18 @@ final class Coordinator {
         let before = spaces.snapshot()
         guard let change = try? spaces.show(Int(key), focusing: target) else { return }
         _ = VirtualCommand.commit(change, before: before, spaces: spaces, present: presentVirtualChange)
+    }
+
+    /// Of an activated app's shown windows, the one last focused on the focused display's workspace, then on any
+    /// other shown workspace, then its frontmost.
+    private func shownActivationTarget(_ shown: Set<WindowID>, ordered: () -> [WindowID]) -> WindowID? {
+        guard let virtual = virtualWorkspaces else { return nil }
+        let current = displays.focusedDisplay().flatMap { virtual.current(on: $0) }
+        let keys = (current.map { [$0] } ?? []) + virtual.visibleKeys.sorted().filter { $0 != current }
+        if let remembered = keys.lazy.compactMap({ self.lastFocusedByWorkspace[$0] }).first(where: shown.contains) {
+            return remembered
+        }
+        return ordered().first(where: shown.contains) ?? shown.min()
     }
 
     /// macOS reported `pid`'s app active. True when dinky asked for that, so it is no activation to follow. One
