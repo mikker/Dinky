@@ -15,14 +15,10 @@ struct VirtualParking: Equatable {
     }
 
     static func plan(_ window: CGRect, source: String, displays: [Display]) -> VirtualParking? {
-        guard valid(window), window.width > corner, window.height > corner,
-              Set(displays.map(\.uuid)).count == displays.count,
-              displays.allSatisfy({ valid($0.frame) }) else { return nil }
+        guard valid(window), window.width > corner, window.height > corner, consistent(displays) else { return nil }
 
         for display in preferred(displays, source: source) {
-            guard valid(display.visibleArea) else { continue }
-            let area = display.visibleArea.intersection(display.frame)
-            guard valid(area), area.width >= corner, area.height >= corner else { continue }
+            guard let area = workArea(of: display), area.width >= corner, area.height >= corner else { continue }
             for x in [area.maxX - corner, area.minX + corner - window.width] {
                 let origin = CGPoint(x: x, y: area.maxY - corner)
                 let target = CGRect(origin: origin, size: window.size)
@@ -43,13 +39,9 @@ struct VirtualParking: Equatable {
     /// the window, and its app, or a resize still landing, may change its size meanwhile. What must hold is
     /// what shows, so corner overlap and multi-display leaks are checked against `actual` on the current snapshot.
     func accepts(_ actual: CGRect, displays: [Display]) -> Bool {
-        guard Self.valid(actual), actual.minX == frame.minX,
-              Set(displays.map(\.uuid)).count == displays.count,
-              displays.allSatisfy({ Self.valid($0.frame) }),
+        guard Self.valid(actual), actual.minX == frame.minX, Self.consistent(displays),
               let display = displays.first(where: { $0.uuid == displayUUID }),
-              Self.valid(display.visibleArea) else { return false }
-        let area = display.visibleArea.intersection(display.frame)
-        guard Self.valid(area), area.width >= Self.corner, area.height >= Self.corner,
+              let area = Self.workArea(of: display), area.width >= Self.corner, area.height >= Self.corner,
               actual.minY <= frame.minY, actual.minY >= area.minY else { return false }
         let overlap = actual.intersection(area)
         guard overlap.width == Self.corner, overlap.height >= Self.corner else { return false }
@@ -74,9 +66,7 @@ struct VirtualParking: Equatable {
     static func restore(_ saved: CGRect, source: String, displays: [Display]) -> CGRect? {
         guard valid(saved) else { return nil }
         for display in preferred(displays, source: source) {
-            guard valid(display.frame), valid(display.visibleArea) else { continue }
-            let area = display.visibleArea.intersection(display.frame)
-            guard valid(area) else { continue }
+            guard let area = workArea(of: display) else { continue }
             let width = min(saved.width, area.width)
             let height = min(saved.height, area.height)
             return CGRect(x: min(max(saved.minX, area.minX), area.maxX - width),
@@ -92,6 +82,18 @@ struct VirtualParking: Equatable {
             if a.isMain != b.isMain { return a.isMain }
             return a.uuid < b.uuid
         }
+    }
+
+    /// The display's visible area, clipped to the display. Nil when either is unusable.
+    private static func workArea(of display: Display) -> CGRect? {
+        guard valid(display.frame), valid(display.visibleArea) else { return nil }
+        let area = display.visibleArea.intersection(display.frame)
+        return valid(area) ? area : nil
+    }
+
+    /// Displays with distinct UUIDs and usable frames, the snapshot parking can trust.
+    private static func consistent(_ displays: [Display]) -> Bool {
+        Set(displays.map(\.uuid)).count == displays.count && displays.allSatisfy { valid($0.frame) }
     }
 
     private static func valid(_ rect: CGRect) -> Bool {
