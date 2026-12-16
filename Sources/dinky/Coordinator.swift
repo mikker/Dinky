@@ -955,6 +955,14 @@ final class Coordinator {
                     self.animator.noteLanded(results)
                     self.edit(key) { $0.minimumSizes = self.minimumSizes(in: $0) }
                     self.flush()
+                    // A refusal is told from an app catching up by a later pass, which probes it: run that pass
+                    // soon rather than on the next event, so a real minimum is laid out around at once.
+                    if !self.applier.unconfirmedMinimums.isDisjoint(with: layout.order) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                            self?.layouts.dirty.insert(key)
+                            self?.flush()
+                        }
+                    }
                 }
             }
         }

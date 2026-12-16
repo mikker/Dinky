@@ -135,9 +135,9 @@ defaults write com.apple.dock workspaces-auto-swoosh -bool true && killall Dock
   and recent `WindowManager` rejections for `dinky`.
 - Apps refuse some sizes (Safari's minimum width, Terminal's grid). dinky lays
   out around them, but tiles can overlap or leave gaps. A window has a minimum
-  size once it comes back at the same size for two different sizes asked, so
-  the first window of an app may overlap its neighbor until its tile changes
-  size. dinky remembers each app's minimum size; Clear Saved Minimum Sizes in
+  size once it comes back at the same size for two different sizes asked: after
+  a first refusal, dinky asks a smaller size a moment later, so the first window
+  of an app may overlap its neighbor briefly. dinky remembers each app's minimum size; Clear Saved Minimum Sizes in
   the menu forgets them.
 - macOS cannot focus a window on another Space, so dinky switches first.
 

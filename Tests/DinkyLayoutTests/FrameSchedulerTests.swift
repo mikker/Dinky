@@ -288,10 +288,23 @@ struct FrameSchedulerTests {
         #expect(results[0].got?.width == 574)
         #expect(fake.writes(to: 10).count == 2)
         #expect(scheduler.minimumSizes == [:], "one refusal could be an app still catching up")
-        _ = submitAndWait(scheduler, [job(1, 10, 0)])
-        #expect(scheduler.minimumSizes == [:], "the same size asked again proves nothing a grid snap would not")
         _ = submitAndWait(scheduler, [job(1, 10, 0, width: 200)])
         #expect(scheduler.minimumSizes == [10: CGSize(width: 574, height: 0)])
+    }
+
+    /// Fuzz seed 1337: TextEdit refused a 100 pt tile once and nothing asked another size, so its 115 pt
+    /// minimum went unlearned and it overflowed the margin until some later, different layout.
+    @Test func `A refusal is confirmed by the next pass of the same layout`() {
+        let fake = FakeWindows(minWidths: [10: 115])
+        let scheduler = fake.scheduler()
+        _ = submitAndWait(scheduler, [job(1, 10, 0)])
+        #expect(scheduler.minimumSizes == [:], "one refusal could be an app still catching up")
+        #expect(scheduler.unconfirmedMinimums == [10], "so the caller runs that next pass soon")
+        let again = submitAndWait(scheduler, [job(1, 10, 0)])
+        #expect(scheduler.minimumSizes == [10: CGSize(width: 115, height: 0)])
+        #expect(scheduler.unconfirmedMinimums == [])
+        #expect(again.map(\.matched) == [true])
+        #expect(again.map(\.retried) == [false], "already where its minimum lets it be")
     }
 
     @Test func `A window that snaps to a grid shows no minimum, one with a real minimum does`() {
@@ -313,6 +326,8 @@ struct FrameSchedulerTests {
             _ = submitAndWait(refusing, [job])
         }
         #expect(snapping.minimumSizes == [:])
+        #expect(snapping.unconfirmedMinimums == [], "probed once, a grid snap asks for no more follow-up passes")
+        #expect(grid.size == CGSize(width: 105, height: 208), "left at its last tile, not the smaller probe")
         #expect(refusing.minimumSizes == [10: CGSize(width: 500, height: 400)])
     }
 

@@ -61,6 +61,9 @@ public final class FrameScheduler: @unchecked Sendable {
     private var minimums: [WindowID: CGSize] = [:]
     /// The last refusal of each window: a minimum once a pass asking for another size sees the same one.
     private var candidates: [WindowID: Refusal] = [:]
+    /// Windows asked a smaller size to tell a minimum from a grid snap. Once each, so a window that snaps is not
+    /// probed, and followed up on, at every pass.
+    private var probed: Set<WindowID> = []
     /// Bumped by `cancel`; writes queued under an older generation are dropped.
     private var generation = 0
     private var positions: [ObjectIdentifier: Positions] = [:]
@@ -90,6 +93,10 @@ public final class FrameScheduler: @unchecked Sendable {
     /// Sizes windows refused to go below, the same for two different sizes asked. Only dimensions that were
     /// refused are set.
     public var minimumSizes: [WindowID: CGSize] { lock.withLock { minimums } }
+
+    /// Windows that refused a size once and have not been probed yet: the next pass asking them the same size
+    /// probes them, so a caller runs it soon rather than waiting for a layout that happens to differ.
+    public var unconfirmedMinimums: Set<WindowID> { lock.withLock { Set(candidates.keys).subtracting(probed) } }
 
     /// Queue frames. `completion` gets the results of every process queue these jobs went to,
     /// once each has written them (or newer frames for the same windows).
@@ -242,6 +249,7 @@ public final class FrameScheduler: @unchecked Sendable {
         lock.withLock {
             minimums[id] = nil
             candidates[id] = nil
+            probed.remove(id)
             for app in apps.values { app.latest[id] = nil }
             // What steps wrote is the queue's alone, so it is cleared there, after anything already queued.
             for app in apps.values { app.queue.async { app.written[id] = nil; app.stepSizes[id] = nil } }
@@ -276,7 +284,7 @@ public final class FrameScheduler: @unchecked Sendable {
 
     /// Forgets every minimum size and refusal, so windows are asked for their tiles again.
     public func forgetMinimums() {
-        lock.withLock { minimums = [:]; candidates = [:] }
+        lock.withLock { minimums = [:]; candidates = [:]; probed = [] }
     }
 
     /// Drops every frame not written yet, including a second try already under way. Completions still run,
@@ -354,16 +362,29 @@ public final class FrameScheduler: @unchecked Sendable {
     /// Write, settle, read back; write the misses once more, settle, read back again. Writes only while `live`.
     /// A window already where its recorded minimum size lets it be is neither written nor retried. A window
     /// still at a size an animation step asked for is catching up, not refusing, so it shows no minimum.
+    /// A window that refused this size on an earlier pass is first asked a smaller one, its probe: it comes back
+    /// the same if the refusal was a minimum, which is then laid out around, and smaller if it was a grid snap,
+    /// which the retry then puts back on its tile.
     private func run(_ jobs: [FrameJob], stepSizes: [WindowID: Set<CGSize>], live: (FrameJob) -> Bool) -> [FrameResult] {
-        var results = jobs.map { job in
+        var probes: [Int: FrameJob] = [:]
+        var results = jobs.enumerated().map { i, job in
             let current = read(job), target = reachable(job)
             let write = live(job) && !(current?.isClose(to: target, within: 1) ?? false)
-            if write { self.write(job, current) }
+            if write {
+                probes[i] = probe(job)
+                self.write(probes[i] ?? job, current)
+            }
             return FrameResult(job: job, target: target, got: current, written: write)
         }
         let written = results.indices.filter { results[$0].written }
         guard !written.isEmpty else { return results }
         settleAndRead(&results, indices: written, isRetry: false)
+        for (i, probe) in probes {
+            var result = results[i]
+            result.job = probe
+            recordMinimum(result, stepSizes: stepSizes[probe.id] ?? [])
+            results[i].target = reachable(results[i].job)
+        }
 
         // Only windows that answered and landed elsewhere; an unreadable (possibly hung) one is not worth a second try.
         let misses = written.filter { i in results[i].got.map { !$0.isClose(to: results[i].target, within: 2) } ?? false }
@@ -424,6 +445,23 @@ public final class FrameScheduler: @unchecked Sendable {
                 }
             }
             pending = stillWaiting
+        }
+    }
+
+    /// The job with its size halved in each dimension the window refused when asked this same size before, if it
+    /// has not been probed yet. Half, so a grid snap lands at least a row or column smaller.
+    private func probe(_ job: FrameJob) -> FrameJob? {
+        lock.withLock {
+            guard let seen = candidates[job.id], !probed.contains(job.id) else { return nil }
+            func size(_ asked: CGFloat, _ refusedAsked: CGFloat, _ refusedGot: CGFloat) -> CGFloat? {
+                refusedGot == 0 ? asked : abs(asked - refusedAsked) <= 2 ? (asked / 2).rounded() : nil
+            }
+            guard let width = size(job.frame.width, seen.asked.width, seen.got.width),
+                  let height = size(job.frame.height, seen.asked.height, seen.got.height) else { return nil }
+            self.probed.insert(job.id)
+            var probe = job
+            probe.frame.size = CGSize(width: width, height: height)
+            return probe
         }
     }
 
