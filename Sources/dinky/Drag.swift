@@ -97,25 +97,19 @@ extension Coordinator {
 
     private func crossMonitorSplit(of id: WindowID, on targetKey: UInt64) -> (target: WindowID, side: Direction)? {
         guard settings(for: targetKey).tiling, let workspace = workspaces[targetKey] else { return nil }
-        let layout = workspace.layout()
-        guard let target = dropTarget(of: id, in: layout),
-              let hold = dragHold, hold.armed, hold.target == target,
-              let pointer, let tile = layout.frames[target] else { return nil }
+        // Split as a drop would, once the window has joined the tree it lands in.
         var preview = workspace
         preview.insert(id)
-        guard preview.canSplit(target, with: id) else { return nil }
-        let x = (pointer.x - tile.midX) / tile.width, y = (pointer.y - tile.midY) / tile.height
-        return (target, abs(x) >= abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .up : .down))
+        guard let drop = drop(of: id, in: preview, workspace.layout()), let side = drop.side else { return nil }
+        return (drop.target, side)
     }
 
     private func moveAcrossMonitors(_ id: WindowID, window: Window, to targetKey: UInt64,
                                     split: (target: WindowID, side: Direction)?) -> Bool {
         let before = virtualWorkspaces.snapshot()
         guard let change = try? virtualWorkspaces.move(window.identity, to: Int(targetKey), follow: true),
-              presentVirtualChange(change) else {
-            virtualWorkspaces.restore(before)
-            return false
-        }
+              VirtualCommand.commit(change, before: before, spaces: virtualWorkspaces, present: presentVirtualChange)
+        else { return false }
         if let split, placements[id]?.space == targetKey {
             edit(targetKey) { $0.split(split.target, with: id, on: split.side) }
             flush()

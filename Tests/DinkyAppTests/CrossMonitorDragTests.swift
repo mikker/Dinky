@@ -125,6 +125,23 @@ struct CrossMonitorDragTests {
         #expect(virtualChanged == 1)
     }
 
+    @Test func armedHoldSplitsTheTileOnTheOtherMonitor() throws {
+        let droppedFrame = CGRect(x: 1250, y: 120, width: 600, height: 800)
+        let (coordinator, virtual, winA, _, winB, start) = fixture(initialWinAFrame: droppedFrame)
+        let wA = try #require(coordinator.model.windows[winA])
+        let pointer = CGPoint(x: 1250, y: 400)
+        coordinator.readPointer = { pointer }
+        coordinator.dragHold = DragHold(target: winB, at: pointer, armed: true)
+
+        coordinator.dropped(winA, from: start)
+
+        #expect(virtual.key(for: wA.identity) == 3)
+        let frames = try #require(coordinator.workspaces[3]?.layout().frames)
+        let a = try #require(frames[winA]), b = try #require(frames[winB])
+        #expect(a.maxX <= b.minX)
+        #expect(a.minY == b.minY)
+    }
+
     @Test func dragOntoUntiledMonitorWorkspaceLeavesWindowUntiled() throws {
         let droppedFrame = CGRect(x: 1350, y: 120, width: 600, height: 800)
         let (coordinator, virtual, winA, siblingA, _, start) = fixture(
