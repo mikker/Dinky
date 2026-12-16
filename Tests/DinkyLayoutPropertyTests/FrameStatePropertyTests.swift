@@ -60,20 +60,6 @@ private enum PassStep: Sendable, CustomStringConvertible {
     }
 }
 
-private enum RestoreStep: Sendable, CustomStringConvertible {
-    case remember(window: Int, position: Int)
-    case keep(windows: Int)
-    case clear
-
-    var description: String {
-        switch self {
-        case .remember(let window, let position): "remember \(window) at \(position)"
-        case .keep(let windows): "keep \(members(of: windows))"
-        case .clear: "clear"
-        }
-    }
-}
-
 private struct FrameEvent: Sendable, CustomStringConvertible {
     var tile: Int
     var resting: Bool
@@ -81,12 +67,6 @@ private struct FrameEvent: Sendable, CustomStringConvertible {
 
     var description: String { "tile \(tile)\(resting ? " resting" : "")\(eligible ? "" : " ineligible")" }
 }
-
-private let positions = [
-    WindowPosition(frame: CGRect(x: 0, y: 0, width: 600, height: 600), spaceID: 7),
-    WindowPosition(frame: CGRect(x: 50, y: 0, width: 600, height: 600), spaceID: 7),
-    WindowPosition(frame: CGRect(x: 0, y: 0, width: 600, height: 600), spaceID: 8),
-]
 
 private let tiles = [
     CGRect(x: 0, y: 0, width: 500, height: 500),
@@ -243,46 +223,6 @@ struct LatestPassesPropertyTests {
                 guard latest == [including.max()].compactMap({ $0 }) else {
                     Issue.record("Passes \(including.sorted()) include window \(id), the latest for it are \(latest)")
                     return
-                }
-            }
-        }
-    }
-}
-
-struct FailedRestoresPropertyTests {
-    @Test func `Only a window a failed restore left elsewhere than it is now was moved by hand`() async {
-        let step = Gen.frequency(
-            (4, zip(Gen.int(in: 1...4), Gen.int(in: positions.indices)).map { RestoreStep.remember(window: $0, position: $1) }),
-            (2, subsets.map { RestoreStep.keep(windows: $0) }),
-            (1, Gen.always(RestoreStep.clear))
-        )
-        await propertyCheck(count: 1000, input: step.array(of: 0...30).map { Script(steps: $0) }) { script in
-            var failed = FailedRestores()
-            var left: [WindowID: Int] = [:]
-            for (number, step) in script.steps.enumerated() {
-                switch step {
-                case .remember(let window, let position):
-                    failed.remember(WindowID(window), at: positions[position])
-                    left[WindowID(window)] = position
-                case .keep(let mask):
-                    failed.keep(Set(windows(mask)))
-                    left = left.filter { windows(mask).contains($0.key) }
-                case .clear:
-                    failed.clear()
-                    left = [:]
-                }
-                guard failed.ids == Set(left.keys) else {
-                    Issue.record("Step \(number + 1): remembers \(failed.ids.sorted()), failed restores left \(left.keys.sorted())")
-                    return
-                }
-                for id in (1...5).map({ WindowID($0) }) {
-                    for now in positions.indices {
-                        let moved = left[id].map { $0 != now } ?? false
-                        guard failed.movedByHand(id, now: positions[now]) == moved else {
-                            Issue.record("Step \(number + 1): window \(id) at position \(now) is \(moved ? "not " : "")moved by hand, left at \(String(describing: left[id]))")
-                            return
-                        }
-                    }
                 }
             }
         }

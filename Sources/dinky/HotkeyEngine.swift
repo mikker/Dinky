@@ -46,11 +46,6 @@ final class HotkeyEngine: @unchecked Sendable {
     private var _onAppSwitcherCommit: (() -> Void)?
     private var _onLeftMouseUp: ((CGPoint) -> Void)?
 
-    var isTapOperational: Bool {
-        guard let port = lock.withLock({ tap }) else { return false }
-        return CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port)
-    }
-
     private var switcher = AppSwitcherTracker()
 
     var currentMode: String { lock.withLock { reportedMode } }
