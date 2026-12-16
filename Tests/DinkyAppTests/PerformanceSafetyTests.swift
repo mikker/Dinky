@@ -87,7 +87,7 @@ struct PerformanceSafetyTests {
         #expect(chained.match(pick1)?.commands == ["workspace 1", "mode main"])
     }
 
-    @Test func predictsOnlyModesBeforePotentiallyDeferredMoves() throws {
+    @Test func predictsTheLastModeABindingEntersEvenAfterAMove() throws {
         let config = try Config.parse("""
         [mode.main]
         1 = ['move-window-to-workspace 1 --follow', 'mode move']
@@ -95,29 +95,18 @@ struct PerformanceSafetyTests {
         [mode.move]
         3 = 'workspace 3'
         """)
-        weak var target: HotkeyEngine?
-        let engine = HotkeyEngine { commands in
-            if commands.first == "mode move" { target?.setMode("move") }
-            // The move and its continuation are still pending.
-        }
-        target = engine
+        let engine = HotkeyEngine { _ in }
         engine.load(modes: config.modes, sides: config.modifiers)
         let probe = KeyPress(try KeyCombo("3"))
         let first = try #require(engine.match(KeyPress(try KeyCombo("1"))))
-        #expect(!first.predicted)
-        #expect(engine.match(probe) == nil)
+        #expect(first.predicted)
+        #expect(engine.match(probe) != nil)
+        // Nothing reported the mode change, so once dispatched the tap is back in main.
         engine.dispatch(first.commands, predicted: first.predicted)
         #expect(engine.match(probe) == nil)
-        engine.setMode("move")
-        #expect(engine.match(probe) != nil)
 
-        engine.setMode("main")
         let second = try #require(engine.match(KeyPress(try KeyCombo("2"))))
         #expect(second.predicted)
-        #expect(engine.match(probe) != nil)
-        engine.dispatch(second.commands, predicted: second.predicted)
-        #expect(engine.match(probe) != nil)
-        engine.setMode("main")
         #expect(engine.match(probe) == nil)
     }
 

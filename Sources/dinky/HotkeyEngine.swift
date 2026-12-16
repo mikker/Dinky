@@ -95,18 +95,12 @@ final class HotkeyEngine: @unchecked Sendable {
         if let previous { onModeChange?("main", previous) }
     }
 
-    // Compile off the tap thread. After a potentially deferred move only
-    // the dispatcher knows when the remaining mode changes take effect.
+    /// The mode the binding leaves the tap in: its last `mode` that names one. Compiled off the tap thread.
     private static func prediction(for binding: KeyBinding, modes: [String: Mode]) -> String? {
-        var next: String?
-        for line in binding.commands {
-            switch try? Command.parse(line) {
-            case .moveWindowToWorkspace, .targetWindow(_, .moveWindowToWorkspace): return next
-            case .mode(let name) where modes[name] != nil: next = name
-            default: continue
-            }
-        }
-        return next
+        binding.commands.compactMap { line -> String? in
+            guard case .mode(let name) = try? Command.parse(line), modes[name] != nil else { return nil }
+            return name
+        }.last
     }
 
     func setMode(_ name: String) {
