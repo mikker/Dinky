@@ -47,17 +47,19 @@ final class Onboarding: NSObject {
     func showAccessAgain() {
         guard timer != nil else { return }
         shownAccess = nil
-        _ = accessGranted()
+        _ = accessGranted(front: true)
     }
 
-    /// Whether dinky has access to all apps. If not, shows the step for the access it has.
-    private func accessGranted() -> Bool {
+    /// Whether dinky has access to all apps. If not, shows the step for the access it has. A change while
+    /// the step is on screen only updates it, unless `front`: the user is in System Settings mid-change.
+    private func accessGranted(front: Bool = false) -> Bool {
         let level = Access.current()
         guard level != .allApps else { return true }
         if level != shownAccess {
             shownAccess = level
             let step = AccessStep.for(level, os: ProcessInfo.processInfo.operatingSystemVersion)
-            show(title: step.title, text: step.text, buttons: [button(step.button, #selector(openAccessibility))])
+            show(title: step.title, text: step.text, buttons: [button(step.button, #selector(openAccessibility))],
+                 inPlace: !front)
         }
         return false
     }
@@ -138,7 +140,13 @@ final class Onboarding: NSObject {
         NSButton(title: title, target: self, action: action)
     }
 
-    private func show(title: String, text: String, buttons: [NSButton]) {
+    /// Whether showing a step activates dinky and orders its window front: always when the window isn't on
+    /// screen yet; when it is, unless the step only updates `inPlace`.
+    static func bringsFront(windowVisible: Bool, inPlace: Bool) -> Bool {
+        !windowVisible || !inPlace
+    }
+
+    private func show(title: String, text: String, buttons: [NSButton], inPlace: Bool = false) {
         let heading = NSTextField(labelWithString: title)
         heading.font = .boldSystemFont(ofSize: 15)
         let body = NSTextField(wrappingLabelWithString: text)
@@ -158,8 +166,10 @@ final class Onboarding: NSObject {
             w.isReleasedWhenClosed = false
             window = w
         }
+        let front = Onboarding.bringsFront(windowVisible: window?.isVisible == true, inPlace: inPlace)
         window?.contentView = stack
         window?.setContentSize(NSSize(width: 420, height: stack.fittingSize.height))
+        guard front else { return }
         window?.center()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

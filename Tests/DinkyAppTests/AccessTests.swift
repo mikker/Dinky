@@ -79,6 +79,13 @@ struct AccessTests {
         #expect(step.text.contains("2. Choose Override System Protections, not Choose Apps."))
     }
 
+    @Test func `An access change updates a visible step without stealing focus`() {
+        #expect(!Onboarding.bringsFront(windowVisible: true, inPlace: true))
+        #expect(Onboarding.bringsFront(windowVisible: false, inPlace: true))
+        #expect(Onboarding.bringsFront(windowVisible: true, inPlace: false))
+        #expect(Onboarding.bringsFront(windowVisible: false, inPlace: false))
+    }
+
     @Test func `Doctor reports the app's own access`() {
         #expect(Access.doctorStatus("all-apps", os: macOS27_3)! == (false, "app has System & App Protection Override for all apps"))
         #expect(Access.doctorStatus("all-apps", os: macOS27_2)! == (false, "app has Accessibility"))
