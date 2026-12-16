@@ -45,7 +45,7 @@ struct BorderRuleIntegrationTests {
         // flush would consume this pending work, even without displays. Border-only reload must not flush it.
         owner.layouts.dirty.insert(78)
         let changed = try Config.parse("[borders]\nenabled = false\n\(borderConfig)\n\(placementRules)")
-        #expect(!owner.update(config: changed)) // AppState must also skip WorkspaceNumbers.arrange/reconcile.
+        owner.update(config: changed)
         #expect(Set(reads) == [auxiliary.id, document.id])
         #expect(owner.layouts.dirty == [78])
         #expect(owner.placements[auxiliary.id]?.floating == floating)
@@ -58,18 +58,18 @@ struct BorderRuleIntegrationTests {
         #expect(facts.decorates(document, config: enabledBorders))
         #expect(owner.windowFacts.facts(for: auxiliary)?.identifier == "Settings")
         // Removing the exclusion takes effect on the same windows too.
-        #expect(!owner.update(config: previous))
+        owner.update(config: previous)
         #expect(facts.decorates(auxiliary, config: Borders()))
         #expect(owner.layouts.dirty == [78])
     }
 
-    @Test func unchangedReloadStillFlushesLayoutAndRequestsSpaceArrangement() {
+    @Test func unchangedReloadStillFlushesLayout() {
         var config = Config()
         config.borders.enabled = false
         let facts = WindowFactsCache(read: { _ in Issue.record("No decoration selectors need AX"); return nil })
         let owner = coordinator(config: config, facts: facts)
         owner.layouts.dirty.insert(78)
-        #expect(owner.update(config: config)) // AppState must retry WorkspaceNumbers.arrange.
+        owner.update(config: config)
         #expect(owner.layouts.dirty.isEmpty) // The normal layout flush consumed pending work.
     }
 

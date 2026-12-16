@@ -8,8 +8,8 @@ let skillGuide = """
 
     ## Inspect before acting
 
-    A workspace is a native Space, numbered across displays. A display is a
-    monitor. `layout` changes a window's container; `workspace-layout` changes
+    A workspace is a set of windows dinky shows or hides on one display,
+    numbered across displays; it is not a macOS Space. A display is a monitor. `layout` changes a window's container; `workspace-layout` changes
     the whole workspace between dwindle, master and scrolling.
 
     ```sh
@@ -84,36 +84,15 @@ let skillGuide = """
     dinky list-windows --all --format '%{window-id}%{tab}%{workspace}%{tab}%{window-is-floating}%{tab}%{window-layout}%{tab}%{workspace-layout}'
     ```
 
-    A move replies after the window arrives, but `workspace` and `--follow`
-    reply before the Space switch finishes. Poll the state, not the command.
-    This requests workspace 4 once and makes at most 50 read-only checks:
-
-    ```sh
-    target=4
-    dinky workspace "$target" || exit 1
-    tries=0
-    while [ "$tries" -lt 50 ]; do
-        current=$(dinky list-workspaces --focused) || exit 1
-        [ "$current" = "$target" ] && break
-        tries=$((tries + 1))
-        sleep 0.1
-    done
-    [ "$current" = "$target" ] || { echo 'Workspace switch not confirmed' >&2; exit 1; }
-    ```
-
-    With `--follow`, also check that the selected window is focused. If a
-    check fails, report the error or unconfirmed state; don't replay a move or
-    toggle to wait for it. A missing confirmation doesn't cancel native input.
-    Describe what was observed, not just what the command requested.
+    Commands reply once done: a window has moved and a workspace shows by the
+    time `dinky` exits. If a check fails, report the error or unexpected state;
+    don't replay a move or toggle. Describe what was observed, not just what
+    the command requested.
 
     ## Configuration and failures
 
     - If the app isn't running, ask the user to open dinky. Don't start a
       foreground `dinky app` process as a substitute.
-    - On macOS 26 and earlier, desktop counts are user-managed. A missing
-      desktop gives `workspace N has no Space`; run `dinky doctor` and ask the
-      user to add the needed desktops in Mission Control (Control–↑).
-      Automatic desktop creation/removal requires macOS 27 or later.
     - `dinky doctor` checks configuration, permissions and relevant settings;
       it exits 1 on errors. Report failures rather than changing macOS security
       settings or restarting Dock to force a command to work.

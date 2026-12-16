@@ -27,15 +27,6 @@ struct VirtualCommandTests {
                            identity: { $0 == member.id ? member : nil }, present: present) ?? .error("not routed")
     }
 
-    @Test func optInOnly() {
-        #expect(AppState().virtualWorkspaces == nil)
-        #expect(AppState(environment: ["DINKY_VIRTUAL_WORKSPACES": "true"]).virtualWorkspaces == nil)
-        let app = AppState(environment: ["DINKY_VIRTUAL_WORKSPACES": "1"])
-        #expect(app.virtualWorkspaces != nil)
-        #expect(app.numbers.binding.isEmpty)
-        #expect(!app.recover().ok)
-    }
-
     @Test func switchesAndHistory() {
         #expect(!run(.workspaceBackAndForth).ok)
         #expect(run(.workspace(.next)).ok)
@@ -47,19 +38,15 @@ struct VirtualCommandTests {
         #expect(spaces.visibleKeys == [5, 2])
     }
 
-    @Test func explicitMoveSkipsDragAndUsesWindowOrigin() throws {
+    @Test func explicitMoveUsesWindowOrigin() throws {
         let command = try Command.parse("move-window-to-workspace next --window-id 5 --follow")
-        var replies: [Bool] = []
-        Dispatcher.routeExplicit(command, on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0), virtual: true,
-                                 run: { action in
-            run(action) { change in
-                #expect(change.membership == .init(identity: member, from: 2, to: 6))
-                #expect(change.focus == .window(member))
-                #expect(spaces.visibleKeys == [1, 6])
-                return true
-            }
-        }, drag: { _, _, _, _ in Issue.record("unexpected drag") }, completion: { replies.append($0.ok) })
-        #expect(replies == [true])
+        let reply = run(command) { change in
+            #expect(change.membership == .init(identity: member, from: 2, to: 6))
+            #expect(change.focus == .window(member))
+            #expect(spaces.visibleKeys == [1, 6])
+            return true
+        }
+        #expect(reply.ok)
         #expect(run(.targetWindow(5, .moveWindowToDisplay(.next, follow: false))).ok)
         #expect(spaces.key(for: member) == 1)
     }

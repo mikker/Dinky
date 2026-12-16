@@ -1,7 +1,7 @@
 import AppKit
 import DinkyPrivate
 
-/// Main thread, one owner. Independent of Recovery: these are the frames immediately before
+/// Main thread, one owner. These are the frames immediately before
 /// parking, not before tiling. Stop competing writes before clearing or rescuing.
 final class VirtualParkingJournal {
     struct Request {
@@ -59,8 +59,8 @@ final class VirtualParkingJournal {
     private var identities: [UInt32: Window.Identity] = [:]
 
     /// Only a missing file means an empty journal. On any other error refuse to park.
-    init(model: WindowModel, url: URL = Recovery.url.deletingLastPathComponent()
-        .appendingPathComponent("virtual-parking.json"), read: Read? = nil,
+    init(model: WindowModel, url: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/dinky/virtual-parking.json"), read: Read? = nil,
          lookup: @escaping Lookup = writer, isGone: ((Entry) -> Bool)? = nil) throws {
         self.model = model
         self.url = url

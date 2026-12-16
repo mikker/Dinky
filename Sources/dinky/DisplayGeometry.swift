@@ -41,3 +41,8 @@ extension DinkyLayout.Gaps {
                   left: CGFloat(gaps.outer.left), right: CGFloat(gaps.outer.right))
     }
 }
+
+/// A boolean Dock setting, nil when unset.
+func dockSetting(_ key: String) -> Bool? {
+    CFPreferencesCopyAppValue(key as CFString, "com.apple.dock" as CFString) as? Bool
+}

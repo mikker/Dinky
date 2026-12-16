@@ -229,14 +229,13 @@ struct VirtualQueriesAndHooksTests {
         expectOK(listWindows(try parseWindowQuery("--all --workspace focused --format %{window-id}"), in: source), "31\n32")
     }
 
-    @Test func `list-monitors works in virtual mode without WorkspaceNumbers`() throws {
+    @Test func `list-monitors lists every display`() throws {
         let virtual = VirtualWorkspaces()
         virtual.configure(displays: [main, side], config: Config(), name: { $0.uuid })
 
         let source = QuerySource(
             displays: [main, side],
             focused: side,
-            numbers: [:],
             virtual: virtual,
             displayName: { $0.uuid == "main" ? "Main" : "Side" }
         )
@@ -251,7 +250,7 @@ struct VirtualQueriesAndHooksTests {
 
     // MARK: - DebugState
 
-    @Test func `debugState adds virtual diagnostics while keeping physical space and native mode intact`() throws {
+    @Test func `debugState adds workspace diagnostics while keeping the physical space`() throws {
         var config = Config()
         config.workspaces = 4
         config.workspaceDisplays = [2: [.secondary]]
@@ -264,20 +263,17 @@ struct VirtualQueriesAndHooksTests {
 
         let displayModel = DisplayModel(readSnapshot: { [main, side] })
         displayModel.reconcile()
-        let coordinator = Coordinator(displays: displayModel, config: config, model: WindowModel(windows: [w1]))
+        let coordinator = Coordinator(displays: displayModel, config: config, model: WindowModel(windows: [w1]),
+                                      virtualWorkspaces: virtual)
         // Logical workspace key 1 (not a native Space ID) in trees and placements.
         coordinator.workspaces[1] = Workspace(bounds: main.visibleArea)
         coordinator.placements[w1.id] = Placement(floating: false, space: 1)
 
         let virtualJSON = coordinator.debugState(
             displays: displayModel,
-            numbers: [:],
-            virtual: virtual,
             liveWindow: { _ in ([10, 30, 600, 400], 100) }
         )
         let virtualObj = try #require(JSONSerialization.jsonObject(with: Data(virtualJSON.utf8)) as? [String: Any])
-        #expect(virtualObj["virtual-mode"] as? Bool == true)
-
         let summary = try #require(virtualObj["virtual-workspaces"] as? [String: Any])
         #expect(summary["visible"] as? [Int] == [2, 3])
         #expect(summary["active"] as? [String: Int] == ["main": 3, "side": 2])
@@ -296,19 +292,6 @@ struct VirtualQueriesAndHooksTests {
         #expect(firstWindow["space"] as? Int == 100)
         #expect(firstWindow["live-space"] as? Int == 100)
         #expect(firstWindow["virtual-workspace"] as? Int == 1)
-
-        // Native mode omits virtual fields completely.
-        let nativeJSON = coordinator.debugState(
-            displays: displayModel,
-            numbers: [1: 100, 2: 200],
-            virtual: nil,
-            liveWindow: { _ in ([10, 30, 600, 400], 100) }
-        )
-        let nativeObj = try #require(JSONSerialization.jsonObject(with: Data(nativeJSON.utf8)) as? [String: Any])
-        #expect(nativeObj["virtual-mode"] == nil)
-        #expect(nativeObj["virtual-workspaces"] == nil)
-        let nativeWindows = try #require(nativeObj["windows"] as? [[String: Any]])
-        #expect(nativeWindows.first?["virtual-workspace"] == nil)
     }
 
     // MARK: - WorkspaceHooks & WorkspaceHookState
@@ -330,19 +313,8 @@ struct VirtualQueriesAndHooksTests {
         let virtual = VirtualWorkspaces()
         virtual.configure(displays: model.displays, config: config, name: { $0.uuid })
 
-        let numbers = WorkspaceNumbering()
-        numbers.binding = [1: 10, 2: 20, 3: 30, 4: 40, 5: 50]
-        let switcher = SpaceSwitcher(
-            currentSpace: { _ in snapshot[0].currentSpaceID },
-            spaceIDs: { _ in snapshot[0].userSpaces },
-            swipe: { _, _, _ in true },
-            clock: { 0 },
-            pollAutomatically: false,
-            batchMovement: false
-        )
-
         var emitted: [String] = []
-        let hooks = WorkspaceHooks(model: model, numbers: numbers, switcher: switcher, virtual: virtual) { new, old, i in
+        let hooks = WorkspaceHooks(model: model, virtual: virtual) { new, old, i in
             emitted.append("\(i):\(old)->\(new)")
         }
 
@@ -354,12 +326,12 @@ struct VirtualQueriesAndHooksTests {
 
         // Virtual switch on main: 1 -> 3
         _ = try virtual.show(3)
-        hooks.virtualWorkspaceDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3"])
 
         // Switching to the already-active workspace does not double-fire.
         _ = try virtual.show(3)
-        hooks.virtualWorkspaceDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3"])
 
         // Another physical Space change does not double-fire or corrupt previous state.
@@ -372,24 +344,24 @@ struct VirtualQueriesAndHooksTests {
         let win = Window.Identity(id: 99, pid: 10, firstSeen: .distantPast)
         virtual.admit(win, on: snapshot[0]) // on ws 3
         _ = try virtual.move(win, to: 4, follow: false)
-        hooks.virtualWorkspaceDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3"])
 
         // Move with follow across displays: side switches 2 -> 5.
         _ = try virtual.move(win, to: 5, follow: true)
-        hooks.virtualWorkspaceDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3", "1:2->5"])
 
-        // Disconnect side display and reconnect it: virtualDisplaysDidChange prunes and re-seeds without spurious hooks.
+        // Disconnect side display and reconnect it: changed() prunes and re-seeds without spurious hooks.
         snapshot = [snapshot[0]]
         model.reconcile()
         virtual.configure(displays: model.displays, config: config, name: { $0.uuid })
-        hooks.virtualDisplaysDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3", "1:2->5"])
 
         // Switch main back to 1 to confirm hook state is still intact after topology change.
         _ = try virtual.show(1)
-        hooks.virtualWorkspaceDidChange()
+        hooks.changed()
         #expect(emitted == ["0:1->3", "1:2->5", "0:3->1"])
     }
 }

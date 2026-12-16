@@ -10,11 +10,10 @@ import DinkyPrivate
 extension Coordinator {
     func debugState(
         displays: DisplayModel = AppState.shared.displays,
-        numbers: [Int: UInt64] = AppState.shared.numbers.binding,
-        virtual: VirtualWorkspaces? = AppState.shared.virtualWorkspaces,
         access: AccessLevel? = nil,
         liveWindow: ((UInt32) -> (frame: [CGFloat], space: UInt64))? = nil
     ) -> String {
+        let virtual = virtualWorkspaces
         displays.reconcile()
         var hidden: [pid_t: Bool] = [:]
         func isHidden(_ pid: pid_t) -> Bool {
@@ -24,8 +23,7 @@ extension Coordinator {
             return value
         }
         func displayUUID(for key: UInt64) -> String {
-            if let virtual { return virtual.display(for: key)?.uuid ?? "" }
-            return displays.display(containingSpace: key)?.uuid ?? ""
+            virtual.display(for: key)?.uuid ?? ""
         }
         var state: [String: Any] = [
             "enabled": enabled,
@@ -34,7 +32,6 @@ extension Coordinator {
                 ["uuid": d.uuid, "current-space": d.currentSpaceID, "spaces": d.spaces, "user-spaces": d.userSpaces,
                  "visible-area": debugFrame(d.visibleArea)] as [String: Any]
             },
-            "workspaces": Dictionary(uniqueKeysWithValues: (virtual == nil ? numbers : [:]).map { ("\($0.key)", $0.value) }),
             "trees": workspaces.map { key, workspace in
                 let layout = workspace.layout()
                 var tree: [String: Any] = [
@@ -45,25 +42,23 @@ extension Coordinator {
                     "fullscreen": workspace.fullscreen ?? 0,
                     "expected": Dictionary(uniqueKeysWithValues: layout.frames.map { ("\($0.key)", debugFrame($0.value)) }),
                 ]
-                if virtual != nil {
-                    // A nested tile's layout command need not change the root mode.
-                    var modes: [String: String] = [:]
-                    if case .dwindle = workspace.algorithm {
-                        for id in workspace.windows {
-                            if let parent = workspace.container(of: id) {
-                                modes["\(id)"] = parent.mode == .accordion ? "accordion" : "tiles"
-                            }
+                // A nested tile's layout command need not change the root mode.
+                var modes: [String: String] = [:]
+                if case .dwindle = workspace.algorithm {
+                    for id in workspace.windows {
+                        if let parent = workspace.container(of: id) {
+                            modes["\(id)"] = parent.mode == .accordion ? "accordion" : "tiles"
                         }
                     }
-                    tree["layout-modes"] = modes
-                    // Probe a copy: even wrapping can legitimately stop at a boundary.
-                    var targets: [String: WindowID] = [:]
-                    for direction in [Direction.left, .right, .up, .down] {
-                        var probe = workspace
-                        if probe.focus(direction, wrapping: true) { targets["\(direction)"] = probe.focused }
-                    }
-                    tree["focus-targets"] = targets
                 }
+                tree["layout-modes"] = modes
+                // Probe a copy: even wrapping can legitimately stop at a boundary.
+                var targets: [String: WindowID] = [:]
+                for direction in [Direction.left, .right, .up, .down] {
+                    var probe = workspace
+                    if probe.focus(direction, wrapping: true) { targets["\(direction)"] = probe.focused }
+                }
+                tree["focus-targets"] = targets
                 return tree
             },
             "placements": placements.map { id, placement in
@@ -91,34 +86,29 @@ extension Coordinator {
                     "hidden": isHidden(w.pid),
                     "live-frame": liveFrame, "live-space": liveSpace,
                 ]
-                if let virtual {
-                    if let parked = parkedWindows[w.id] {
-                        entry["parking-plan"] = debugFrame(parked.plan.frame)
-                    }
-                    entry["virtual-workspace"] = virtual.key(for: w.identity).map { Int($0) as Any } ?? NSNull()
+                if let parked = parkedWindows[w.id] {
+                    entry["parking-plan"] = debugFrame(parked.plan.frame)
                 }
+                entry["virtual-workspace"] = virtual.key(for: w.identity).map { Int($0) as Any } ?? NSNull()
                 return entry
             },
         ]
-        if let virtual {
-            var active: [String: UInt64] = [:]
-            var previous: [String: UInt64] = [:]
-            var homes: [String: String] = [:]
-            for display in displays.displays {
-                if let key = virtual.current(on: display) { active[display.uuid] = key }
-                if let key = virtual.previous(on: display) { previous[display.uuid] = key }
-                for n in virtual.workspaces(on: display) { homes["\(n)"] = display.uuid }
-            }
-            // focusedWindow masks parked IDs; the fuzzer needs the underlying read too.
-            state["raw-focused"] = readFocusedWindow()
-            state["virtual-mode"] = true
-            state["virtual-workspaces"] = [
-                "visible": virtual.visibleKeys.sorted(),
-                "active": active,
-                "previous": previous,
-                "homes": homes,
-            ] as [String: Any]
+        var active: [String: UInt64] = [:]
+        var previous: [String: UInt64] = [:]
+        var homes: [String: String] = [:]
+        for display in displays.displays {
+            if let key = virtual.current(on: display) { active[display.uuid] = key }
+            if let key = virtual.previous(on: display) { previous[display.uuid] = key }
+            for n in virtual.workspaces(on: display) { homes["\(n)"] = display.uuid }
         }
+        // focusedWindow masks parked IDs; the fuzzer needs the underlying read too.
+        state["raw-focused"] = readFocusedWindow()
+        state["virtual-workspaces"] = [
+            "visible": virtual.visibleKeys.sorted(),
+            "active": active,
+            "previous": previous,
+            "homes": homes,
+        ] as [String: Any]
         if let access { state["accessibility"] = access.rawValue }
         let data = try! JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)

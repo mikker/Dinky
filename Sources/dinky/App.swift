@@ -1,6 +1,5 @@
 import AppKit
 import DinkyConfig
-import DinkyPrivate
 import Sparkle
 
 // `dinky app`: a menu bar item showing the focused display's workspace number, with commands as menu
@@ -59,7 +58,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         AppState.shared.loadConfig()
-        socket = SocketServer(path: socketPath, handleAsync: handleCLICommand)
+        socket = SocketServer(path: socketPath, handle: { Dispatcher.run($0) })
         // `kill` and logout quit through NSApplication, so windows are restored on the way out.
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
@@ -69,16 +68,11 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             signals.append(source)
         }
         onboarding.run { [weak self] in
-            if AppState.shared.virtualWorkspaces != nil {
-                VirtualStartup.whenReady { [weak self] in self?.start() }
-            } else {
-                self?.start()
-            }
+            VirtualStartup.whenReady { self?.start() }
         }
     }
 
     func applicationWillTerminate(_ note: Notification) {
-        if AppState.shared.virtualWorkspaces == nil { SpaceDragGesture.shutdown() }
         AppState.shared.quit()
         socket?.stop()
     }
@@ -88,12 +82,9 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
-        // First, so the follower sees every Space change from here on, the first arrangement's included.
+        // Before the coordinator, which the follower observes once it exists.
         installActivationFollower()
         AppState.shared.startCoordinator()
-        if AppState.shared.virtualWorkspaces == nil, let windows = AppState.shared.coordinator?.model { noteGoneWindows(in: windows) }
-        AppState.shared.numbers.start()
-        AppState.shared.numbers.observe { [weak self] _ in self?.refresh() }
         AppState.shared.displays.observe { [weak self] _ in self?.refresh() }
         AppState.shared.onVirtualWorkspaceChange = { [weak self] in self?.refresh() }
         // Nothing publishes the enabled state, the config error or other tilers starting and quitting. Listing
@@ -155,8 +146,7 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hotkeysActive = keys
             print(keys ? "app: key bindings on" : "app: key bindings off, could not create the keyboard event tap (Accessibility?)")
         }
-        let missingDesktops = state.virtualWorkspaces == nil && !dinky_can_manage_spaces() && !state.numbers.missing.isEmpty
-        let trouble = state.configError != nil || !state.config.warnings.isEmpty || !otherTilers.isEmpty || !hotkeysActive || missingDesktops
+        let trouble = state.configError != nil || !state.config.warnings.isEmpty || !otherTilers.isEmpty || !hotkeysActive
             || state.accessPaused
         guard let button = statusItem.button else { return }
         let title = (workspace.map { "\($0)" } ?? "?") + (trouble ? "!" : "")
@@ -176,21 +166,9 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = AppState.shared
         let mode = state.hotkeys.currentMode
         bindings = MenuBindings(state.config.modes[mode])
-        let count = state.numbers.count
+        let count = state.config.workspaces
         let current = state.displays.focusedDisplay().flatMap(state.currentWorkspace(on:))
         menu.addItem(withTitle: "Workspace \(current.map { "\($0)" } ?? "?") of \(count)", action: nil, keyEquivalent: "")
-        if state.virtualWorkspaces == nil && !dinky_can_manage_spaces() {
-            let missing = state.numbers.missing
-            if !missing.isEmpty {
-                let subject = missing.count == 1 ? "Workspace" : "Workspaces"
-                let requirement = missing.count == 1 ? "needs a desktop" : "need desktops"
-                menu.addItem(withTitle: "\(subject) \(missing.map(String.init).joined(separator: ", ")) \(requirement)",
-                             action: nil, keyEquivalent: "")
-            }
-            let setup = NSMenuItem(title: "Desktop Setup…", action: #selector(showDesktopSetup(_:)), keyEquivalent: "")
-            setup.target = self
-            menu.addItem(setup)
-        }
         if mode != "main" {
             menu.addItem(withTitle: "Mode: \(mode)", action: nil, keyEquivalent: "")
         }
@@ -217,12 +195,12 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let go = NSMenu()
         let moveTo = NSMenu()
         let moveFollow = NSMenu()
-        // These commands exist even when their workspace has no desktop. Honor explicit availability
+        // These commands exist even when their workspace has no display. Honor explicit availability
         // rather than AppKit's action-based validation, which would enable them again.
         for menu in [go, moveTo, moveFollow] { menu.autoenablesItems = false }
         for n in 1...max(count, 1) {
             let title = "Workspace \(n)" + (n == current ? " (current)" : "")
-            let assigned = state.virtualWorkspaces.map { $0.display(for: UInt64(n)) != nil } ?? (state.numbers.space(of: n) != nil)
+            let assigned = state.virtualWorkspaces.display(for: UInt64(n)) != nil
             let available = n != current && assigned
             go.addItem(item(title, "workspace \(n)", enabled: available))
             moveTo.addItem(item(title, "move-window-to-workspace \(n)", enabled: available))
@@ -295,19 +273,11 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let enabled = item("Enabled", "enable toggle")
         enabled.state = state.enabled ? .on : .off
         menu.addItem(enabled)
-        let recoverable = state.recovery.recoverable
-        if recoverable > 0 {
-            menu.addItem(item("Restore \(recoverable) windows from the previous session", "recover"))
-        }
         menu.addItem(.separator())
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
         updates.target = self
         menu.addItem(updates)
         menu.addItem(NSMenuItem(title: "Quit dinky", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
-    }
-
-    @objc private func showDesktopSetup(_ sender: NSMenuItem) {
-        onboarding.showSpaceManagementStep()
     }
 
     private func item(_ title: String, _ command: String, enabled: Bool = true) -> NSMenuItem {
@@ -353,21 +323,11 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func runCommand(_ sender: NSMenuItem) {
         guard let commands = sender.representedObject as? [String] else { return }
         for command in commands {
-            let reply = handleCommand(command)
+            let reply = Dispatcher.run(command)
             if !reply.ok {
                 fputs("\(command): \(reply.text)\n", stderr)
                 NSSound.beep()
             }
         }
     }
-}
-
-/// Recovery stays synchronous and outside the command vocabulary.
-private func handleCLICommand(_ line: String, completion: @escaping (Reply) -> Void) {
-    if line == "recover" { completion(AppState.shared.recover()) }
-    else { Dispatcher.runExplicit(line, completion: completion) }
-}
-
-private func handleCommand(_ line: String) -> Reply {
-    line == "recover" ? AppState.shared.recover() : Dispatcher.run(line)
 }

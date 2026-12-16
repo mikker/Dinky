@@ -146,8 +146,7 @@ final class HoverFocus {
         guard state.running, !MissionControl.shared.active,
               !CGEventSource.buttonState(.combinedSessionState, button: .left),
               let coordinator = state.coordinator, let id = under, coordinator.placements[id] != nil,
-              !coordinator.isParked(id),
-              !SpaceSwitcher.shared.switching else { return nil }
+              !coordinator.isParked(id) else { return nil }
         // A dialog, sheet or alert has keyboard focus when the front app's focused window is one dinky has not
         // placed although it is on a current Space. Hover leaves it alone: focusing another window would bury
         // the dialog behind its app. An unplaced window on another Space (the front app's window after a

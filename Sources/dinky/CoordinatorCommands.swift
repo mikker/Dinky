@@ -2,36 +2,21 @@ import DinkyCommands
 import DinkyConfig
 import DinkyLayout
 
-// What commands ask of the coordinator: tree commands on the focused window's Space, floating, and
-// taking in a window dinky moved to another Space.
+// What commands ask of the coordinator: tree commands on the focused window's workspace, and floating.
 extension Coordinator {
     /// Settling windows are still floating on screen, unless a command has already requested tiling.
     func isFloating(_ id: WindowID) -> Bool? {
         placements[id]?.floating ?? settlements[id].map { $0.floating ?? true }
     }
 
-    /// The tree of the display's current Space (or active virtual workspace), if dinky has one.
+    /// The tree of the display's current workspace, if dinky has one.
     func workspace(on display: Display) -> Workspace? {
-        if let virtualWorkspaces {
-            return virtualWorkspaces.current(on: display).flatMap { workspaces[$0] }
-        }
-        return workspaces[display.currentSpaceID]
+        virtualWorkspaces.current(on: display).flatMap { workspaces[$0] }
     }
 
-    /// Best window to focus on `display`'s active workspace (tiled or floating in virtual mode).
+    /// Best window, tiled or floating, to focus on `display`'s current workspace.
     func bestFocusTarget(on display: Display) -> WindowID? {
-        if let virtualWorkspaces {
-            return virtualWorkspaces.current(on: display).flatMap { bestFocusTarget(on: $0) }
-        }
-        return workspaces[display.currentSpaceID]?.focused
-    }
-
-    /// A queued swipe must still refer to the same focused tile in the same Space, not follow a moved window.
-    func swipeTarget(on space: UInt64, from id: WindowID, direction: Direction) -> WindowID? {
-        guard enabled, placements[id]?.space == space, let workspace = workspaces[space],
-              workspace.focused == id, let target = workspace.swipeTarget(direction),
-              placements[target]?.space == space else { return nil }
-        return target
+        virtualWorkspaces.current(on: display).flatMap { bestFocusTarget(on: $0) }
     }
 
     /// The container holding a tiled window.
@@ -88,8 +73,8 @@ extension Coordinator {
         return (axis == .horizontal ? "h_" : "v_") + (container.mode == .accordion ? "accordion" : "tiles")
     }
 
-    /// The layout of the workspace on a Space, for `%{workspace-layout}`: `dwindle`, `fixed`, `master` or
-    /// `scrolling`. Nil for a Space dinky has no tree for, such as a native full-screen one.
+    /// The layout of a workspace, for `%{workspace-layout}`: `dwindle`, `fixed`, `master` or `scrolling`. Nil
+    /// for a workspace dinky has no tree for.
     func layoutName(ofWorkspace space: UInt64) -> String? {
         guard let algorithm = workspaces[space]?.algorithm else { return nil }
         if case .fixed = algorithm { return "fixed" }
@@ -107,7 +92,7 @@ extension Coordinator {
         return result
     }
 
-    /// Floats a tiled window where it stands, or tiles a floating one beside the focused tile of its Space.
+    /// Floats a tiled window where it stands, or tiles a floating one beside the focused tile of its workspace.
     /// A window held as a possible tab is released, so it cannot take over a tile once floated.
     /// During initial classification, remember the choice until AX settles. False for an unmanaged window.
     @discardableResult
@@ -131,16 +116,5 @@ extension Coordinator {
         track(window)
         flush()
         return true
-    }
-
-    /// Moves a window dinky just moved to another Space into that Space's tree now, rather than on the next event.
-    /// `source` requests a focus handoff there. The caller captures it before moving, only for a focused window
-    /// it isn't following; remembered tree focus and tiled placement cannot tell us that for a floating window.
-    func windowMoved(_ id: WindowID, refocusFrom source: UInt64? = nil) {
-        guard model.windows[id] != nil else { return }
-        // Re-reads its Space; the update it publishes reaches handle, which tracks the window and flushes.
-        model.refresh(id)
-        guard let source, let successor = workspaces[source]?.focused, successor != id else { return }
-        focus(successor)
     }
 }

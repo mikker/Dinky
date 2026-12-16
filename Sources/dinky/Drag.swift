@@ -21,27 +21,12 @@ struct DragHold {
     var armed = false
 }
 
-enum TileDragInput {
-    case pressed, released, spaceDrag
-
-    init(hotkeys: HotkeyEngine, buttonDown: @autoclosure () -> Bool) {
-        // Don't mistake a synthetic hold for a press or the end of a real drag.
-        // Check on both sides of the session query without locking across CG.
-        guard !hotkeys.spaceDragHeld else { self = .spaceDrag; return }
-        let down = buttonDown()
-        self = hotkeys.spaceDragHeld ? .spaceDrag : (down ? .pressed : .released)
-    }
-}
-
 extension Coordinator {
     func noteFrameChange(of id: WindowID) {
         guard !MissionControl.shared.active else { return }
-        if dragging == id {
-            if tileDragInput == .spaceDrag { return cancelDrag() }
-            return followDrag()
-        }
+        if dragging == id { return followDrag() }
         // Only tiled windows have a Space. Disabled, dinky leaves drags alone.
-        guard enabled, dragging == nil, let key = placements[id]?.space, !isAnimating(id), tileDragInput == .pressed,
+        guard enabled, dragging == nil, let key = placements[id]?.space, !isAnimating(id), mouseButtonDown,
               let tile = workspaces[key]?.layout().frames[id] else { return }
         drag = (id, tile)
         followDrag()
@@ -51,13 +36,10 @@ extension Coordinator {
     private func watchDragEnd() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self, let (id, start) = self.drag else { return }
-            switch self.tileDragInput {
-            case .spaceDrag:
-                self.cancelDrag()
-            case .pressed:
+            if self.mouseButtonDown {
                 self.followDrag()
                 self.watchDragEnd()
-            case .released:
+            } else {
                 self.drag = nil
                 self.placeholders.hide()
                 self.dropped(id, from: start)
@@ -180,8 +162,5 @@ extension Coordinator {
         return edges.isEmpty ? nil : edges
     }
 
-    private var tileDragInput: TileDragInput {
-        TileDragInput(hotkeys: AppState.shared.hotkeys,
-                      buttonDown: CGEventSource.buttonState(.combinedSessionState, button: .left))
-    }
+    private var mouseButtonDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
 }

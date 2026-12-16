@@ -130,52 +130,30 @@ extension Coordinator {
             guard other.id != window.id, isSameApp(other, window),
                   other.isNormal, !other.isMinimized,
                   !isParked(other.id),
-                  let placement = placements[other.id],
-                  !adopting.contains(other.id),
+                  placements[other.id] != nil,
                   pendingRuleMoves[other.id] == nil else { return false }
-            if let virtualWorkspaces {
-                return virtualWorkspaces.key(for: other.identity) == space
-            }
-            return (placement.space ?? other.spaceID) == space
+            return virtualWorkspaces.key(for: other.identity) == space
         }
     }
 
     private func focusedSpace(for window: Window) -> UInt64? {
-        if let virtualWorkspaces {
-            let display: Display?
-            if let uuid = adoptTargets[window.id] ?? (lastFocused == window.id ? displayBeforeFocus : nil),
-               let chosen = displays.displays.first(where: { $0.uuid == uuid }) {
-                display = chosen
-            } else if displays.displays.count == 1 {
-                display = displays.displays[0]
-            } else if let chosen = displays.displays.first(where: { $0.uuid == displays.focusOverride }) {
-                display = chosen
-            } else if lastFocused != 0, lastFocused != window.id, !isParked(lastFocused),
-                      let lastWindow = model.windows[lastFocused],
-                      let lastKey = virtualWorkspaces.key(for: lastWindow.identity),
-                      let lastDisplay = virtualWorkspaces.display(for: lastKey) {
-                display = lastDisplay
-            } else {
-                display = displays.focusedDisplay(window: lastFocused == window.id ? nil : lastFocused)
-            }
-            return display.flatMap { virtualWorkspaces.current(on: $0) }
-        }
-        let space: UInt64?
+        let display: Display?
         if let uuid = adoptTargets[window.id] ?? (lastFocused == window.id ? displayBeforeFocus : nil),
-           let display = displays.displays.first(where: { $0.uuid == uuid }) {
-            space = display.currentSpaceID
+           let chosen = displays.displays.first(where: { $0.uuid == uuid }) {
+            display = chosen
         } else if displays.displays.count == 1 {
-            space = displays.displays[0].currentSpaceID
+            display = displays.displays[0]
         } else if let chosen = displays.displays.first(where: { $0.uuid == displays.focusOverride }) {
-            space = chosen.currentSpaceID
-        } else if lastFocused != 0, lastFocused != window.id,
-                  let lastSpace = model.windows[lastFocused]?.spaceID,
-                  let display = displays.display(containingSpace: lastSpace) {
-            space = display.currentSpaceID
+            display = chosen
+        } else if lastFocused != 0, lastFocused != window.id, !isParked(lastFocused),
+                  let lastWindow = model.windows[lastFocused],
+                  let lastKey = virtualWorkspaces.key(for: lastWindow.identity),
+                  let lastDisplay = virtualWorkspaces.display(for: lastKey) {
+            display = lastDisplay
         } else {
-            space = displays.focusedDisplay(window: lastFocused == window.id ? nil : lastFocused)?.currentSpaceID
+            display = displays.focusedDisplay(window: lastFocused == window.id ? nil : lastFocused)
         }
-        return space.flatMap { $0 != 0 ? $0 : nil }
+        return display.flatMap { virtualWorkspaces.current(on: $0) }
     }
 }
 

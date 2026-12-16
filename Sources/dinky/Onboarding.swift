@@ -1,14 +1,9 @@
 import AppKit
-import DinkyPrivate
 import ServiceManagement
 
-// First-run flow. Step 1 waits for Accessibility (on macOS 27.3, System & App Protection Override for all
-// apps), which dinky needs to move windows and to install its event taps; the app comes back to it if that
-// access is lost. Then, each shown once, offers to turn off macOS's own "switch to a Space with open windows"
-// and explains manual desktop setup on systems without automatic Space lifecycle support.
+// First-run flow: waits for Accessibility (on macOS 27.3, System & App Protection Override for all apps), which
+// dinky needs to move windows and to install its event taps; the app comes back to it if that access is lost.
 final class Onboarding: NSObject {
-    private static let swooshAskedKey = "onboarding-asked-auto-swoosh"
-    private static let manualSpacesExplainedKey = "onboarding-explained-manual-spaces"
     private var window: NSWindow?
     private var timer: Timer?
     private var onTrusted: () -> Void = {}
@@ -22,10 +17,10 @@ final class Onboarding: NSObject {
 
     private func trusted() {
         onTrusted()
-        if shouldAskAboutSwoosh() { showSwooshStep() } else { finish() }
+        close()
     }
 
-    // MARK: Step 1, Accessibility
+    // MARK: Accessibility
 
     /// Shows the access step until dinky has access to all apps, then calls `done`; right away if it has.
     /// Polls once a second: granting needs no relaunch, and the step follows the access as it changes.
@@ -67,71 +62,6 @@ final class Onboarding: NSObject {
     @objc private func openAccessibility() {
         // On macOS 27.3 this opens System & App Protection Override.
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
-
-    // MARK: Step 2, switch to a Space with open windows
-
-    private func shouldAskAboutSwoosh() -> Bool {
-        (dockSetting("workspaces-auto-swoosh") ?? true) && !UserDefaults.standard.bool(forKey: Onboarding.swooshAskedKey)
-    }
-
-    private func showSwooshStep() {
-        show(title: "Faster Cmd-Tab",
-             text: "macOS's \"When switching to an application, switch to a Space with open windows\" setting "
-                 + "slides slowly to the app's Space on Cmd-Tab. With it off, dinky can follow the switch instantly while enabled. "
-                 + "This stays off after dinky quits. To switch Spaces without dinky, turn it back on in "
-                 + "System Settings > Desktop & Dock > Mission Control. Turning it off restarts the Dock.",
-             buttons: [button("Turn It Off", #selector(turnOffSwoosh)), button("Leave It", #selector(leaveSwoosh))])
-    }
-
-    @objc private func turnOffSwoosh() {
-        shell("/usr/bin/defaults", "write", "com.apple.dock", "workspaces-auto-swoosh", "-bool", "false")
-        shell("/usr/bin/killall", "Dock")
-        leaveSwoosh()
-    }
-
-    @objc private func leaveSwoosh() {
-        UserDefaults.standard.set(true, forKey: Onboarding.swooshAskedKey)
-        finish()
-    }
-
-    // MARK: Manual desktop setup
-
-    private func finish() {
-        if !dinky_can_manage_spaces(), !UserDefaults.standard.bool(forKey: Onboarding.manualSpacesExplainedKey) {
-            showSpaceManagementStep()
-        } else {
-            close()
-        }
-    }
-
-    /// Also available from the menu after the first-run explanation has been dismissed.
-    func showSpaceManagementStep() {
-        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        show(title: "Set up desktops in Mission Control",
-             text: "On macOS \(major), dinky uses existing desktops instead of creating or removing them. "
-                 + "Press Control–↑ and add enough on each display to match your workspace configuration.",
-             buttons: [button("Got It", #selector(acknowledgeManualSpaces)),
-                       button("Open Mission Control", #selector(openMissionControl))])
-        // Closing the window with its title-bar button also counts as having seen the explanation.
-        UserDefaults.standard.set(true, forKey: Onboarding.manualSpacesExplainedKey)
-    }
-
-    @objc private func acknowledgeManualSpaces() {
-        close()
-    }
-
-    @objc private func openMissionControl() {
-        acknowledgeManualSpaces()
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
-    }
-
-    private func shell(_ path: String, _ args: String...) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        try? p.run()
-        p.waitUntilExit()
     }
 
     // MARK: Window

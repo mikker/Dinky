@@ -131,7 +131,6 @@ struct VirtualCoordinatorTests {
             coordinator.readRefocusInput = { RefocusInput(counts: Array(1...8)) }
             coordinator.isLeftMouseDown = { false }
             coordinator.readWindowInfo = { _ in DinkyWindowInfo() }
-            coordinator.readWindowSpaceID = { _ in 0 }
             coordinator.now = { [unowned self] in self.clock }
             coordinator.refreshWindow = { [unowned self] id in
                 guard var window = self.model.windows[id], let frame = self.liveFrames[id] else { return nil }
@@ -659,7 +658,7 @@ struct VirtualCoordinatorTests {
         #expect(f.coordinator.isParked(2))
     }
 
-    @Test func modeAwareKeyLookupNeverUsesLogicalKeyAsPhysicalSpace() throws {
+    @Test func keyLookupNeverUsesLogicalKeyAsPhysicalSpace() throws {
         // Physical Space ID is 900; logical keys are 1...4. DisplayModel has NO Space 1..4.
         let w1 = Window(
             identity: .init(id: 101, pid: 42, firstSeen: Date(timeIntervalSinceReferenceDate: 100)),
@@ -671,12 +670,11 @@ struct VirtualCoordinatorTests {
         #expect(f.displayModel.display(containingSpace: 1) == nil)
         #expect(f.coordinator.display(forWorkspace: 1)?.uuid == f.displayA.uuid)
         #expect(f.coordinator.display(forWorkspace: 2)?.uuid == f.displayA.uuid)
-        #expect(f.coordinator.workspaceNumber(for: 2) == 2)
         #expect(f.coordinator.visibleWorkspaceKeys == [1])
         #expect(f.coordinator.isWorkspaceVisible(1))
         #expect(!f.coordinator.isWorkspaceVisible(2))
 
-        // Tracking a pre-placed tiled window in virtual mode admits it to logical key 1 (not Space 900).
+        // Tracking a pre-placed tiled window admits it to logical key 1 (not Space 900).
         f.coordinator.placements[w1.id] = Placement(floating: false, space: nil)
         f.coordinator.track(w1)
         #expect(f.virtualWorkspaces.key(for: w1.identity) == 1)

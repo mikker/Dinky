@@ -4,11 +4,6 @@ import DinkyPrivate
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ wid: UnsafeMutablePointer<CGWindowID>) -> AXError
 
-func windowPID(_ wid: UInt32) -> pid_t? {
-    let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, wid) as? [[String: Any]] ?? []
-    return info.first?[kCGWindowOwnerPID as String] as? pid_t
-}
-
 // `timeout` (seconds) bounds how long AX calls on the app and the window may block. There is no default:
 // unbounded, a hung app holds the main thread, and with it the key tap, for AX's 6 s default per call.
 // Electron apps like Obsidian can answer AXWindows with an empty list while still naming the window
@@ -100,19 +95,13 @@ func keyWindowID(of app: NSRunningApplication) -> UInt32? {
     }
 }
 
-/// Focuses a window on a Space that is on screen: AX raise, then activate its app. Never switches Spaces:
-/// the activation is dinky's own, so the activation follower is told not to chase the app's frontmost
-/// window, which can still be one on another Space when the activation lands. This is the primitive for windows
-/// no tree models (e.g. `focusOnScreen` when the coordinator is not running); a window the coordinator models is
+/// Focuses a window on screen: AX raise, then activate its app. This is the primitive for windows no tree models (e.g. `focusOnScreen` when the coordinator is not running); a window the coordinator models is
 /// focused through `Coordinator.focus(_:)`, which also arms the grace against stale focus reads.
 private let fallbackFocusQueue = DispatchQueue(label: "dinky.focus.fallback", qos: .userInteractive)
 
 func focusWindow(pid: pid_t, id: UInt32) {
     // Focus is on a window again, even when it is the one that had it before a `focus-monitor`.
     AppState.shared.displays.focusOverride = nil
-    if AppState.shared.displays.display(ofWindow: id) != nil {
-        noteOwnSwitch()
-    }
     if let applier = AppState.shared.coordinator?.applier {
         applier.focus(pid: pid, id: id)
         return
@@ -151,11 +140,9 @@ enum VirtualDesktopFocus: Equatable {
     }
 }
 
-/// Activates Finder when `display` has no window to focus, as macOS does on an empty Space with the desktop shown.
-/// Without the desktop, or with separate Spaces per display, macOS can leave active an app whose window is on another
-/// Space. Left alone when activating Finder would bring one of its windows forward: one on screen, or one anywhere
-/// when macOS switches to a Space with the app's windows. With virtual workspaces every window shares the one physical
-/// Space, so that would put the keyboard on a parked Finder window; dinky, which has none, takes it instead (see
+/// Takes the keyboard off any window when `display`'s workspace has no window to focus: Finder's desktop gets it,
+/// as macOS gives it on an empty Space. Every window shares the one physical Space, so activating a Finder that has
+/// windows would put the keyboard on a parked one; dinky, which has none, takes it instead (see
 /// `VirtualDesktopFocus`). Supersedes any focus in flight; with Finder already in front, one whose activation macOS
 /// already has lands after this returns and is undone then (`ownActivationLanded`).
 func focusDesktop(of display: Display) {
@@ -163,52 +150,38 @@ func focusDesktop(of display: Display) {
     guard let front = NSWorkspace.shared.frontmostApplication else { return }
     let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
     let app = front.localizedName ?? "the front app"
-    if let virtual = AppState.shared.virtualWorkspaces {
-        let coordinator = AppState.shared.coordinator
-        let keyboard = keyboardWindowID()
-        let shownHere = keyboard.map { id in
-            guard id != 0, coordinator?.isParked(id) != true, let window = coordinator?.model.windows[id],
-                  let key = virtual.key(for: window.identity) else { return false }
-            return virtual.current(on: display) == key
-        } ?? false
-        let kind: VirtualDesktopFocus.Front = front.processIdentifier == getpid() ? .dinky
-            : front.processIdentifier == finder?.processIdentifier ? .finder : .other
-        let finderHasWindow = finder.map { finder in
-            coordinator?.model.windows.values.contains { $0.pid == finder.processIdentifier && $0.isNormal }
-                ?? !normalWindows(of: finder.processIdentifier, [.optionOnScreenOnly]).isEmpty
-        } ?? true
-        let activate: (pid_t) -> Void = { pid in
-            if let applier = coordinator?.applier { applier.activate(pid: pid) } else { activateApp(pid) }
-        }
-        switch VirtualDesktopFocus.decide(front: kind, keyboard: keyboard, shownHere: shownHere,
-                                          finderHasWindow: finderHasWindow) {
-        case .stay:
-            return
-        case .finder:
-            guard let finder else { return }
-            print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
-            fflush(stdout)
-            activate(finder.processIdentifier)
-        case .none:
-            print("\(stamp()) focus: took the keyboard from \(app), which has no window here; "
-                + "activating Finder would give it a parked window")
-            fflush(stdout)
-            activate(getpid())
-        }
-        return
+    let virtual = AppState.shared.virtualWorkspaces
+    let coordinator = AppState.shared.coordinator
+    let keyboard = keyboardWindowID()
+    let shownHere = keyboard.map { id in
+        guard id != 0, coordinator?.isParked(id) != true, let window = coordinator?.model.windows[id],
+              let key = virtual.key(for: window.identity) else { return false }
+        return virtual.current(on: display) == key
+    } ?? false
+    let kind: VirtualDesktopFocus.Front = front.processIdentifier == getpid() ? .dinky
+        : front.processIdentifier == finder?.processIdentifier ? .finder : .other
+    let finderHasWindow = finder.map { finder in
+        coordinator?.model.windows.values.contains { $0.pid == finder.processIdentifier && $0.isNormal }
+            ?? !normalWindows(of: finder.processIdentifier, [.optionOnScreenOnly]).isEmpty
+    } ?? true
+    let activate: (pid_t) -> Void = { pid in
+        if let applier = coordinator?.applier { applier.activate(pid: pid) } else { activateApp(pid) }
     }
-    guard let finder, front.processIdentifier != finder.processIdentifier else { return }
-    guard dinky_window_space_id(frontWindowID()) != display.currentSpaceID else { return }
-    let swoosh = dockSetting("workspaces-auto-swoosh") ?? true
-    guard normalWindows(of: finder.processIdentifier, swoosh ? [.optionAll] : [.optionOnScreenOnly]).isEmpty else {
-        print("\(stamp()) focus: left the keyboard with \(app), activating Finder would show its window")
+    switch VirtualDesktopFocus.decide(front: kind, keyboard: keyboard, shownHere: shownHere,
+                                      finderHasWindow: finderHasWindow) {
+    case .stay:
+        return
+    case .finder:
+        guard let finder else { return }
+        print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
         fflush(stdout)
-        return
+        activate(finder.processIdentifier)
+    case .none:
+        print("\(stamp()) focus: took the keyboard from \(app), which has no window here; "
+            + "activating Finder would give it a parked window")
+        fflush(stdout)
+        activate(getpid())
     }
-    print("\(stamp()) focus: activated Finder in place of \(app), which has no window here")
-    fflush(stdout)
-    noteOwnSwitch()
-    finder.activate()
 }
 
 /// Asks macOS to activate an app; dinky itself, which runs without a Dock tile, by the one call that activates it.

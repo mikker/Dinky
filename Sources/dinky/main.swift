@@ -33,7 +33,6 @@ guard let command = args.first else {
 let rest = Array(args.dropFirst())
 switch command {
 case "app": exit(runApp())
-case "recover": exit(runRecover())
 case "debug": exit(runDebug(rest))
 case "doctor": exit(runDoctor(rest))
 case "skill": exit(runSkill())
