@@ -4,20 +4,17 @@
 Runs inside the VM guest (see `just fuzz`), next to a running `dinky app`. Each step runs one random action, waits
 for dinky's animations to finish (at least 0.8 s) and reads `dinky debug-state`, waits 1.5 s more and reads it again.
 An animation still running after 3 s is a violation. Invariants are checked on the second
-state (what was only late is noted as "settled late"), and anything that moved between the two, with nothing
-happening, is a "spontaneous shift". Native runs continue after violations. Virtual runs stop on the first
-failed settled transition; their first steps exercise switch, `open -a` activation, real Cmd-Tab and Dock clicks
-to TextEdit with its windows all parked and then shown, move, disable and re-enable (VirtualFuzzer.PREFIX).
+state, and anything that moved between the two, with nothing happening, is a "spontaneous shift". A run stops on
+the first failed settled transition; its first steps exercise switch, `open -a` activation, real Cmd-Tab and Dock
+clicks to TextEdit with its windows all parked and then shown, move, disable and re-enable (Fuzzer.PREFIX).
 A direct switch (Cmd-Tab, Dock click) must stay on a workspace showing a TextEdit window, else land on its most
-recent window's, focus that window, and pass through no other workspace. Virtual runs of 50+ steps exit 2 if
+recent window's, focus that window, and pass through no other workspace. Runs of 50+ steps exit 2 if
 directional focus or layout went untested. Cmd-Tab and Dock clicks need the guest's Accessibility grant for ssh.
 
-    python3 fuzz.py --seed 1 --steps 150 --dinky ~/dinky-fuzz
-    python3 fuzz.py --seed 1 --steps 150 --virtual     # single display, default rules and follow-app-activation
-    python3 fuzz.py --seed 1 --steps 150 --switching   # quits, closes, activations and Space switches dominate
+    python3 fuzz.py --seed 1 --steps 150 --dinky ~/dinky-fuzz   # single display, default rules and follow-app-activation
 
-Two changes from the first post-command poll through idle count as a loop. With --virtual --quick-launch,
-first switch to an empty workspace and launch TextEdit within 300 ms, before the normal seeded steps.
+Two changes from the first post-command poll through idle count as a loop. With --quick-launch, first switch to
+an empty workspace and launch TextEdit within 300 ms, before the normal seeded steps.
 """
 from collections import Counter
 from dataclasses import dataclass, field
@@ -26,7 +23,6 @@ import argparse, json, os, random, subprocess, sys, tempfile, time
 APPS = {"com.apple.TextEdit", "com.apple.finder", "com.apple.Safari"}
 MIN_WINDOWS, MAX_WINDOWS = 3, 8
 DOCS = "/tmp/dinky-fuzz"
-KEYS = os.path.expanduser("~/dinky-fuzz-keys")
 MOUSE = os.path.expanduser("~/dinky-fuzz-mouse")
 # mouse <x> <y> [steps]: mouseMoved events ending at x,y, for focus-follows-mouse. No arguments: print the position.
 MOUSE_SOURCE = """
@@ -47,41 +43,7 @@ for i in 1...steps {
     usleep(10_000)
 }
 """
-# drag <x1> <y1> <x2> <y2>: press, drag in steps and release, as a hand moving a window by its title bar.
-DRAG = os.path.expanduser("~/dinky-fuzz-drag")
-DRAG_SOURCE = """
-import CoreGraphics
-import Foundation
-let a = CommandLine.arguments.dropFirst().compactMap { Double($0) }
-let (from, to) = (CGPoint(x: a[0], y: a[1]), CGPoint(x: a[2], y: a[3]))
-func post(_ type: CGEventType, _ p: CGPoint) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
-}
-post(.mouseMoved, from); usleep(100_000)
-post(.leftMouseDown, from); usleep(100_000)
-for i in 1...20 {
-    let t = Double(i) / 20
-    post(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)); usleep(16_000)
-}
-usleep(200_000)
-post(.leftMouseUp, to)
-"""
-# Control-Arrow with the secondary-fn flag, as Mission Control expects, <count> times. The fuzzer posts it in
-# dinky's `service` mode, which does not bind ctrl-left/right, so the switch is the native one.
-KEYS_SOURCE = """
-import CoreGraphics
-import Foundation
-let key: CGKeyCode = CommandLine.arguments[1] == "left" ? 123 : 124
-for _ in 0..<(Int(CommandLine.arguments[2]) ?? 1) {
-    for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
-        event.flags = [.maskControl, .maskSecondaryFn]
-        event.post(tap: .cghidEventTap)
-        usleep(50_000)
-    }
-}
-"""
-# Direct app switches, as a hand makes them (virtual runs). `front` prints the frontmost app's bundle id.
+# Direct app switches, as a hand makes them. `front` prints the frontmost app's bundle id.
 # `cmdtab <bundle-id>`: Cmd down (a flagsChanged event, which dinky's tap watches for the commit), Tab until the
 # app is selected in the switcher (its place read from the Dock's AXProcessSwitcherList; one Tab, the last app
 # used, when that list is not exposed), Cmd up. `dock <bundle-id>`: a left click at the centre of the app's Dock
@@ -538,430 +500,8 @@ def run_helper_app(args, app_path=HELPER_APP, timeout=20):
         return code, output
 
 
-class Fuzzer:
-    virtual = False
-
-    def __init__(self, seed, dinky, switching=False):
-        self.rng, self.seed, self.dinky = random.Random(seed), seed, dinky
-        self.switching = switching
-        self.history, self.docs = [], 0
-        self.seen, self.found = set(), {}  # violations reported last step; count per class
-        self.landing, self.landings = None, []  # a step's trip to an empty workspace; all of them
-        self.animated = 0  # steps during which dinky was seen animating
-
-    def run(self, *cmd):
-        self.history.append(" ".join(str(c) for c in cmd))
-        try:
-            return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=20).returncode == 0
-        except subprocess.TimeoutExpired:
-            self.history.append("(no answer within 20 s)")
-            return False
-
-    def cli(self, *args):
-        return self.run(self.dinky, *args)
-
-    def ask(self, *args):
-        """`dinky args` for its output, unrecorded; None when it gives no answer within 10 s."""
-        try:
-            return subprocess.run([self.dinky, *args], capture_output=True, text=True, timeout=10)
-        except subprocess.TimeoutExpired:
-            return None
-
-    def state(self):
-        """`dinky debug-state`, with each display's workspaces (their Spaces, by number) listed on it. The VM has one
-        display, so a workspace's place in that list plus one is its number. None when the app is gone or hung."""
-        out = self.ask("debug-state")
-        if out is None or out.returncode != 0: return None
-        s = json.loads(out.stdout)
-        if s.get("tiling") is False: return None  # waiting for Accessibility
-        if bool(s.get("virtual-mode")) != self.virtual:
-            raise ValueError(f"seed {self.seed}: expected virtual-mode={self.virtual}; refusing to run")
-        if self.virtual:
-            if len(s["displays"]) != 1:
-                raise ValueError("virtual fuzz requires one display")
-            d = s["displays"][0]
-            d["workspaces"] = sorted(int(k) for k in s["virtual-workspaces"]["homes"])
-            if d["workspaces"] != list(range(1, len(d["workspaces"]) + 1)) or len(d["workspaces"]) < 2:
-                raise ValueError("virtual fuzz requires at least two numbered workspaces")
-            return s
-        numbered = sorted(s["workspaces"].items(), key=lambda item: int(item[0]))
-        for d in s["displays"]: d["workspaces"] = [space for _, space in numbered if space in d["spaces"]]
-        return s
-
-    def windows(self, s, where=lambda w: True):
-        return [w for w in s["windows"] if w["bundle-id"] in APPS and where(w)]
-
-    def count(self, s):
-        return len(self.windows(s, lambda w: w["normal"] or w["minimized"] or w["hidden"]))
-
-    def visible(self, s):
-        return self.windows(s, lambda w: w["normal"] and w["live-space"] == s["displays"][0]["current-space"])
-
-    # Actions. Each returns False when it does not apply now, and another is drawn.
-
-    def open_doc(self, s):
-        if self.count(s) >= MAX_WINDOWS: return False
-        self.docs += 1
-        with open(f"{DOCS}/doc-{self.docs}.txt", "w") as f: f.write(f"document {self.docs}\n")
-        return self.run("open", "-a", "TextEdit", f"{DOCS}/doc-{self.docs}.txt")
-
-    def reopen_doc(self, s):  # brings an open document forward, or opens a closed one again
-        if not self.docs or self.count(s) >= MAX_WINDOWS: return False
-        return self.run("open", "-a", "TextEdit", f"{DOCS}/doc-{self.rng.randint(1, self.docs)}.txt")
-
-    def open_finder(self, s):
-        if self.count(s) >= MAX_WINDOWS: return False
-        return self.run("open", os.path.expanduser(self.rng.choice(["~", "~/Documents", "~/Downloads", "/Applications"])))
-
-    def open_safari(self, s):
-        return self.count(s) < MAX_WINDOWS and self.run("open", "-a", "Safari")
-
-    def close(self, s):
-        ws = self.visible(s)
-        return self.count(s) > MIN_WINDOWS and bool(ws) and self.cli("debug", "ax-close", self.rng.choice(ws)["id"])
-
-    def quit(self, s):  # TextEdit or Safari, as Cmd-Q would
-        apps = sorted({w["app"] for w in self.windows(s) if w["app"] != "Finder"})
-        return bool(apps) and self.run("pkill", "-x", self.rng.choice(apps))
-
-    def minimize(self, s):
-        ws = self.visible(s)
-        return bool(ws) and self.cli("debug", "ax-minimize", self.rng.choice(ws)["id"])
-
-    def unminimize(self, s):
-        ws = self.windows(s, lambda w: w["minimized"])
-        return bool(ws) and self.cli("debug", "ax-unminimize", self.rng.choice(ws)["id"])
-
-    def hide(self, s):
-        pids = sorted({w["pid"] for w in self.visible(s) if not w["hidden"]})
-        if not pids: return False
-        return self.cli("debug", "hide-app", self.rng.choice(pids))
-
-    def unhide(self, s):
-        pids = sorted({w["pid"] for w in self.windows(s, lambda w: w["hidden"])})
-        if not pids: return False
-        return self.cli("debug", "unhide-app", self.rng.choice(pids))
-
-    def activate(self, s):  # the Cmd-Tab path: activate an app that has windows somewhere
-        apps = sorted({w["app"] for w in self.windows(s, lambda w: w["normal"] or w["hidden"])})
-        if not apps: return False
-        return self.run("open", "-a", self.rng.choice(apps))
-
-    def workspace(self, s):
-        n = len(s["displays"][0]["workspaces"])
-        return self.cli(*self.rng.choice([["workspace", self.rng.randint(1, n)], ["workspace", "next"],
-                                          ["workspace", "prev"], ["workspace-back-and-forth"]]))
-
-    def move_to_workspace(self, s):
-        n = len(s["displays"][0]["workspaces"])
-        return self.cli("move-window-to-workspace", self.rng.randint(1, n), *(["--follow"] if self.rng.random() < 0.4 else []))
-
-    def native_switch(self, s, direction=None, times=1):
-        self.tool(KEYS, KEYS_SOURCE)
-        self.cli("mode", "service")
-        ok = self.run(KEYS, direction or self.rng.choice(["left", "right"]), times)
-        time.sleep(0.6 * times)  # each keystroke plays the slide
-        self.cli("mode", "main")
-        return ok
-
-    def tool(self, path, source):
-        if not os.path.exists(path) or open(path + ".swift").read() != source:
-            with open(path + ".swift", "w") as f: f.write(source)
-            subprocess.run(["swiftc", "-O", path + ".swift", "-o", path], check=True)
-        return path
-
-    def mouse(self, s):
-        """Moves the pointer onto a visible window, or a few points within the current one, as a hand on a mouse does."""
-        self.tool(MOUSE, MOUSE_SOURCE)
-        ws = [w for w in self.visible(s) if w["live-frame"]]
-        if ws and self.rng.random() < 0.5:
-            f = self.rng.choice(ws)["live-frame"]
-            x, y = int(f[0] + f[2] * self.rng.uniform(0.2, 0.8)), int(f[1] + f[3] * self.rng.uniform(0.2, 0.8))
-            return self.run(MOUSE, x, y, self.rng.choice([1, 5, 20]))
-        out = subprocess.run([MOUSE], capture_output=True, text=True).stdout.split()
-        x, y = (int(out[0]), int(out[1])) if len(out) == 2 else (500, 400)
-        return self.run(MOUSE, x + self.rng.randint(-4, 4), y + self.rng.randint(-4, 4))
-
-    def native_fullscreen(self, s):
-        """Toggles native full screen on a visible window with ctrl-cmd-f, giving it its own Space, or back."""
-        ws = self.visible(s)
-        if not ws: return False
-        w = self.rng.choice(ws)
-        self.run("open", "-a", w["app"])
-        time.sleep(0.5)
-        self.history.append(f"ctrl-cmd-f on {w['id']} ({w['app']})")
-        ok = subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "f" using {control down, command down}'],
-                            capture_output=True, text=True).returncode == 0
-        time.sleep(1.5)  # the full-screen slide
-        return ok
-
-    def go_empty(self, s):
-        """To an empty workspace, by dinky or by the native keystroke, sometimes then activating an app from there."""
-        d = s["displays"][0]
-        occupied = {w["live-space"] for w in s["windows"] if w["normal"] and not w["minimized"]}
-        empty = [i for i, sp in enumerate(d["workspaces"]) if sp not in occupied and sp != d["current-space"]]
-        if not empty or d["current-space"] not in d["workspaces"]: return False
-        i, here = self.rng.choice(empty), d["workspaces"].index(d["current-space"])
-        how = self.rng.choice(["dinky", "native"])
-        if how == "dinky": self.cli("workspace", i + 1)
-        else: self.native_switch(s, "right" if i > here else "left", abs(i - here))
-        if self.rng.random() < 0.4:  # 0.5 or 1.5 s later: past the arrival activation, so this one is followed
-            delay = self.rng.choice([0.5, 1.5])
-            time.sleep(delay)
-            how += f" + activate after {delay} s"
-            self.activate(s)
-        self.landing = (how, i + 1, d["workspaces"][i])
-        return True
-
-    def twin(self, s):
-        """A window shown at exactly the frame of another tile of its app, as Ghostty opens every new window."""
-        pairs = [(a, b) for a in self.visible(s) for b in self.visible(s) if a["id"] != b["id"] and a["pid"] == b["pid"]]
-        if not pairs: return False
-        tile, twin = self.rng.choice(pairs)
-        self.cli("debug", "ax-minimize", twin["id"])
-        time.sleep(1)
-        now = self.state()
-        if now is None: return True  # the step goes on, and the state after it reports the app gone
-        frame = next((w["live-frame"] for w in now["windows"] if w["id"] == tile["id"]), None)
-        if frame: self.cli("debug", "ax-frame", twin["id"], *[int(v) for v in frame])
-        return self.cli("debug", "ax-unminimize", twin["id"])
-
-    def command(self, s):
-        d = self.rng.choice(["left", "right", "up", "down"])
-        return self.cli(*self.rng.choice([
-            ["focus", d], ["focus", d, "--wrap-around"], ["move", d], ["join-with", d], ["layout", "accordion"],
-            ["layout", "tiles"], ["layout", "floating", "tiling"], ["fullscreen"], ["balance-sizes"],
-            ["resize", "smart", self.rng.choice(["+50", "-50", "+120", "-120"])], ["flatten-workspace-tree"], ["retile"],
-        ]))
-
-    def burst(self, s):
-        """Several commands back to back, each landing while the last one's animation is still under way,
-        as when flipping between windows: animations retarget, and final writes race steps."""
-        cmds = [["focus", "left"], ["focus", "right"], ["layout", "accordion"], ["layout", "tiles"], ["move", "left"],
-                ["move", "right"], ["resize", "smart", "+80"], ["resize", "smart", "-80"]]
-        for _ in range(self.rng.randint(3, 8)):
-            self.cli(*self.rng.choice(cmds))
-            time.sleep(self.rng.choice([0, 0.02, 0.05]))
-        return True
-
-    def drag(self, s):
-        """Drags a TextEdit window by its title bar onto another tile, or a little way and back to its own."""
-        self.tool(DRAG, DRAG_SOURCE)
-        ws = [w for w in self.visible(s) if w["live-frame"] and w["app"] == "TextEdit"]
-        others = [w for w in self.visible(s) if w["live-frame"]]
-        if not ws or len(others) < 2: return False
-        f = self.rng.choice(ws)["live-frame"]
-        x, y = f[0] + f[2] / 2, f[1] + 12
-        if self.rng.random() < 0.7:
-            t = self.rng.choice([w for w in others if w["live-frame"] != f])["live-frame"]
-            tx, ty = t[0] + t[2] / 2, t[1] + t[3] / 2
-        else:
-            tx, ty = x + self.rng.randint(-60, 60), y + self.rng.randint(20, 80)
-        return self.run(DRAG, int(x), int(y), int(tx), int(ty))
-
-    def idle(self, s):
-        self.history.append("idle 2s")
-        time.sleep(2)
-        return True
-
-    ACTIONS = [  # (weight, action); TextEdit documents and moves dominate, so one app often spans two Spaces
-        (6, open_doc), (4, reopen_doc), (2, open_finder), (1, open_safari), (4, close), (1, quit), (2, minimize),
-        (2, unminimize), (1, hide), (2, unhide), (4, activate), (5, workspace), (7, move_to_workspace),
-        (2, native_switch), (5, go_empty), (3, twin), (10, command), (2, idle), (5, burst), (3, drag),
-    ]
-    SWITCHING_ACTIONS = [  # apps come and go and focus falls back, on and across Spaces, with a hand on the mouse
-        (5, open_doc), (3, reopen_doc), (2, open_finder), (3, open_safari), (8, close), (5, quit), (2, minimize),
-        (2, unminimize), (3, hide), (3, unhide), (8, activate), (5, workspace), (6, move_to_workspace),
-        (3, native_switch), (5, go_empty), (2, command), (1, idle), (8, mouse), (2, native_fullscreen), (2, burst),
-    ]
-    # Actions after which the display should still be on the same Space.
-    STAYS = {close, quit, minimize, unminimize, hide, twin, command, idle, burst, drag}
-
-    # Invariants
-
-    def check(self, s):
-        """Violations in one state, as {(class, subject): message}. Frames are checked for the fuzzed apps only:
-        Terminal, left open in the VM, snaps to its character grid below the requested size."""
-        v, owner = {}, {}
-        current = {d["current-space"] for d in s["displays"]}
-        numbered = {sp for d in s["displays"] for sp in d["workspaces"]}
-        windows = {w["id"]: w for w in s["windows"]}
-        placements = {p["id"]: p for p in s["placements"]}
-        minimums = {int(k) for k in s["minimum-sizes"]}
-        for t in s["trees"]:
-            for id in t["windows"]:
-                if id in owner: v[("c-two-trees", id)] = f"window {id} is in the trees of Spaces {owner[id]} and {t['space']}"
-                owner[id], w, expected = t["space"], windows.get(id), t["expected"][str(id)]
-                if not w or not w["live-frame"]:
-                    v[("c-gone", id)] = f"window {id} is in the tree of Space {t['space']} but does not exist"
-                elif w["live-space"] != t["space"]:
-                    v[("c-wrong-space", id)] = f"window {id} ({w['app']}) is in the tree of Space {t['space']} but on {w['live-space']}"
-                elif t["space"] in current and id not in minimums and w["bundle-id"] in APPS and not close(w["live-frame"], expected):
-                    v[("a-frame", id)] = f"window {id} ({w['app']}) is at {w['live-frame']}, expected {expected}"
-            if t["space"] not in current: continue
-            ids = [i for i in t["windows"] if windows.get(i, {}).get("live-frame") and i not in minimums]
-            for i, a in enumerate(ids):
-                for b in ids[i + 1:]:
-                    if not overlap(t["expected"][str(a)], t["expected"][str(b)]) and overlap(windows[a]["live-frame"], windows[b]["live-frame"]):
-                        v[("b-overlap", (a, b))] = f"tiles {a} and {b} overlap on Space {t['space']}"
-        for w in s["windows"]:
-            p = placements.get(w["id"])
-            if w["normal"] and not w["minimized"] and w["live-space"] in current & numbered and \
-                    (not p or not p["floating"] and p["space"] != w["live-space"]):
-                v[("d-untracked", w["id"])] = f"window {w['id']} ({w['app']}) is shown on Space {w['live-space']} but placed {p}"
-        p = placements.get(s["focused"])
-        if p and not p["floating"] and p["space"] and p["space"] not in current:
-            v[("e-focus-hidden", s["focused"])] = f"focused window {s['focused']} is tiled on hidden Space {p['space']}"
-        area = s["displays"][0]["visible-area"]
-        for id, size in s["minimum-sizes"].items():
-            # A window that cannot shrink below nearly the whole display is a lagging readback, not a minimum.
-            if size[0] > 0.85 * area[2] or size[1] > 0.85 * area[3]:
-                v[("j-minimum", int(id))] = f"window {id} has minimum size {size}, nearly the display ({area[2]}x{area[3]})"
-        if s["dragging"]:
-            v[("k-dragging", s["dragging"])] = f"dinky still thinks window {s['dragging']} is being dragged"
-        out = self.ask("list-workspaces", "--focused")
-        out = out.stdout.strip() if out else ""  # hung: the next state() reports the app gone
-        d = s["displays"][0]
-        if out.isdigit() and d["workspaces"][int(out) - 1] != d["current-space"]:
-            v[("f-focused-workspace", 0)] = f"list-workspaces --focused says {out}, the display is on Space {d['current-space']}"
-        return v
-
-    def shifts(self, a, b):
-        """What changed between two states with nothing happening in between. A window shown or hidden late explains
-        any change, and a tile still settling towards its expected frame is not a shift."""
-        shown = lambda s: {w["id"] for w in s["windows"] if w["normal"] and not w["minimized"]}
-        if shown(a) != shown(b): return {}
-        v, sa, sb = {}, summary(a), summary(b)
-        if sa["current"] != sb["current"]:
-            v[("shift-space", 0)] = f"the current Space changed while idle: {sa['current']} -> {sb['current']}"
-        if sa["trees"] != sb["trees"]:
-            v[("shift-tree", 0)] = "a tree changed while idle"
-        for id in sa["frames"].keys() & sb["frames"].keys():
-            if close(sa["frames"][id], sa["expected"][id]) and not close(sa["frames"][id], sb["frames"][id]):
-                v[("shift-frame", id)] = f"tiled window {id} moved while idle: {sa['frames'][id]} -> {sb['frames'][id]}"
-        return v
-
-    # The run
-
-    def report(self, step, violations, before, after):
-        new = {k: m for k, m in violations.items() if k not in self.seen}
-        self.seen = set(violations)
-        for kind, _ in new: self.found[kind] = self.found.get(kind, 0) + 1
-        if not new: return
-        print(f"\n=== VIOLATION seed {self.seed} step {step}")
-        for message in new.values(): print("  " + message)
-        print("  last actions:\n    " + "\n    ".join(self.history[-10:]))
-        print("  diff:\n    " + "\n    ".join(diff(before, after) or ["(none)"]))
-
-    def setup(self):
-        """No TextEdit windows (nothing restored), no Finder or Safari windows on any workspace, on workspace 1.
-        False when the app is gone."""
-        if self.state() is None: return False  # guard mode before any actions
-        subprocess.run(["pkill", "-x", "TextEdit"])
-        subprocess.run(["defaults", "write", "com.apple.TextEdit", "NSQuitAlwaysKeepsWindows", "-bool", "false"])
-        subprocess.run(["defaults", "write", "com.apple.TextEdit", "ApplePersistenceIgnoreState", "-bool", "true"])
-        subprocess.run(["rm", "-rf", DOCS])
-        os.makedirs(DOCS)
-        s = self.state()
-        if s is None: return False
-        for n in range(1, len(s["displays"][0]["workspaces"]) + 1):
-            self.cli("workspace", n)
-            time.sleep(0.5)
-            if (s := self.state()) is None: return False
-            for w in self.visible(s): self.cli("debug", "ax-close", w["id"])
-        self.cli("workspace", 1)
-        time.sleep(1)
-        for _ in range(MIN_WINDOWS):
-            if (s := self.state()) is None: return False
-            self.open_doc(s)
-            time.sleep(1.5)
-        time.sleep(1)
-        return True
-
-    def settle(self):
-        """Track one continuous trace, starting after the command, not at the prior workspace."""
-        spaces = []
-
-        def poll():
-            s = self.state()
-            if s is not None:
-                space = active(s) if self.virtual else s["displays"][0]["current-space"]
-                if not spaces or spaces[-1] != space: spaces.append(space)
-            return s
-
-        stuck = self.wait_for_animations(poll)
-        early = poll()
-        for _ in range(6):
-            time.sleep(0.25)
-            idle = poll()
-            if idle is None: break
-        return stuck, early, idle, spaces
-
-    def died(self, step):
-        self.found["app-died"] = 1
-        print(f"\n=== VIOLATION seed {self.seed} step {step}: the app is gone or not answering (debug-state failed)")
-        print("  last actions:\n    " + "\n    ".join(self.history[-10:]))
-
-    def fuzz(self, steps):
-        s = self.state() if self.setup() else None
-        if s is None:
-            self.died(0)
-            return 1
-        weights, actions = zip(*(self.SWITCHING_ACTIONS if self.switching else self.ACTIONS))
-        for step in range(1, steps + 1):
-            start = len(self.history)
-            action = self.rng.choices(actions, weights)[0]
-            while not action(self, s):
-                start, action = len(self.history), self.rng.choices(actions, weights)[0]
-            print(f"{step:4} " + "; ".join(self.history[start:]), flush=True)
-            stuck, after, idle, spaces = self.settle()
-            if after is None or idle is None:
-                self.died(step)
-                break
-            checked = self.check(idle)
-            late = self.check(after).keys() - checked.keys()
-            if late: print("       settled late: " + ", ".join(f"{k} {i}" for k, i in sorted(late, key=str)))
-            checked.update(self.shifts(after, idle))
-            if stuck: checked[("i-animating", 0)] = f"windows {stuck} were still animating 3 s after the action"
-            if len(spaces) >= 3:
-                checked[("h-loop", 0)] = f"the display kept changing Space after the action: {' -> '.join(map(str, spaces))}"
-            if action in self.STAYS and after["displays"][0]["current-space"] != s["displays"][0]["current-space"]:
-                checked[("g-bounce", action.__name__)] = f"{action.__name__} moved the display to Space {after['displays'][0]['current-space']}"
-            if self.landing: self.note_landing(idle)
-            self.report(step, checked, s, idle)
-            s = idle
-        for how in sorted({l[0] for l in self.landings}):
-            ls = [l for l in self.landings if l[0] == how]
-            print(f"empty workspace by {how}: {len(ls)}, stayed {sum(w == f'workspace {n}' for _, n, w in ls)}")
-        print(f"animations seen in {self.animated} of {step} steps")
-        print(f"\nseed {self.seed}: {step} steps, " + (", ".join(f"{k} x{n}" for k, n in sorted(self.found.items())) or "no violations"))
-        return 1 if self.found else 0
-
-    def wait_for_animations(self, poll):
-        """Waits at least 0.8 s, and until dinky animates nothing, polling. The windows still animating after 3 s."""
-        start, seen = time.time(), False
-        while time.time() - start < 3:
-            s = poll()
-            animating = s["animating"] if s else []
-            seen = seen or bool(animating)
-            if not animating and time.time() - start >= 0.8:
-                self.animated += seen
-                return []
-            time.sleep(0.05)
-        self.animated += 1
-        return animating
-
-    def note_landing(self, s):
-        how, n, space = self.landing
-        d, self.landing = s["displays"][0], None
-        where = f"workspace {d['workspaces'].index(d['current-space']) + 1}" if d["current-space"] in d["workspaces"] else "a full-screen Space"
-        self.landings.append((how, n, where))
-        print(f"       empty workspace {n} by {how}: " + ("stayed" if d["current-space"] == space else f"now on {where}"))
-
-
 def current_keys(s):
-    if s.get("virtual-mode"): return s["virtual-workspaces"]["visible"]
-    return [d["current-space"] for d in s["displays"]]
+    return s["virtual-workspaces"]["visible"]
 
 
 def active(s):
@@ -1176,30 +716,71 @@ def active_tree(s):
     return next((t for t in s["trees"] if t["space"] == active(s)), {})
 
 
-class VirtualFuzzer(Fuzzer):
+class Fuzzer:
     """Fail fast: once a transition fails we no longer know which windows to act on."""
-    virtual = True
     # Steps 1-11; 12 and 13 then focus and lay out when they can. Every switch here goes from workspace 1, with
     # all documents on it, to an empty one, so the first Cmd-Tab and Dock click find TextEdit's windows all parked,
     # and the second of each finds them shown.
     PREFIX = ["switch", "activate", "switch", "cmdtab", "switch", "dock", "cmdtab", "dock", "move", "recover", "resume"]
 
-    def __init__(self, *args, host_safe=False, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, seed, dinky, host_safe=False):
+        self.rng, self.seed, self.dinky = random.Random(seed), seed, dinky
+        self.history, self.docs = [], 0
+        self.seen, self.found = set(), {}  # violations reported last step; count per class
+        self.animated = 0  # steps during which dinky was seen animating
         self.host_safe = host_safe
         self.owned = set()  # TextEdit window IDs opened under DOCS in host-safe mode
         self.recent = {}  # pid -> the window last seen focused
 
+    def run(self, *cmd):
+        self.history.append(" ".join(str(c) for c in cmd))
+        try:
+            return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=20).returncode == 0
+        except subprocess.TimeoutExpired:
+            self.history.append("(no answer within 20 s)")
+            return False
+
+    def cli(self, *args):
+        return self.run(self.dinky, *args)
+
+    def ask(self, *args):
+        """`dinky args` for its output, unrecorded; None when it gives no answer within 10 s."""
+        try:
+            return subprocess.run([self.dinky, *args], capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def state(self):
+        """`dinky debug-state`, with the display's workspace numbers listed on it. The VM has one display. None when
+        the app is gone or hung."""
+        out = self.ask("debug-state")
+        if out is None or out.returncode != 0: return None
+        s = json.loads(out.stdout)
+        if s.get("tiling") is False: return None  # waiting for Accessibility
+        if len(s["displays"]) != 1:
+            raise ValueError("fuzz requires one display")
+        d = s["displays"][0]
+        d["workspaces"] = sorted(int(k) for k in s["virtual-workspaces"]["homes"])
+        if d["workspaces"] != list(range(1, len(d["workspaces"]) + 1)) or len(d["workspaces"]) < 2:
+            raise ValueError("fuzz requires at least two numbered workspaces")
+        return s
+
     def windows(self, s, where=lambda w: True):
-        if not self.host_safe: return super().windows(s, where)
+        if not self.host_safe: return [w for w in s["windows"] if w["bundle-id"] in APPS and where(w)]
         return [w for w in s["windows"] if w["bundle-id"] == TEXTEDIT and w["id"] in self.owned and where(w)]
+
+    def count(self, s):
+        return len(self.windows(s, lambda w: w["normal"] or w["minimized"] or w["hidden"]))
+
+    def visible(self, s):
+        return self.windows(s, lambda w: available(w) and w["virtual-workspace"] == active(s))
 
     def adopt_docs(self, before, after):
         prior = {w["id"] for w in before["windows"] if w["bundle-id"] == TEXTEDIT}
         self.owned.update(w["id"] for w in after["windows"] if w["bundle-id"] == TEXTEDIT and w["id"] not in prior)
 
     def setup(self):
-        if not self.host_safe: return super().setup()
+        if not self.host_safe: return self.setup_vm()
         if self.state() is None: return False  # guard mode before any actions
         subprocess.run(["rm", "-rf", DOCS], check=False)
         os.makedirs(DOCS, exist_ok=True)
@@ -1212,6 +793,31 @@ class VirtualFuzzer(Fuzzer):
             time.sleep(1.5)
             if (after := self.state()) is None: return False
             self.adopt_docs(before, after)
+        time.sleep(1)
+        return True
+
+    def setup_vm(self):
+        """No TextEdit windows (nothing restored), no Finder or Safari windows on any workspace, on workspace 1.
+        False when the app is gone."""
+        if self.state() is None: return False  # guard mode before any actions
+        subprocess.run(["pkill", "-x", "TextEdit"])
+        subprocess.run(["defaults", "write", "com.apple.TextEdit", "NSQuitAlwaysKeepsWindows", "-bool", "false"])
+        subprocess.run(["defaults", "write", "com.apple.TextEdit", "ApplePersistenceIgnoreState", "-bool", "true"])
+        subprocess.run(["rm", "-rf", DOCS])
+        os.makedirs(DOCS)
+        s = self.state()
+        if s is None: return False
+        for n in range(1, len(s["displays"][0]["workspaces"]) + 1):
+            self.cli("workspace", n)
+            time.sleep(0.5)
+            if (s := self.state()) is None: return False
+            for w in self.visible(s): self.cli("debug", "ax-close", w["id"])
+        self.cli("workspace", 1)
+        time.sleep(1)
+        for _ in range(MIN_WINDOWS):
+            if (s := self.state()) is None: return False
+            self.open_doc(s)
+            time.sleep(1.5)
         time.sleep(1)
         return True
 
@@ -1240,9 +846,6 @@ class VirtualFuzzer(Fuzzer):
         self.owned.clear()
         subprocess.run(["rm", "-rf", DOCS], check=False)
 
-    def visible(self, s):
-        return self.windows(s, lambda w: available(w) and w["virtual-workspace"] == active(s))
-
     def note_focus(self, s):
         w = next((w for w in s["windows"] if w["id"] == s["focused"]), None)
         if w: self.recent[w["pid"]] = w["id"]
@@ -1266,8 +869,20 @@ class VirtualFuzzer(Fuzzer):
         except subprocess.TimeoutExpired:
             return ""
 
+    def open_doc(self, s):
+        if self.count(s) >= MAX_WINDOWS: return False
+        self.docs += 1
+        with open(f"{DOCS}/doc-{self.docs}.txt", "w") as f: f.write(f"document {self.docs}\n")
+        return self.run("open", "-a", "TextEdit", f"{DOCS}/doc-{self.docs}.txt")
+
+    def tool(self, path, source):
+        if not os.path.exists(path) or open(path + ".swift").read() != source:
+            with open(path + ".swift", "w") as f: f.write(source)
+            subprocess.run(["swiftc", "-O", path + ".swift", "-o", path], check=True)
+        return path
+
     def mouse(self, s):
-        if not self.host_safe: return super().mouse(s)
+        if not self.host_safe: return self.mouse_vm(s)
         ws = [w for w in self.visible(s) if w["live-frame"]]
         if ws and self.rng.random() < 0.5:
             f = self.rng.choice(ws)["live-frame"]
@@ -1278,9 +893,21 @@ class VirtualFuzzer(Fuzzer):
         x, y = (int(parts[0]), int(parts[1])) if len(parts) == 2 else (500, 400)
         return self.helper("mouse", x + self.rng.randint(-4, 4), y + self.rng.randint(-4, 4))[0]
 
+    def mouse_vm(self, s):
+        """Moves the pointer onto a visible window, or a few points within the current one, as a hand on a mouse does."""
+        self.tool(MOUSE, MOUSE_SOURCE)
+        ws = [w for w in self.visible(s) if w["live-frame"]]
+        if ws and self.rng.random() < 0.5:
+            f = self.rng.choice(ws)["live-frame"]
+            x, y = int(f[0] + f[2] * self.rng.uniform(0.2, 0.8)), int(f[1] + f[3] * self.rng.uniform(0.2, 0.8))
+            return self.run(MOUSE, x, y, self.rng.choice([1, 5, 20]))
+        out = subprocess.run([MOUSE], capture_output=True, text=True).stdout.split()
+        x, y = (int(out[0]), int(out[1])) if len(out) == 2 else (500, 400)
+        return self.run(MOUSE, x + self.rng.randint(-4, 4), y + self.rng.randint(-4, 4))
+
     def direct(self, s, how, pid, at_front):
         """Activates TextEdit as a hand does, by Cmd-Tab or a Dock click. macOS only activates an app that is not
-        frontmost, so when TextEdit is, Cmd-Tab to Finder first (it has no windows in virtual runs, so nothing
+        frontmost, so when TextEdit is, Cmd-Tab to Finder first (it has no windows in fuzz runs, so nothing
         follows) and read the state again; with `at_front`, a Dock click goes to the frontmost TextEdit as is."""
         if not self.host_safe: self.tool(SWITCH, SWITCH_SOURCE)
         switch_run = (lambda *a: self.helper(*a)[0]) if self.host_safe else (lambda *a: self.run(SWITCH, *a))
@@ -1411,9 +1038,72 @@ class VirtualFuzzer(Fuzzer):
         self.history.append(f"switch through open: {elapsed / 1e6:.3f} ms" + (" (missed 300 ms)" if missed else ""))
         return intent, ok and not missed
 
+    def shifts(self, a, b):
+        """What changed between two states with nothing happening in between. A window shown or hidden late explains
+        any change, and a tile still settling towards its expected frame is not a shift."""
+        shown = lambda s: {w["id"] for w in s["windows"] if w["normal"] and not w["minimized"]}
+        if shown(a) != shown(b): return {}
+        v, sa, sb = {}, summary(a), summary(b)
+        if sa["current"] != sb["current"]:
+            v[("shift-space", 0)] = f"the current Space changed while idle: {sa['current']} -> {sb['current']}"
+        if sa["trees"] != sb["trees"]:
+            v[("shift-tree", 0)] = "a tree changed while idle"
+        for id in sa["frames"].keys() & sb["frames"].keys():
+            if close(sa["frames"][id], sa["expected"][id]) and not close(sa["frames"][id], sb["frames"][id]):
+                v[("shift-frame", id)] = f"tiled window {id} moved while idle: {sa['frames'][id]} -> {sb['frames'][id]}"
+        return v
+
+    def report(self, step, violations, before, after):
+        new = {k: m for k, m in violations.items() if k not in self.seen}
+        self.seen = set(violations)
+        for kind, _ in new: self.found[kind] = self.found.get(kind, 0) + 1
+        if not new: return
+        print(f"\n=== VIOLATION seed {self.seed} step {step}")
+        for message in new.values(): print("  " + message)
+        print("  last actions:\n    " + "\n    ".join(self.history[-10:]))
+        print("  diff:\n    " + "\n    ".join(diff(before, after) or ["(none)"]))
+
+    def settle(self):
+        """Track one continuous trace, starting after the command, not at the prior workspace."""
+        spaces = []
+
+        def poll():
+            s = self.state()
+            if s is not None:
+                space = active(s)
+                if not spaces or spaces[-1] != space: spaces.append(space)
+            return s
+
+        stuck = self.wait_for_animations(poll)
+        early = poll()
+        for _ in range(6):
+            time.sleep(0.25)
+            idle = poll()
+            if idle is None: break
+        return stuck, early, idle, spaces
+
+    def died(self, step):
+        self.found["app-died"] = 1
+        print(f"\n=== VIOLATION seed {self.seed} step {step}: the app is gone or not answering (debug-state failed)")
+        print("  last actions:\n    " + "\n    ".join(self.history[-10:]))
+
+    def wait_for_animations(self, poll):
+        """Waits at least 0.8 s, and until dinky animates nothing, polling. The windows still animating after 3 s."""
+        start, seen = time.time(), False
+        while time.time() - start < 3:
+            s = poll()
+            animating = s["animating"] if s else []
+            seen = seen or bool(animating)
+            if not animating and time.time() - start >= 0.8:
+                self.animated += seen
+                return []
+            time.sleep(0.05)
+        self.animated += 1
+        return animating
+
     def fuzz(self, steps, quick_launch=False):
-        if steps < 5: raise ValueError("virtual fuzz needs at least 5 steps")
-        print(f"virtual seed {self.seed}, {steps} steps" + (" (host-safe)" if self.host_safe else ""))
+        if steps < 5: raise ValueError("fuzz needs at least 5 steps")
+        print(f"seed {self.seed}, {steps} steps" + (" (host-safe)" if self.host_safe else ""))
         s = self.state() if self.setup() else None
         if not s:
             if self.host_safe: self.cleanup_owned()
@@ -1463,9 +1153,9 @@ class VirtualFuzzer(Fuzzer):
         print("checks:", dict(coverage))
         missing = [name for name in ("focus", "layout") if not coverage[name]]
         if missing:
-            print(f"virtual seed {self.seed}: {steps} steps, missing coverage: {', '.join(missing)}")
+            print(f"seed {self.seed}: {steps} steps, missing coverage: {', '.join(missing)}")
             return 2 if steps >= 50 else 0
-        print(f"virtual seed {self.seed}: {steps} steps, no violations")
+        print(f"seed {self.seed}: {steps} steps, no violations")
         return 0
 
 
@@ -1505,11 +1195,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--steps", type=int, default=150)
     parser.add_argument("--dinky", default=os.path.expanduser("~/dinky-fuzz"))
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--virtual", action="store_true")
-    modes.add_argument("--switching", action="store_true", help="quits, closes, activations and Space switches dominate")
-    parser.add_argument("--quick-launch", action="store_true", help="probe TextEdit activation within 300 ms (--virtual only)")
-    parser.add_argument("--host-safe", action="store_true", help="only open and close harness TextEdit docs under /tmp/dinky-fuzz (--virtual only)")
+    parser.add_argument("--quick-launch", action="store_true", help="probe TextEdit activation within 300 ms")
+    parser.add_argument("--host-safe", action="store_true", help="only open and close harness TextEdit docs under /tmp/dinky-fuzz")
     parser.add_argument("--probe-helper", action="store_true", help="build/launch DinkyFuzzHelper.app to check Accessibility and PostEvent access")
     parser.add_argument("--prompt", action="store_true", help="with --probe-helper, trigger macOS permission prompts")
     args = parser.parse_args()
@@ -1517,8 +1204,5 @@ if __name__ == "__main__":
         code, out = run_helper_app(["probe", *(["--prompt"] if args.prompt else [])])
         if out: print(out)
         sys.exit(code)
-    if args.quick_launch and not args.virtual: parser.error("--quick-launch requires --virtual")
-    if args.host_safe and not args.virtual: parser.error("--host-safe requires --virtual")
     if args.steps < 1: parser.error("steps must be positive")
-    if args.virtual: sys.exit(VirtualFuzzer(args.seed, args.dinky, host_safe=args.host_safe).fuzz(args.steps, args.quick_launch))
-    sys.exit(Fuzzer(args.seed, args.dinky, args.switching).fuzz(args.steps))
+    sys.exit(Fuzzer(args.seed, args.dinky, host_safe=args.host_safe).fuzz(args.steps, args.quick_launch))

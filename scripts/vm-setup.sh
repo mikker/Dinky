@@ -25,9 +25,6 @@ INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_re
 INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('kTCCServiceAccessibility', 'com.brnbw.dinky', 0, 2, 4, 1, 0, strftime('%s','now'));
 SQL
 sudo killall tccd
-defaults write com.apple.dock mru-spaces -bool false
-defaults write com.apple.dock workspaces-auto-swoosh -bool false
-killall Dock; sleep 4
 cat > /tmp/click.swift <<'SWIFT'
 import CoreGraphics
 import Foundation
@@ -42,5 +39,5 @@ EOF
 log "guest configured"
 scp $SSH_OPTS /Users/mikker/dev/dinky/.build/debug/dinky admin@$IP:/Users/admin/dinky && log "binary copied"
 
-# No Spaces to set up: the app creates the configured number of workspaces when it starts.
+# No Spaces to set up: workspaces are dinky's own.
 log "done"

@@ -13,7 +13,7 @@ import fuzz
 def snapshot():
     area = [0, 25, 1000, 700]
     return {
-        "enabled": True, "virtual-mode": True, "focused": 11, "raw-focused": 11,
+        "enabled": True, "focused": 11, "raw-focused": 11,
         "displays": [{"uuid": "vm", "current-space": 99, "visible-area": area, "workspaces": [1, 2]}],
         "virtual-workspaces": {"active": {"vm": 1}, "visible": [1], "homes": {"1": "vm", "2": "vm"}},
         "minimum-sizes": {},
@@ -53,24 +53,24 @@ def on(s, key, focused=None):
     return s
 
 
-class VirtualProperties(unittest.TestCase):
+class Properties(unittest.TestCase):
     def setUp(self):
         # Never compile or run the event helper here: it reads and drives the real desktop.
         for name, value in [("tool", Mock(side_effect=lambda path, source: path)), ("front", Mock(return_value=fuzz.TEXTEDIT))]:
-            patcher = patch.object(fuzz.VirtualFuzzer, name, value)
+            patcher = patch.object(fuzz.Fuzzer, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         sleep = patch.object(fuzz.time, "sleep")  # the direct switches' pauses
         sleep.start()
         self.addCleanup(sleep.stop)
 
-    def test_mode_guard_precedes_setup_side_effects(self):
-        for cls, mode in [(fuzz.VirtualFuzzer, False), (fuzz.Fuzzer, True)]:
-            runner = cls(1, "unused")
-            runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps({"virtual-mode": mode})))
-            with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
-                runner.setup()
-            run.assert_not_called()
+    def test_display_guard_precedes_setup_side_effects(self):
+        runner = fuzz.Fuzzer(1, "unused")
+        two = {"displays": [{"uuid": "a"}, {"uuid": "b"}], "virtual-workspaces": {"homes": {"1": "a", "2": "b"}}}
+        runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps(two)))
+        with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
+            runner.setup()
+        run.assert_not_called()
 
     def test_clamped_corners_only(self):
         s = snapshot()
@@ -188,7 +188,7 @@ class VirtualProperties(unittest.TestCase):
         self.assertIn(("placement", 11), fuzz.check_virtual(s))
 
     def test_successful_no_op_commands_fail_their_postconditions(self):
-        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner = fuzz.Fuzzer(1, "unused")
         runner.cli = Mock(return_value=True)
         s = pair()
         focus, ok = runner.action(s, 12)
@@ -207,7 +207,7 @@ class VirtualProperties(unittest.TestCase):
         self.assertEqual({}, layout.check(s, after))  # root can remain tiles
 
     def test_no_follow_requires_successor_only_when_one_remains(self):
-        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner = fuzz.Fuzzer(1, "unused")
         runner.cli = Mock(return_value=True)
         before = pair()
         before["focused"] = before["raw-focused"] = before["trees"][0]["focused"] = 12
@@ -241,7 +241,7 @@ class VirtualProperties(unittest.TestCase):
         self.assertEqual({}, resume.check(before, after))
 
     def test_missing_command_coverage_distinguishes_short_replays(self):
-        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner = fuzz.Fuzzer(1, "unused")
         with patch("builtins.print") as output:
             self.assertEqual(0, runner.finish(5, fuzz.Counter()))
             self.assertIn("missing coverage: focus, layout", output.call_args[0][0])
@@ -259,7 +259,7 @@ class VirtualProperties(unittest.TestCase):
         self.assertIn(("switch-focus", 1), fuzz.Intent(here=1).check(before, after))
 
     def test_focus_boundaries_are_not_test_targets(self):
-        runner = fuzz.VirtualFuzzer(1, "unused")
+        runner = fuzz.Fuzzer(1, "unused")
         runner.cli = runner.run = runner.mouse = runner.open_doc = Mock(return_value=True)
         runner.state = Mock(return_value=snapshot())
         for step in range(6, 100):
@@ -268,7 +268,7 @@ class VirtualProperties(unittest.TestCase):
 
     def test_seeded_prefix_and_random_commands_are_virtual_only(self):
         def trace():
-            runner = fuzz.VirtualFuzzer(123, "dinky")
+            runner = fuzz.Fuzzer(123, "dinky")
             runner.run = Mock(return_value=True)
             runner.mouse = runner.open_doc = Mock(return_value=True)
             runner.state = Mock(return_value=pair())
@@ -288,9 +288,9 @@ class VirtualProperties(unittest.TestCase):
         self.assertTrue(all(c[0] in ("dinky", "open", fuzz.SWITCH) for c in commands))
 
     def test_short_runs_never_end_disabled(self):
-        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner = fuzz.Fuzzer(1, "dinky")
         runner.cli = Mock(return_value=True)
-        intent, _ = runner.action(pair(), fuzz.VirtualFuzzer.PREFIX.index("recover") + 1, last=True)
+        intent, _ = runner.action(pair(), fuzz.Fuzzer.PREFIX.index("recover") + 1, last=True)
         self.assertTrue(intent.enabled)
         runner.cli.assert_called_with("workspace", 2)
 
@@ -349,7 +349,7 @@ class VirtualProperties(unittest.TestCase):
                 ("com.apple.finder", False, "cmdtab", [("cmdtab", fuzz.TEXTEDIT)]),
                 (fuzz.TEXTEDIT, True, "dock", [("dock", fuzz.TEXTEDIT)]),
                 (fuzz.TEXTEDIT, True, "cmdtab", [("cmdtab", "com.apple.finder"), ("cmdtab", fuzz.TEXTEDIT)])]:
-            runner = fuzz.VirtualFuzzer(1, "dinky")
+            runner = fuzz.Fuzzer(1, "dinky")
             runner.run, runner.front, runner.state = Mock(return_value=True), Mock(return_value=front), Mock(return_value=away)
             runner.recent = {7: 12}
             with patch.object(fuzz.time, "sleep"):
@@ -359,7 +359,7 @@ class VirtualProperties(unittest.TestCase):
             self.assertEqual((frozenset({1}), 12, how), (intent.among, intent.target, intent.direct))
             self.assertIs(away, intent.start)
         # Cmd-Tab to windowless Finder must not change workspace.
-        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner = fuzz.Fuzzer(1, "dinky")
         runner.run, runner.state = Mock(return_value=True), Mock(return_value=on(pair(), 2))
         with patch.object(fuzz.time, "sleep"):
             self.assertFalse(runner.direct(before, "cmdtab", 7, False)[1])
@@ -367,7 +367,7 @@ class VirtualProperties(unittest.TestCase):
         self.assertIn("moved workspace 1 -> 2", runner.history[-1])
 
     def test_prefix_direct_switches_from_an_empty_workspace_expect_the_most_recent_window(self):
-        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner = fuzz.Fuzzer(1, "dinky")
         runner.run, runner.front = Mock(return_value=True), Mock(return_value="com.apple.finder")
         s = pair()
         runner.note_focus(s)
@@ -384,7 +384,7 @@ class VirtualProperties(unittest.TestCase):
 
     def test_post_command_trace_includes_animation_polls_and_idle(self):
         def trace(*keys):
-            runner = fuzz.VirtualFuzzer(1, "unused")
+            runner = fuzz.Fuzzer(1, "unused")
             states = []
             for key in keys:
                 s = snapshot()
@@ -407,7 +407,7 @@ class VirtualProperties(unittest.TestCase):
         empty["virtual-workspaces"].update(active={"vm": 2}, visible=[2])
         empty["focused"] = empty["raw-focused"] = 0
         for elapsed, expected in [(300_000_000, True), (301_000_000, False)]:
-            runner = fuzz.VirtualFuzzer(1, "dinky")
+            runner = fuzz.Fuzzer(1, "dinky")
             runner.run = Mock(return_value=True)
             runner.state = Mock(return_value=empty)
             with patch.object(fuzz.time, "monotonic_ns", side_effect=[100, 100 + elapsed]):
@@ -421,7 +421,7 @@ class VirtualProperties(unittest.TestCase):
             self.assertIn(("switch", 0), intent.check(before, empty))
 
     def test_quick_launch_requires_an_observed_empty_switch(self):
-        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner = fuzz.Fuzzer(1, "dinky")
         runner.run = Mock(return_value=True)
         runner.state = Mock(return_value=pair())
         self.assertFalse(runner.quick_launch(snapshot())[1])
@@ -433,11 +433,11 @@ class VirtualProperties(unittest.TestCase):
         # Rapid switch through workspace 1 (which holds window 11 of pid 7) to empty workspace 3:
         # macOS may have focused 11 on the way through, so recent[7] must not stay pinned to 12.
         s = on(snapshot(), 2, focused=12)
-        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner = fuzz.Fuzzer(1, "dinky")
         runner.cli = Mock(return_value=True)
         runner.recent = {7: 12}
         runner.rng.choice = Mock(side_effect=["rapid", 1, 3, 2])  # intermediate ws 1 has window 11
-        _, ok = runner.action(s, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        _, ok = runner.action(s, len(fuzz.Fuzzer.PREFIX) + 5)
         self.assertTrue(ok)
         self.assertNotIn(7, runner.recent)
 
@@ -445,22 +445,22 @@ class VirtualProperties(unittest.TestCase):
         s_empty_mid = on(snapshot(), 2, focused=12)
         s_empty_mid["displays"][0]["workspaces"] = [1, 2, 3, 4]
         s_empty_mid["virtual-workspaces"]["homes"]["4"] = "vm"
-        runner2 = fuzz.VirtualFuzzer(1, "dinky")
+        runner2 = fuzz.Fuzzer(1, "dinky")
         runner2.cli = Mock(return_value=True)
         runner2.recent = {7: 12}
         runner2.rng.choice = Mock(side_effect=["rapid", 3, 4, 3])  # 3 and 4 are empty
-        _, ok = runner2.action(s_empty_mid, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        _, ok = runner2.action(s_empty_mid, len(fuzz.Fuzzer.PREFIX) + 5)
         self.assertTrue(ok)
         self.assertEqual(12, runner2.recent[7])
 
         # Unminimizing a window of pid 7 can promote it to main window even while Finder stays frontmost.
         s_min = on(snapshot(), 3)
         s_min["windows"][0]["minimized"] = True
-        runner3 = fuzz.VirtualFuzzer(1, "dinky")
+        runner3 = fuzz.Fuzzer(1, "dinky")
         runner3.cli = Mock(return_value=True)
         runner3.recent = {7: 12}
         runner3.rng.choice = Mock(side_effect=["restore", s_min["windows"][0]])
-        _, ok = runner3.action(s_min, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        _, ok = runner3.action(s_min, len(fuzz.Fuzzer.PREFIX) + 5)
         self.assertTrue(ok)
         self.assertNotIn(7, runner3.recent)
 
@@ -480,7 +480,7 @@ class VirtualProperties(unittest.TestCase):
             return s
 
         states = [base, base, with_new_docs(1), with_new_docs(1), with_new_docs(2), with_new_docs(2), with_new_docs(3)]
-        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner = fuzz.Fuzzer(1, "dinky", host_safe=True)
         runner.state = Mock(side_effect=states)
         runner.cli = Mock(return_value=True)
         runner.open_doc = Mock(return_value=True)
@@ -506,7 +506,7 @@ class VirtualProperties(unittest.TestCase):
         owned2.update(id=101, pid=7, **{"virtual-workspace": 2})
         s["windows"].extend([safari, owned1, owned2])
 
-        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner = fuzz.Fuzzer(1, "dinky", host_safe=True)
         runner.owned = {100, 101}
         runner.state = Mock(return_value=s)
         runner.cli = Mock(return_value=True)
@@ -519,16 +519,17 @@ class VirtualProperties(unittest.TestCase):
         self.assertEqual(set(), runner.owned)
         sub_run.assert_called_once_with(["rm", "-rf", fuzz.DOCS], check=False)
 
-    def test_host_safe_mode_guard_precedes_setup_side_effects(self):
-        runner = fuzz.VirtualFuzzer(1, "unused", host_safe=True)
-        runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps({"virtual-mode": False})))
+    def test_host_safe_display_guard_precedes_setup_side_effects(self):
+        runner = fuzz.Fuzzer(1, "unused", host_safe=True)
+        two = {"displays": [{"uuid": "a"}, {"uuid": "b"}], "virtual-workspaces": {"homes": {"1": "a", "2": "b"}}}
+        runner.ask = Mock(return_value=Mock(returncode=0, stdout=json.dumps(two)))
         with patch.object(fuzz.subprocess, "run") as run, self.assertRaises(ValueError):
             runner.setup()
         run.assert_not_called()
 
     def test_host_safe_uses_helper_app_for_direct_switches_and_mouse(self):
         away = on(pair(), 2)
-        runner = fuzz.VirtualFuzzer(1, "dinky", host_safe=True)
+        runner = fuzz.Fuzzer(1, "dinky", host_safe=True)
         runner.owned = {11, 12}
         runner.state = Mock(return_value=away)
         runner.recent = {7: 12}
