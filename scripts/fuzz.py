@@ -896,10 +896,18 @@ class VirtualFuzzer(Fuzzer):
         if not s["enabled"]: name = "resume"
         intent = Intent(here=here)
         if name in ("switch", "rapid"):
+            visited = []
             for _ in range(3 if name == "rapid" else 1):
                 target = self.rng.choice([n for n in [here] + others if n != intent.here])
                 intent.here = target
+                visited.append(target)
                 if not self.cli("workspace", target): return intent, False
+            # Intermediate workspaces in a rapid switch can briefly focus an app's window and change macOS's
+            # main window for it before the final workspace settles (especially if the final one is empty).
+            if len(visited) > 1:
+                passed = set(visited[:-1])
+                for w in s["windows"]:
+                    if available(w) and w["virtual-workspace"] in passed: self.recent.pop(w["pid"], None)
             return intent, True
         if name == "activate":
             keys = {w["virtual-workspace"] for w in docs}
@@ -928,9 +936,13 @@ class VirtualFuzzer(Fuzzer):
             return intent, self.cli("debug", "ax-close", intent.closed)
         if name in ("minimize", "restore"):
             down = name == "minimize"
-            i = self.rng.choice(visible if down else minimized)["id"]
+            chosen = self.rng.choice(visible if down else minimized)
+            i = chosen["id"]
             intent.minimized = i, down
-            if not down: intent.here = None  # activation may follow a restored document
+            if not down:
+                intent.here = None  # activation may follow a restored document
+                # Unminimizing a window promotes it in macOS's window order even when another app stays frontmost.
+                self.recent.pop(chosen["pid"], None)
             return intent, self.cli("debug", "ax-minimize" if down else "ax-unminimize", i)
         if name == "mouse": return intent, self.mouse(s)
         if name == "focus":

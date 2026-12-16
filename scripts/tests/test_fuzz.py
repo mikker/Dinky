@@ -428,3 +428,38 @@ class VirtualProperties(unittest.TestCase):
         runner.run.assert_not_called()
         self.assertFalse(runner.quick_launch(pair())[1])
         runner.run.assert_called_once_with("dinky", "workspace", 2)
+
+    def test_rapid_switch_and_restore_invalidate_stale_recent_window(self):
+        # Rapid switch through workspace 1 (which holds window 11 of pid 7) to empty workspace 3:
+        # macOS may have focused 11 on the way through, so recent[7] must not stay pinned to 12.
+        s = on(snapshot(), 2, focused=12)
+        runner = fuzz.VirtualFuzzer(1, "dinky")
+        runner.cli = Mock(return_value=True)
+        runner.recent = {7: 12}
+        runner.rng.choice = Mock(side_effect=["rapid", 1, 3, 2])  # intermediate ws 1 has window 11
+        _, ok = runner.action(s, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        self.assertTrue(ok)
+        self.assertNotIn(7, runner.recent)
+
+        # Rapid switch whose intermediate workspaces hold no windows of pid 7 keeps recent[7].
+        s_empty_mid = on(snapshot(), 2, focused=12)
+        s_empty_mid["displays"][0]["workspaces"] = [1, 2, 3, 4]
+        s_empty_mid["virtual-workspaces"]["homes"]["4"] = "vm"
+        runner2 = fuzz.VirtualFuzzer(1, "dinky")
+        runner2.cli = Mock(return_value=True)
+        runner2.recent = {7: 12}
+        runner2.rng.choice = Mock(side_effect=["rapid", 3, 4, 3])  # 3 and 4 are empty
+        _, ok = runner2.action(s_empty_mid, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        self.assertTrue(ok)
+        self.assertEqual(12, runner2.recent[7])
+
+        # Unminimizing a window of pid 7 can promote it to main window even while Finder stays frontmost.
+        s_min = on(snapshot(), 3)
+        s_min["windows"][0]["minimized"] = True
+        runner3 = fuzz.VirtualFuzzer(1, "dinky")
+        runner3.cli = Mock(return_value=True)
+        runner3.recent = {7: 12}
+        runner3.rng.choice = Mock(side_effect=["restore", s_min["windows"][0]])
+        _, ok = runner3.action(s_min, len(fuzz.VirtualFuzzer.PREFIX) + 5)
+        self.assertTrue(ok)
+        self.assertNotIn(7, runner3.recent)
