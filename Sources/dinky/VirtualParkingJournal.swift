@@ -177,7 +177,10 @@ final class VirtualParkingJournal {
                   Self.isStillParked(live: live.frame, entry: entry, displays: displays),
                   let target = VirtualParking.restore(entry.original, source: entry.source, displays: displays),
                   DispatchTime.now() < deadline else { continue }
-            DispatchQueue.global(qos: .userInitiated).async(group: group) { [lookup, read] in
+            // A queue of its own, not a global one: the global queues get no thread while higher-priority work
+            // busies every core, and then the budget runs out with nothing moved. One per window keeps a slow
+            // lookup from holding up the rest.
+            DispatchQueue(label: "dinky.parking.rescue.\(entry.id)", qos: .userInitiated).async(group: group) { [lookup, read] in
                 // A cold AXWindows read can return the application itself instead of a
                 // window. Retry discovery only, never replay a write or extend the budget.
                 var writer = lookup(entry.owner, entry.id)

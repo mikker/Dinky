@@ -169,12 +169,10 @@ final class FrameApplier {
         lock.withLock { activations.claim(pid, generation: focusGeneration, at: uptime()) }
     }
 
-    /// Only AXPosition. Returns observed frames (including clamps), not requested targets.
+    /// Only AXPosition. Returns observed frames (including clamps), not requested targets: on the scheduler's
+    /// queue, or at once and empty when layout work is not admitted.
     func movePositions(_ jobs: [FrameJob], completion: @escaping ([WindowID: CGRect]) -> Void) {
-        guard let permit else {
-            DispatchQueue.global().async { completion([:]) }
-            return
-        }
+        guard let permit else { return completion([:]) }
         scheduler.movePositions(jobs, move: { [self] job, live in
             withElement(pid: job.pid, id: job.id) { element -> (Bool, AXError) in
                 guard live(), writes.allows(permit) else { return (false, .success) }
@@ -186,10 +184,7 @@ final class FrameApplier {
 
     /// Only AXSize, applied after an oversized parked window has moved onscreen.
     func resizeWindows(_ jobs: [FrameJob], completion: @escaping ([WindowID: CGRect]) -> Void) {
-        guard let permit else {
-            DispatchQueue.global().async { completion([:]) }
-            return
-        }
+        guard let permit else { return completion([:]) }
         scheduler.movePositions(jobs, move: { [self] job, live in
             withElement(pid: job.pid, id: job.id) { element -> (Bool, AXError) in
                 guard live(), writes.allows(permit) else { return (false, .success) }
