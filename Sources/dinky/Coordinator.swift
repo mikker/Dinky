@@ -64,6 +64,7 @@ final class Coordinator {
     }
     var readRefocusInput: () -> RefocusInput = { .current }
     var isLeftMouseDown: () -> Bool = { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+    var readPointer: () -> CGPoint? = { CGEvent(source: nil)?.location }
     var readWindowInfo: (WindowID) -> DinkyWindowInfo = dinky_window_info
     /// The clock `focus(_:)`'s grace runs on.
     var now: () -> Date = Date.init
@@ -624,7 +625,7 @@ final class Coordinator {
     }
 
     /// Follows focus into the trees, so new windows land beside the focused one and accordions show it.
-    private func syncFocus() {
+    func syncFocus() {
         let id = focusedWindow
         let deferring = focusing.map { $0.id != id && now() < $0.until } ?? false
         if id != lastFocused {
@@ -765,18 +766,23 @@ final class Coordinator {
         return key
     }
 
+    func makeWorkspace(for key: UInt64, on display: Display, settings: WorkspaceSettings) -> Workspace {
+        var workspace = Workspace(bounds: area(of: display), gaps: gaps(on: display),
+                                  accordionPadding: CGFloat(config.accordion.padding),
+                                  autoOrientAccordions: config.accordion.orientation == .auto,
+                                  algorithm: settings.algorithm)
+        workspace.columnWidth = config.scrolling.columnWidth
+        workspace.masterSize = config.master.size
+        workspace.setMasterSide(config.master.layoutSide)
+        workspace.fullscreenWidth = fullscreenWidth(for: key)
+        workspace.loneWindowWidth = loneWindowWidth(for: key)
+        workspace.walls = walls(of: display)
+        return workspace
+    }
+
     private func ensureWorkspace(for key: UInt64, on display: Display, settings: WorkspaceSettings) {
         guard workspaces[key] == nil else { return }
-        workspaces[key] = Workspace(bounds: area(of: display), gaps: gaps(on: display),
-                                    accordionPadding: CGFloat(config.accordion.padding),
-                                    autoOrientAccordions: config.accordion.orientation == .auto,
-                                    algorithm: settings.algorithm)
-        workspaces[key]!.columnWidth = config.scrolling.columnWidth
-        workspaces[key]!.masterSize = config.master.size
-        workspaces[key]!.setMasterSide(config.master.layoutSide)
-        workspaces[key]!.fullscreenWidth = fullscreenWidth(for: key)
-        workspaces[key]!.loneWindowWidth = loneWindowWidth(for: key)
-        workspaces[key]!.walls = walls(of: display)
+        workspaces[key] = makeWorkspace(for: key, on: display, settings: settings)
     }
 
     /// Runs `change` on a tree and marks it dirty if its layout changed. Returns what `change` returned.

@@ -2,10 +2,11 @@ import AppKit
 import DinkyLayout
 
 // Dragging a tiled window with the mouse. On release, a drag that moved one edge of the window on an axis is a
-// resize: the tree takes the new size and the other tiles make room. Any other drag is a move: dropping it with the
-// pointer over another tile swaps the two, anywhere else puts it back. With `[drag] split-trigger`, holding the
-// pointer still over a tile for a moment first, or holding a modifier, splits that tile instead: the dragged window
-// takes the half the pointer is in. While a move is under way, placeholders outline the window's tile and where it
+// resize: the tree takes the new size and the other tiles make room. Any other drag is a move: dropping it on
+// another display moves it to that display's visible workspace; dropping it with the pointer over another tile on
+// the same display swaps the two, anywhere else puts it back. With `[drag] split-trigger`, holding the pointer
+// still over a tile for a moment first, or holding a modifier, splits that tile instead: the dragged window takes
+// the half the pointer is in. While a move is under way, placeholders outline the window's tile and where it
 // would land. Only frames that change while the mouse button is down count as a drag, which keeps dinky's own frame
 // writes and apps moving themselves out of it.
 
@@ -25,7 +26,7 @@ extension Coordinator {
     func noteFrameChange(of id: WindowID) {
         guard !MissionControl.shared.active else { return }
         if dragging == id { return followDrag() }
-        // Only tiled windows have a Space. Disabled, dinky leaves drags alone.
+        // Only tiled windows have a workspace. Disabled, dinky leaves drags alone.
         guard enabled, dragging == nil, let key = placements[id]?.space, !isAnimating(id), mouseButtonDown,
               let tile = workspaces[key]?.layout().frames[id] else { return }
         drag = (id, tile)
@@ -56,9 +57,10 @@ extension Coordinator {
         placeholders.hide()
     }
 
-    /// Resizes or swaps by how the window moved from `start`, its tile when the drag began. Either way, or when it
-    /// went back where it started, it then goes to its tile, which may have changed during the drag.
-    private func dropped(_ id: WindowID, from start: CGRect) {
+    /// Resizes, swaps, splits, or moves the window to another display's workspace by how it moved from `start`,
+    /// its tile when the drag began. Either way, or when it went back where it started, it then goes to its tile,
+    /// which may have changed during the drag.
+    func dropped(_ id: WindowID, from start: CGRect) {
         guard let key = placements[id]?.space, let workspace = workspaces[key], let window = model.windows[id] else { return }
         let layout = workspace.layout()
         guard let expected = layout.frames[id] else { return }
@@ -66,6 +68,9 @@ extension Coordinator {
             guard !window.frame.isClose(to: expected, within: 2) else { return }
         } else if let edges = movedEdges(from: start, to: window.frame) {
             edit(key) { $0.resize(id, to: window.frame.size, moving: edges) }
+        } else if let destination = crossMonitorDestination(for: window, from: key) {
+            let split = crossMonitorSplit(of: id, on: destination.key)
+            if moveAcrossMonitors(id, window: window, to: destination.key, split: split) { return }
         } else if let drop = drop(of: id, in: workspace, layout) {
             edit(key) {
                 if let side = drop.side { $0.split(drop.target, with: id, on: side) } else { $0.swap(id, drop.target) }
@@ -73,6 +78,49 @@ extension Coordinator {
         }
         layouts.dirty.insert(key)
         flush()
+    }
+
+    private func crossMonitorDestination(for window: Window, from originKey: UInt64) -> (display: Display, key: UInt64)? {
+        guard let originDisplay = display(forWorkspace: originKey),
+              let targetDisplay = dragTargetDisplay(for: window),
+              targetDisplay.uuid != originDisplay.uuid,
+              let targetKey = virtualWorkspaces.current(on: targetDisplay) else { return nil }
+        return (targetDisplay, targetKey)
+    }
+
+    private func dragTargetDisplay(for window: Window) -> Display? {
+        if let pointer, let display = displays.displays.first(where: { $0.frame.contains(pointer) }) {
+            return display
+        }
+        return displays.display(containing: window.frame)
+    }
+
+    private func crossMonitorSplit(of id: WindowID, on targetKey: UInt64) -> (target: WindowID, side: Direction)? {
+        guard settings(for: targetKey).tiling, let workspace = workspaces[targetKey] else { return nil }
+        let layout = workspace.layout()
+        guard let target = dropTarget(of: id, in: layout),
+              let hold = dragHold, hold.armed, hold.target == target,
+              let pointer, let tile = layout.frames[target] else { return nil }
+        var preview = workspace
+        preview.insert(id)
+        guard preview.canSplit(target, with: id) else { return nil }
+        let x = (pointer.x - tile.midX) / tile.width, y = (pointer.y - tile.midY) / tile.height
+        return (target, abs(x) >= abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .up : .down))
+    }
+
+    private func moveAcrossMonitors(_ id: WindowID, window: Window, to targetKey: UInt64,
+                                    split: (target: WindowID, side: Direction)?) -> Bool {
+        let before = virtualWorkspaces.snapshot()
+        guard let change = try? virtualWorkspaces.move(window.identity, to: Int(targetKey), follow: true),
+              presentVirtualChange(change) else {
+            virtualWorkspaces.restore(before)
+            return false
+        }
+        if let split, placements[id]?.space == targetKey {
+            edit(targetKey) { $0.split(split.target, with: id, on: split.side) }
+            flush()
+        }
+        return true
     }
 
     /// Notes where the pointer rests and outlines the dragged window's tile and where a drop would put it, while
@@ -85,6 +133,26 @@ extension Coordinator {
               movedEdges(from: start, to: window.frame) == nil else {
             dragHold = nil
             return placeholders.hide()
+        }
+        if let destination = crossMonitorDestination(for: window, from: key) {
+            let targetSettings = settings(for: destination.key)
+            guard targetSettings.tiling else {
+                dragHold = nil
+                guard config.drag.placeholders else { return placeholders.hide() }
+                return placeholders.show(dragged: id, home: home, target: nil, cornerRadius: CGFloat(window.cornerRadius))
+            }
+            let targetWorkspace = workspaces[destination.key]
+                ?? makeWorkspace(for: destination.key, on: destination.display, settings: targetSettings)
+            let targetLayout = targetWorkspace.layout()
+            noteHold(over: dropTarget(of: id, in: targetLayout))
+            guard config.drag.placeholders else { return placeholders.hide() }
+            var preview = targetWorkspace
+            preview.insert(id)
+            if let split = crossMonitorSplit(of: id, on: destination.key) {
+                preview.split(split.target, with: id, on: split.side)
+            }
+            return placeholders.show(dragged: id, home: home, target: preview.layout().frames[id],
+                                     cornerRadius: CGFloat(window.cornerRadius))
         }
         noteHold(over: dropTarget(of: id, in: layout))
         guard config.drag.placeholders else { return placeholders.hide() }
@@ -135,7 +203,7 @@ extension Coordinator {
         return layout.order.first { $0 != id && layout.frames[$0]!.contains(pointer) }
     }
 
-    private var pointer: CGPoint? { CGEvent(source: nil)?.location }
+    private var pointer: CGPoint? { readPointer() }
 
     /// The modifier `split-trigger` names, nil for `off` and `hold`.
     private var splitKey: CGEventFlags? {
@@ -162,5 +230,5 @@ extension Coordinator {
         return edges.isEmpty ? nil : edges
     }
 
-    private var mouseButtonDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+    private var mouseButtonDown: Bool { isLeftMouseDown() }
 }
