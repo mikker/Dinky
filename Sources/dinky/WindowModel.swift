@@ -52,6 +52,9 @@ final class WindowModel {
     private var settling: [UInt32: DispatchWorkItem] = [:]
     private var deferringWatch = false
     private var watchDirty = false
+    var readWindowInfo: (UInt32) -> DinkyWindowInfo = dinky_window_info
+    var readWindowSpaceID: (UInt32) -> UInt64 = dinky_window_space_id
+    var watchWindows: ([UInt32]) -> Void = { ids in dinky_events_watch_windows(ids, Int32(ids.count)) }
 
     private let ownPID = getpid()
 
@@ -78,7 +81,7 @@ final class WindowModel {
         let live = dinky_all_window_ids().map(\.uint32Value)
         let liveSet = Set(live)
         withBatchedWatch {
-            for id in Array(windows.keys) where !liveSet.contains(id) && !dinky_window_info(id).exists {
+            for id in Array(windows.keys) where !liveSet.contains(id) && !readWindowInfo(id).exists {
                 remove(id, kind: .windowDestroy)
             }
             reconcile(live)
@@ -136,7 +139,7 @@ final class WindowModel {
             }
         case .windowDestroy:
             // JankyBorders treats 1326 as "left this Space"; the window may still exist elsewhere.
-            if dinky_window_info(id).exists { refresh(id, kind: event.kind) } else { remove(id, kind: event.kind, pid: event.pid) }
+            if readWindowInfo(id).exists { refresh(id, kind: event.kind) } else { remove(id, kind: event.kind, pid: event.pid) }
         case .windowClose:
             remove(id, kind: event.kind, pid: event.pid)
         case .spaceChange, .spaceCreated, .spaceDestroyed, .frontApp:
@@ -180,10 +183,10 @@ final class WindowModel {
         // Any full read supersedes the one waiting for the window to settle.
         settling.removeValue(forKey: id)?.cancel()
         guard var window = windows[id] else { return }
-        let info = dinky_window_info(id)
+        let info = readWindowInfo(id)
         guard info.exists else { return remove(id, kind: kind) }
         apply(info, to: &window)
-        window.spaceID = dinky_window_space_id(id)
+        window.spaceID = readWindowSpaceID(id)
         windows[id] = window
         publish(kind, .updated, window, pid: window.pid)
     }
@@ -206,7 +209,7 @@ final class WindowModel {
 
     // nil for dinky's own windows, windows that are already gone and child windows.
     private func makeWindow(_ id: UInt32, spaceID: UInt64, firstSeen: Date) -> Window? {
-        let info = dinky_window_info(id)
+        let info = readWindowInfo(id)
         guard info.exists, info.pid != 0, info.pid != ownPID, info.parentID == 0 else { return nil }
         let app = NSRunningApplication(processIdentifier: info.pid)
         var window = Window(
@@ -215,7 +218,7 @@ final class WindowModel {
             bundleID: app?.bundleIdentifier
         )
         apply(info, to: &window)
-        window.spaceID = spaceID != 0 ? spaceID : dinky_window_space_id(id)
+        window.spaceID = spaceID != 0 ? spaceID : readWindowSpaceID(id)
         return window
     }
 
@@ -238,7 +241,7 @@ final class WindowModel {
             return
         }
         let ids = Array(windows.keys)
-        dinky_events_watch_windows(ids, Int32(ids.count))
+        watchWindows(ids)
     }
 
     private func publish(_ kind: DinkyEventKind, _ change: WindowEvent.Change, _ window: Window?, pid: pid_t, spaceID: UInt64 = 0) {

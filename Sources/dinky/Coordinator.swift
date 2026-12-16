@@ -64,6 +64,9 @@ final class Coordinator {
         NSRunningApplication(processIdentifier: pid).flatMap(keyWindowID(of:))
     }
     var readRefocusInput: () -> RefocusInput = { .current }
+    var isLeftMouseDown: () -> Bool = { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+    var readWindowInfo: (WindowID) -> DinkyWindowInfo = dinky_window_info
+    var readWindowSpaceID: (WindowID) -> UInt64 = dinky_window_space_id
     /// The clock `focus(_:)`'s grace runs on.
     var now: () -> Date = Date.init
     var focusHandler: ((WindowID) -> Void)?
@@ -429,7 +432,7 @@ final class Coordinator {
         guard enabled, !MissionControl.shared.active, !isParked(id),
               let placement = placements[id], !placement.floating, let key = placement.space,
               isWorkspaceVisible(key), let tile = workspaces[key]?.layout().frames[id] else { return }
-        let eligible = dragging == nil && !CGEventSource.buttonState(.combinedSessionState, button: .left)
+        let eligible = dragging == nil && !isLeftMouseDown()
             && !animator.isAnimating(id) && applying[key, default: 0] == 0
         let frame = model.windows[id]?.frame ?? dinky_window_frame(id)
         let resting = !frame.isNull && animator.isResting(id, at: frame, for: tile)
@@ -718,7 +721,7 @@ final class Coordinator {
             displayBeforeFocus = displays.focusedDisplay(window: lastFocused)?.uuid
             if !deferring {
                 let input = readRefocusInput()
-                let previous = dinky_window_info(lastFocused)
+                let previous = readWindowInfo(lastFocused)
                 focusDeparture.changed(from: lastFocused, to: id, input: input,
                                        departed: !previous.exists || previous.isMinimized)
                 if let refocus, !refocus.allows(keyboard: keyboardWindow(), input: input) { clearRefocus() }
@@ -779,7 +782,7 @@ final class Coordinator {
 
     private func keyboardWindow() -> RefocusWindow? {
         guard let id = keyboardWindowID() else { return nil }
-        let pid = dinky_window_info(id).pid
+        let pid = readWindowInfo(id).pid
         if let virtualWorkspaces, id != 0 {
             if let window = model.windows[id], let key = virtualWorkspaces.key(for: window.identity) {
                 return RefocusWindow(id: id, pid: pid, space: key,
@@ -792,7 +795,7 @@ final class Coordinator {
                                      parked: true)
             }
         }
-        let space = dinky_window_space_id(id)
+        let space = readWindowSpaceID(id)
         return RefocusWindow(id: id, pid: pid, space: space,
                              display: isVisible(space) ? displays.display(containingSpace: space)?.uuid : nil)
     }
@@ -803,14 +806,14 @@ final class Coordinator {
     private func scheduleRefocus(_ request: FocusRepair) {
         clearRefocus()
         let id = request.leaving.id, space = request.leaving.space
-        guard dragging == nil, !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return }
+        guard dragging == nil, !isLeftMouseDown() else { return }
         refocus = request
         let check = DispatchWorkItem { [weak self] in
             guard let self, refocus == request else { return }
             refocusCheck = nil
             refocus = nil
             guard enabled, !MissionControl.shared.active, isWorkspaceVisible(space), displays.focusOverride == nil,
-                  !CGEventSource.buttonState(.combinedSessionState, button: .left),
+                  !isLeftMouseDown(),
                   let target = refocusTarget(leaving: id, space: space),
                   request.allows(keyboard: keyboardWindow(), input: readRefocusInput()) else { return }
             switch target {

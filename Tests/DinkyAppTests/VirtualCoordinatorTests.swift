@@ -2,6 +2,7 @@ import CoreGraphics
 import DinkyCommands
 import DinkyConfig
 import DinkyLayout
+import DinkyPrivate
 import Foundation
 import Testing
 @testable import dinky
@@ -57,6 +58,7 @@ struct VirtualCoordinatorTests {
         /// Sizes a layout write admitted earlier is still giving windows on their apps' serial queues. Each lands
         /// on whatever reaches that app's queue next: a wait for frame work, or a move or resize queued behind it.
         var inFlightSizes: [WindowID: CGSize] = [:]
+        var clock = Date(timeIntervalSinceReferenceDate: 1_000)
 
         func landInFlight(pids: Set<pid_t>) {
             for (id, size) in inFlightSizes {
@@ -84,6 +86,9 @@ struct VirtualCoordinatorTests {
 
             self.virtualWorkspaces.configure(displays: initialDisplays, config: cfg, name: { $0.uuid })
             self.model = WindowModel(windows: windows)
+            self.model.readWindowInfo = { _ in DinkyWindowInfo() }
+            self.model.readWindowSpaceID = { _ in 0 }
+            self.model.watchWindows = { _ in }
 
             for w in windows {
                 self.liveFrames[w.id] = w.frame
@@ -123,6 +128,11 @@ struct VirtualCoordinatorTests {
             coordinator.readFocusedWindow = { 0 }
             // The app's key window and the front-to-back read agree unless a test says otherwise.
             coordinator.readKeyWindow = { [unowned self] _ in self.coordinator.readFocusedWindow() }
+            coordinator.readRefocusInput = { RefocusInput(counts: Array(1...8)) }
+            coordinator.isLeftMouseDown = { false }
+            coordinator.readWindowInfo = { _ in DinkyWindowInfo() }
+            coordinator.readWindowSpaceID = { _ in 0 }
+            coordinator.now = { [unowned self] in self.clock }
             coordinator.refreshWindow = { [unowned self] id in
                 guard var window = self.model.windows[id], let frame = self.liveFrames[id] else { return nil }
                 window.frame = frame
@@ -1393,6 +1403,14 @@ struct VirtualCoordinatorTests {
             f.coordinator.reconcile()
             try #require(f.coordinator.lastFocused == a.id)
         }
+        f.model.refresh(b.id, kind: .windowDestroy)
+        #expect(f.coordinator.refocus == nil)
+    }
+
+    @Test func aLeftMouseButtonDownDefersSchedulingFocusRepair() throws {
+        let (f, a, b, _) = try departureFixture(sibling: false)
+        try followFocusedWindow(f, a: a, b: b)
+        f.coordinator.isLeftMouseDown = { true }
         f.model.refresh(b.id, kind: .windowDestroy)
         #expect(f.coordinator.refocus == nil)
     }
