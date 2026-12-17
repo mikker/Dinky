@@ -75,6 +75,7 @@ warns about it.
 | `expand` | `'columns'` | What a fixed layout does when every cell is taken. |
 | `fullscreen-width` | top-level `fullscreen-width` | The share of the width a `fullscreen` window takes on this workspace, over the top-level and display values. Lone windows use it unless `lone-window-width` is set. |
 | `lone-window-width` | display or top-level `lone-window-width`, else resolved `fullscreen-width` | The centred width of a lone window on this workspace, over the top-level and display values. |
+| `[master]` | top-level `[master]` | Optional `size` and `side` overrides for this workspace. Each omitted key inherits independently from the top-level table. |
 
 </div>
 
@@ -229,8 +230,11 @@ layout = 'master'
 
 ## `[master]`
 
-One table for every master workspace, on every display; a workspace can't have
-its own.
+One table for every master workspace, on every display. A nested
+`[workspace.<number>.master]` table overrides it for one workspace, and
+`[workspace.<number>.display.<pattern>.master]` for that workspace on one
+display. At each level `size` and `side` are optional, and each one left out
+comes from the next level up.
 
 <div class="wide-table" markdown="1">
 
@@ -240,6 +244,18 @@ its own.
 | `side` | `'left'` | The side the master takes: `'left'`, `'right'` or `'center'`. The stack goes on the other; with `'center'`, for wide displays, the master takes the middle once two windows are stacked and they split between a stack on each side. Hyprland calls it `orientation`. |
 
 </div>
+
+```toml
+[master]
+size = 0.6
+
+[workspace.3.master]             # workspace 3 puts its master on the right
+side = 'right'
+
+[workspace.3.display.'DELL U3421WE'.master]   # and centres it on the ultrawide
+side = 'center'
+size = 0.4
+```
 
 ## `[accordion]`
 

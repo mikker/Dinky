@@ -13,6 +13,13 @@ struct ConfigTests {
         #expect(String(text[open.upperBound..<close.lowerBound]) == Config.defaultTOML)
     }
 
+    private func expectedMaster(size: Double, side: MasterSide) -> Master {
+        var master = Master()
+        master.size = size
+        master.side = side
+        return master
+    }
+
     @Test func `Default config loads`() throws {
         let config = try Config.parse(Config.defaultTOML)
         #expect(config == Config.default)
@@ -462,6 +469,43 @@ struct ConfigTests {
         assertError("[master]\nsize = 0.95\n", path: "master.size", line: 2, contains: "0.1 to 0.9")
         assertError("[master]\nsize = nan\n", path: "master.size", line: 2, contains: "0.1 to 0.9")
         assertError("[master]\nside = 'top'\n", path: "master.side", line: 2, contains: "'left', 'right', 'center'")
+    }
+
+    @Test func `Master settings per workspace`() throws {
+        let config = try Config.parse("""
+        [master]
+        size = 0.7
+        side = 'right'
+        [workspace.2.master]
+        size = 0.5
+        side = 'center'
+        """)
+        #expect(config.master(forWorkspace: 1) == expectedMaster(size: 0.7, side: .right))
+        #expect(config.master(forWorkspace: 2) == expectedMaster(size: 0.5, side: .center))
+    }
+
+    @Test func `Master settings per workspace display`() throws {
+        let config = try Config.parse("""
+        [master]
+        size = 0.7
+        side = 'right'
+        [workspace.2.master]
+        side = 'center'
+        [workspace.2.display.built-in.master]
+        size = 0.4
+        """)
+        let laptop = Monitor(name: "Built-in Retina Display", isMain: false, count: 2)
+        let ultrawide = Monitor(name: "DELL U3824DW", isMain: true, count: 2)
+        // Each key comes from the nearest level that sets it: size from the display table, side from the workspace.
+        #expect(config.master(forWorkspace: 2, on: laptop) == expectedMaster(size: 0.4, side: .center))
+        #expect(config.master(forWorkspace: 2, on: ultrawide) == expectedMaster(size: 0.7, side: .center))
+    }
+
+    @Test func `Master settings validate every level`() {
+        assertError("[workspace.2.master]\nsize = 0.95\n", path: "workspace.2.master.size", line: 2,
+                    contains: "0.1 to 0.9")
+        assertError("[workspace.2.display.main.master]\nunknown = true\n", path: "workspace.2.display.main.master.unknown",
+                    line: 2, contains: "unknown key")
     }
 
     @Test func `Syntax error has line`() {

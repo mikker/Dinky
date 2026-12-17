@@ -11,6 +11,10 @@
 - Cmd-Tab, Dock clicks and launchers show the workspace of an app whose windows are all hidden. macOS's "switch to a Space with open windows" setting no longer matters.
 - `enable off` and quitting bring parked windows back on screen, and so does the next launch after a crash. Windows are no longer put back at the frames they had before dinky tiled them.
 
+### Layout
+
+- `[workspace.N.master]` and `[workspace.N.display.<pattern>.master]` set the master layout's `size` and `side` for one workspace, or for it on matching displays. A key left out takes the next level's value: display, then workspace, then `[master]`.
+
 ### Removed
 
 - `dinky recover` and the menu's Restore item: the next launch now puts back windows a crash left parked.
