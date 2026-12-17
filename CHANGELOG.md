@@ -11,6 +11,10 @@
 - Cmd-Tab, Dock clicks and launchers show the workspace of an app whose windows are all hidden. macOS's "switch to a Space with open windows" setting no longer matters.
 - `enable off` and quitting bring parked windows back on screen, and so does the next launch after a crash. Windows are no longer put back at the frames they had before dinky tiled them.
 
+### Layout
+
+- `[master] stack-layout = 'accordion'` starts the master layout's stack as an accordion instead of tiles. `layout tiles` and `layout accordion` still switch it, and a config reload keeps that choice unless the setting itself changed.
+
 ### Removed
 
 - `dinky recover` and the menu's Restore item: the next launch now puts back windows a crash left parked.

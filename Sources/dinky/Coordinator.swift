@@ -481,6 +481,7 @@ final class Coordinator {
             workspaces[key]!.columnWidth = config.scrolling.columnWidth
             workspaces[key]!.masterSize = config.master.size
             workspaces[key]!.setMasterSide(config.master.layoutSide)
+            workspaces[key]!.setConfiguredStackMode(config.master.stackMode)
             workspaces[key]!.fullscreenWidth = fullscreenWidth(for: key)
             workspaces[key]!.loneWindowWidth = loneWindowWidth(for: key)
             workspaces[key]!.setAlgorithm(workspaces[key]!.chosenAlgorithm ?? settings(for: key).algorithm)
@@ -774,6 +775,7 @@ final class Coordinator {
         workspace.columnWidth = config.scrolling.columnWidth
         workspace.masterSize = config.master.size
         workspace.setMasterSide(config.master.layoutSide)
+        workspace.setConfiguredStackMode(config.master.stackMode)
         workspace.fullscreenWidth = fullscreenWidth(for: key)
         workspace.loneWindowWidth = loneWindowWidth(for: key)
         workspace.walls = walls(of: display)
