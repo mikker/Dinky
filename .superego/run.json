@@ -1,0 +1,5 @@
+{
+  "command": ["just", "run"],
+  "ready": "./build/dinky.app/Contents/MacOS/dinky",
+  "grace": 5
+}
