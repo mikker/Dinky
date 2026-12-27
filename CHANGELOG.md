@@ -4,6 +4,8 @@
 
 **Upgrading to 0.35: no native Spaces on any macOS version.** macOS 27.3 broke the private APIs dinky used to switch Spaces and move windows. With virtual workspaces, you can reliably switch workspaces and move windows between workspaces and displays. **On macOS before 27.3, stay on 0.34 if you need native Spaces.**
 
+This is unfortunate but it is the reality of the prison we choose to live in. Onwards, nerds.
+
 - Even in the default 0.34 config, remove `follow-space-order` and the entire `[swipe]` section. Remove `workspace-changing` from `[hooks]` if present. These settings now prevent the config from loading. Use `workspace-changed` for commands that should run after a switch.
 - Remove `dinky recover` from scripts. The next launch brings parked windows back after a crash.
 - On macOS 27.3 or later, if you used Choose Apps, remove dinky from System & App Protection Override and add it again with Override System Protections.
