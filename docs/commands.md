@@ -44,9 +44,13 @@ prints it.
 Workspaces are numbered across displays; see
 [`[workspace-to-display]`](configuration.md#workspace-to-display). They are
 dinky's own, not macOS Spaces: a switch hides the windows of the workspace
-leaving and shows those of the one arriving, at once, and answers once done.
+leaving and shows those of the one arriving at once.
 dinky hides a window by parking it in a bottom corner of its display, with a
 sliver of it left on screen. A native full-screen app's Space is no workspace.
+
+Switches and moves reply when done. Stepping past the first or last workspace
+on a display is an error, not a no-op. If dinky reports `could not present
+virtual workspace`, it rolls back the workspace change.
 
 ### Targeting a window
 
@@ -83,7 +87,7 @@ CLI-only commands:
 | Command | |
 |---|---|
 | `app` | Run the app in the foreground, logging to the terminal. |
-| `doctor [--config <path>]` | Check the config, Accessibility, which workspaces live on each display, and that no other tiling window manager is running. |
+| `doctor [--config <path>]` | Check the config, the running app's Accessibility access, which workspaces live on each display, and that no other tiling window manager is running. |
 | <code>debug events&#124;windows</code> | Print window events or windows, without the app. |
 | `skill` | Print the guide for coding agents. See [Agents](#agents). |
 | `version`, `-v`, `--version` | Print the version and build number. |
@@ -128,7 +132,8 @@ only points the agent to `dinky skill`, so it stays current as dinky updates.
 The windows of hidden workspaces are parked in a corner of their display, and
 dinky journals where each was before. `enable off`, quitting, `kill` and logging
 out bring them all back. After a crash, the next launch puts them back before
-tiling anything.
+tiling anything. Remove `dinky recover` from scripts. Neither automatic recovery
+nor quitting restores the window sizes and positions from before tiling.
 
 While Mission Control or App Exposé is detected, automatic layout writes,
 animations and restacking pause. Visible workspaces apply their pending layout

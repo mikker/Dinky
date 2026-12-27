@@ -6,6 +6,11 @@
 
 A tiling window manager for macOS that leaves System Integrity Protection on.
 
+> **[Upgrading to 0.35](https://dinky.rodeo/#upgrading-to-035)?** No native Spaces
+> on any macOS version. macOS 27.3 broke dinky's Space switching and window moves.
+> dinky now uses virtual workspaces on one desktop so both work reliably.
+> On earlier macOS versions, stay on 0.34 if you need native Spaces.
+
 ```sh
 brew install --cask mikker/tap/dinky
 ```
@@ -20,10 +25,6 @@ Open dinky and grant Accessibility when asked. Windows tile as they open.
 - `dinky layout accordion`: Stack the focused container.
 - `dinky doctor`: Check the config, Accessibility, and that no other tiler is running.
 - `dinky skill`: Print a guide for coding agents. Copy [`skills/dinky`](skills/dinky) into your agent's skills folder to use it.
-
-Workspaces are dinky's own, not macOS Spaces: there are no desktops to set up.
-dinky shows one workspace per display and parks the windows of the others in a
-corner of the screen.
 
 Learn more:
 

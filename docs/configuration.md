@@ -28,6 +28,18 @@ menu.
 - The [JSON Schema](schemas/dinky.json) gives completion in editors that read
   Taplo's `#:schema` line, such as Zed or VS Code with Even Better TOML.
 
+## Upgrading to 0.35
+
+Even the default 0.34 config needs editing. Remove these settings from
+`~/.config/dinky/dinky.toml` or dinky will reject the file as having unknown keys:
+
+- Delete `follow-space-order` and the entire `[swipe]` section, even if disabled.
+  Virtual workspaces have no Mission Control order or swipe focus equivalent.
+- Under `[hooks]`, delete `workspace-changing` if present. To run a command
+  **after** a switch, add it to `workspace-changed`. There is no before-switch hook.
+
+Run `dinky doctor` to check the result.
+
 ## Top level
 
 <div class="wide-table" markdown="1">
@@ -38,7 +50,7 @@ menu.
 | `workspaces` | `5` | Workspaces across all displays. dinky's own, not macOS Spaces: there is nothing to set up in Mission Control. |
 | `default-layout` | `'tiles'` | `'tiles'` (the existing dwindle layout), `'dwindle'`, `'accordion'`, `'fixed'`, `'scrolling'`, or `'master'`. |
 | `default-tiling` | `true` | Set `false` to leave workspaces untiled unless overridden. |
-| `follow-app-activation` | `true` | When Cmd-Tab or a Dock click activates an app whose windows are all on hidden workspaces, show the workspace of its window. Write it as a [`[follow-app-activation]`](#follow-app-activation) table to leave some apps unfollowed. |
+| `follow-app-activation` | `true` | When Cmd-Tab, a Dock click or a launcher activates an app whose windows are all on hidden workspaces, show the workspace of its window. Write it as a [`[follow-app-activation]`](#follow-app-activation) table to leave some apps unfollowed. |
 | `float-windows-without-fullscreen` | `true` | Float windows that can't go full screen, such as Finder's copy progress, About This Mac and Calculator. Terminals and editors that can hide their title bar still tile. A `layout tiling` rule tiles a window anyway. |
 | `fullscreen-width` | `1.0` | The share of the width, inside the outer gaps, that a `fullscreen` window takes, centred. A window alone on a workspace takes it too unless `lone-window-width` is set. `0.1` to `1`. [`[display.<pattern>]`](#displaypattern) and [`[workspace.<number>]`](#workspacenumber) override it. |
 | `lone-window-width` | resolved `fullscreen-width` | The centred width of a window alone on a workspace, independently of `fullscreen`. `0.1` to `1`. Resolves from the workspace's tables, then the most specific matching display override, then the top level. If unset at every level, uses the resolved `fullscreen-width`. |

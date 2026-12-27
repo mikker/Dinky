@@ -2,33 +2,29 @@
 
 ## Unreleased
 
-**Upgrading:** Workspaces are now virtual: dinky no longer uses macOS Spaces. macOS 27.3 broke the private Space calls dinky switched and moved with, so every workspace is now dinky's own, on the one desktop, with nothing to set up in Mission Control. On macOS before 27.3, if you prefer native Spaces, stay on 0.34. `follow-space-order`, `[swipe]` and the `workspace-changing` hook are gone: like any unknown key they now fail the config with an error naming them, so remove them. On macOS 27.3 or later, dinky needs System & App Protection Override with Override System Protections: if you allowed it with Choose Apps, remove dinky there and add it again.
+**Upgrading to 0.35: no native Spaces on any macOS version.** macOS 27.3 broke the private APIs dinky used to switch Spaces and move windows. With virtual workspaces, you can reliably switch workspaces and move windows between workspaces and displays. **On macOS before 27.3, stay on 0.34 if you need native Spaces.**
+
+- Even in the default 0.34 config, remove `follow-space-order` and the entire `[swipe]` section. Remove `workspace-changing` from `[hooks]` if present. These settings now prevent the config from loading. Use `workspace-changed` for commands that should run after a switch.
+- Remove `dinky recover` from scripts. The next launch brings parked windows back after a crash.
+- On macOS 27.3 or later, if you used Choose Apps, remove dinky from System & App Protection Override and add it again with Override System Protections.
 
 ### Workspaces
 
-- A workspace is a set of windows dinky shows or hides on its display. A switch parks the windows of the workspace leaving in a bottom corner of the display, a sliver left on screen, and brings back those of the one arriving, at once and without the Spaces slide.
-- `workspace`, `move-window-to-workspace` and `move-window-to-display` work on macOS 27.3 or later too, and answer once the switch or move is done.
-- Cmd-Tab, Dock clicks and launchers show the workspace of an app whose windows are all hidden. macOS's "switch to a Space with open windows" setting no longer matters.
-- Closing or minimizing the last window of a workspace, or switching to an empty one, leaves the keyboard on the empty desktop, not on a hidden window.
-- `enable off` and quitting bring parked windows back on screen, and so does the next launch after a crash. Windows are no longer put back at the frames they had before dinky tiled them.
+- All workspaces share one desktop. dinky shows one per display and parks the other windows in a bottom corner, leaving a sliver visible. Mission Control and App Exposé show them all. There's no desktop setup or Spaces slide.
+- `workspace`, `move-window-to-workspace` and `move-window-to-display` reply when the switch or move is done.
+- Cmd-Tab, Dock clicks and launchers switch workspaces only if all the app's windows are on hidden workspaces. On an empty workspace, the keyboard stays on the desktop.
+- New windows stay on the display where the app opened them unless a rule moves them.
+- `enable off` and quitting bring parked windows back but no longer restore pre-tiling positions or sizes. The Restore menu item is gone.
 
 ### Access
 
-- On macOS 27.3 or later, the first run walks through System & App Protection Override. With Choose Apps only, or with no access at all, dinky pauses, says so in the menu and shows the steps again, then carries on once it has access to all apps, without a relaunch.
-- `dinky doctor` checks the app's own access instead of the terminal's, and `debug-state` includes it.
-
-### Removed
-
-- `dinky recover` and the menu's Restore item: the next launch now puts back windows a crash left parked.
-- Trackpad swipe focus (`[swipe]`), `follow-space-order` and the `workspace-changing` hook.
-- Creating, numbering and removing desktops, the Desktop Setup… menu item and the first-run offer to turn off "switch to a Space with open windows".
-- Moving a new window to the focused display when its app opened it on another one.
-- `dinky doctor`'s checks of Spaces settings, desktop counts and bridged window moves.
+- On macOS 27.3 or later, dinky guides you through granting access to all apps, pauses without it and resumes without a relaunch.
+- `dinky doctor` checks the running app's access instead of the terminal's and drops the Spaces checks. `debug-state` now includes access.
 
 ### Fixes
 
 - Dragging a tiled window onto another display moves it to the workspace showing there instead of snapping back. With `[drag] split-trigger`, it can split a tile there too.
-- After a window refuses a size, dinky tries a smaller one a moment later, so it lays out around the app's real minimum at once instead of overlapping a neighbour until the tile next changes size.
+- When a window refuses a size, dinky now checks its minimum right away so it spends less time overlapping its neighbor.
 - Windows in a crowded stack no longer shrink to nothing when their minimum sizes leave room only for the gaps.
 - `layout` with `--window-id` changes that window's container without moving focus within its workspace.
 

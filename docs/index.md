@@ -31,11 +31,22 @@ hangs off the display edge, since nothing can clip it.
 
 Status: early, in daily use by its author on macOS 27. Expect rough edges.
 
-> **Workspaces, not Spaces.** dinky's workspaces are its own: every window stays
-> on the one macOS desktop, and dinky hides the windows of the workspaces not
-> showing by parking them in a bottom corner of their display, with a sliver left
-> on screen. It reads windows and draws borders with a few private SkyLight
-> calls, which a macOS update can break.
+## Upgrading to 0.35
+
+**dinky no longer uses native Spaces on any macOS version.** macOS 27.3 broke
+the private APIs dinky used to switch Spaces and move windows between them.
+With virtual workspaces, you can reliably switch workspaces and move windows
+between workspaces and displays, even on 27.3. **If you rely on native Spaces
+and run an earlier macOS, stay on 0.34.**
+
+All workspaces share one desktop. dinky shows one per display and parks the
+other windows in a bottom corner, leaving a sliver visible. Mission Control
+and App Exposé show windows from all workspaces.
+
+- [Remove obsolete settings](configuration.md#upgrading-to-035) even if you
+  use the unmodified 0.34 config. Otherwise it won't load.
+- On macOS 27.3 or later, if you used Choose Apps, remove dinky from System &
+  App Protection Override and add it again with Override System Protections.
 
 ## Requirements
 
@@ -115,8 +126,8 @@ Override on macOS 27.3 or later) and Login Items.
 
 - Multi-display docking is tested with virtual displays; physical docking
   coverage is limited.
-- Every window is on the one macOS desktop, so Mission Control and App Exposé
-  show the windows of hidden workspaces too.
+- dinky still uses private SkyLight calls to read windows and draw borders.
+  A macOS update can break them.
 - A native full-screen app gets a Space of its own, which dinky leaves alone.
 - Apps refuse some sizes (Safari's minimum width, Terminal's grid). dinky lays
   out around them, but tiles can overlap or leave gaps. A window has a minimum
