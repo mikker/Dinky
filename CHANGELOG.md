@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Layout
+
+- `[master] stack-layout = 'accordion'` starts the master layout's stack as an accordion instead of tiles. `layout tiles` and `layout accordion` still switch it, and a config reload keeps that choice unless the setting itself changed.
+
 ## 0.35
 
 **Upgrading to 0.35: no native Spaces on any macOS version.** macOS 27.3 broke the private APIs dinky used to switch Spaces and move windows. With virtual workspaces, you can reliably switch workspaces and move windows between workspaces and displays. **On macOS before 27.3, stay on 0.34 if you need native Spaces.**
