@@ -185,7 +185,7 @@ func fit(_ sizes: [CGFloat], minimums: [CGFloat], total: CGFloat) -> [CGFloat] {
     guard minimums.count == sizes.count, minimums.reduce(0, +) <= total else { return sizes }
     var pinned = Set<Int>()
     var result = sizes
-    while let short = result.indices.first(where: { !pinned.contains($0) && result[$0] < minimums[$0] - 0.5 }) {
+    while let short = result.indices.first(where: { !pinned.contains($0) && result[$0] < minimums[$0] }) {
         pinned.insert(short)
         let free = sizes.indices.filter { !pinned.contains($0) }
         let left = total - pinned.map { minimums[$0] }.reduce(0, +)
