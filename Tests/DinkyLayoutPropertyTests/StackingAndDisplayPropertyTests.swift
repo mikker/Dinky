@@ -247,13 +247,15 @@ private enum Step: Sendable {
 
 private struct Script: Sendable, CustomStringConvertible {
     var display: Display
+    var columnWidth: Double = 0.5
     var algorithm: TilingAlgorithm
     var autoOrientAccordions: Bool
     var steps: [Step]
     var onScreen: [Int]
 
     var description: String {
-        (["\(display), \(algorithm), auto-orient \(autoOrientAccordions), on screen \(onScreen)"] + steps.map { "\($0)" })
+        let width = columnWidth == 0.5 ? "" : ", column width \(columnWidth)"
+        return (["\(display)\(width), \(algorithm), auto-orient \(autoOrientAccordions), on screen \(onScreen)"] + steps.map { "\($0)" })
             .joined(separator: "; ")
     }
 }
@@ -268,6 +270,7 @@ private struct Session {
     init(_ script: Script) {
         workspace = Workspace(bounds: script.display.bounds, gaps: script.display.gaps, accordionPadding: script.display.padding,
                               autoOrientAccordions: script.autoOrientAccordions, algorithm: script.algorithm)
+        workspace.columnWidth = script.columnWidth
         workspace.walls = Set(script.display.walls)
     }
 
@@ -361,9 +364,20 @@ private let rearranged = desks + [
     Display(bounds: CGRect(x: 0, y: 0, width: 5120, height: 1440), inner: 8, outer: 8, walls: [.left, .right]),
 ]
 
+private let walledDisplays = [
+    Display(bounds: CGRect(x: 0, y: 30, width: 1024, height: 681), inner: 8, outer: 8, walls: [.left]),
+    Display(bounds: CGRect(x: -1080, y: 0, width: 1080, height: 1920), inner: 16, outer: 4, walls: [.right]),
+    Display(bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), inner: 0, outer: 0, walls: [.left, .right]),
+    Display(bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), inner: 0, outer: 0, padding: 200, walls: [.left, .right]),
+    Display(bounds: CGRect(x: 0, y: 0, width: 1600, height: 900), inner: 8, outer: 8, walls: [.left, .right]),
+    Display(bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), inner: 0, outer: 30, walls: [.right]),
+    Display(bounds: CGRect(x: 0, y: 0, width: 1600, height: 900), inner: 8, outer: 8),
+]
+
 private struct Mix: Sendable {
     var algorithms = onScreenAlgorithms + [.scrolling]
     var displays = desks
+    var columnWidths = [0.5]
     var resizeTo = 0.0
     var minimumSizes = 0.0
     var widths = 0.0
@@ -374,7 +388,7 @@ private struct Mix: Sendable {
 private func scripts(_ mix: Mix) -> Generator<Script, some SendableSequenceType> {
     let window = Gen.int(in: 0...7), anyWindow = Gen.int(in: 0...8)
     let direction = oneOf(allDirections), moving = oneOf(movedEdges)
-    let change = Gen.int(in: -500...500), minimum = oneOf([CGFloat(0), 150, 400, 5000])
+    let change = Gen.int(in: -500...500), minimum = oneOf([CGFloat(0), 150, 400, 980, 5000])
     let share = oneOf(mix.shares)
     let step = Gen.frequency(
         (3, Gen.always(Step.insert)),
@@ -402,8 +416,8 @@ private func scripts(_ mix: Mix) -> Generator<Script, some SendableSequenceType>
         (mix.widths, zip(share, Gen.bool, share).map { Step.setWidths(fullscreen: $0, lone: $1 ? $2 : nil) }),
         (mix.displayChanges, oneOf(mix.displays).map { Step.setDisplay($0) })
     )
-    return zip(oneOf(mix.displays), oneOf(mix.algorithms), Gen.bool, step.array(of: 0...40), Gen.int(in: 0...9).array(of: 12))
-        .map { Script(display: $0, algorithm: $1, autoOrientAccordions: $2, steps: $3, onScreen: $4) }
+    return zip(zip(oneOf(mix.displays), oneOf(mix.columnWidths)), oneOf(mix.algorithms), Gen.bool, step.array(of: 0...40), Gen.int(in: 0...9).array(of: 12))
+        .map { Script(display: $0.0, columnWidth: $0.1, algorithm: $1, autoOrientAccordions: $2, steps: $3, onScreen: $4) }
 }
 
 private func consistencyViolation(_ session: Session) -> String? {
@@ -424,6 +438,65 @@ private func stackingViolation(_ session: Session) -> String? {
     if layout.hasOverlaps != overlaps { return "hasOverlaps is \(layout.hasOverlaps), frames are \(layout.frames)" }
     if overlaps, workspace.fullscreen == nil, !workspace.isScrolling, !hasAccordion(workspace.root) {
         return "plain tiles overlap: \(layout.frames)"
+    }
+    return nil
+}
+
+private func accordionUnits(in container: Container) -> [WindowID: [WindowID]] {
+    if container.mode == .accordion {
+        let ids = Node.container(container).windows
+        return Dictionary(uniqueKeysWithValues: ids.map { ($0, ids) })
+    }
+    var units: [WindowID: [WindowID]] = [:]
+    for case .container(let child) in container.children {
+        units.merge(accordionUnits(in: child)) { first, _ in first }
+    }
+    return units
+}
+
+private func parkedStackingViolation(_ session: Session) -> String? {
+    let workspace = session.workspace
+    guard workspace.isScrolling else { return nil }
+    let layout = workspace.layout(), strip = workspace.tiledLayout(), area = workspace.stripArea
+    if let fullscreen = workspace.fullscreen, layout.order.first != fullscreen {
+        return "fullscreen window \(fullscreen) is not frontmost in \(layout.order)"
+    }
+    let columnOf = Dictionary(uniqueKeysWithValues: workspace.root.children.enumerated().flatMap { index, child in
+        child.windows.map { ($0, index) }
+    })
+    let focusedColumn = workspace.focused.flatMap { columnOf[$0] }
+    let stripRank = Dictionary(uniqueKeysWithValues: strip.order.enumerated().map { ($1, $0) })
+    let order = layout.order.filter { $0 != workspace.fullscreen }
+    let units = accordionUnits(in: workspace.root)
+    let unit = { (id: WindowID) in units[id] ?? [id] }
+    let hasStripArea = area.width > 0 && area.height > 0
+    let inView = { (id: WindowID) in
+        hasStripArea && unit(id).allSatisfy { sharesArea(strip.frames[$0]!, area) }
+    }
+    let isUnshifted = { (id: WindowID) in
+        unit(id).allSatisfy { layout.frames[$0] == strip.frames[$0] }
+    }
+    for first in order.indices {
+        let front = order[first]
+        for back in order[(first + 1)...] where sharesArea(layout.frames[front]!, layout.frames[back]!) {
+            let sameStripOverlap = sharesArea(strip.frames[front]!, strip.frames[back]!)
+            if sameStripOverlap || (columnOf[front] == focusedColumn && columnOf[back] == focusedColumn) {
+                if stripRank[front]! > stripRank[back]! {
+                    return "within column \(columnOf[front]!), \(front) precedes \(back) in \(layout.order), reversing strip order \(strip.order)"
+                }
+                continue
+            }
+            if columnOf[front] != focusedColumn && columnOf[back] == focusedColumn {
+                return "window \(front) overlaps and precedes focused-column window \(back) in \(layout.order)"
+            }
+            let frontPrimary = columnOf[front] == focusedColumn || isUnshifted(front)
+            if !frontPrimary && isUnshifted(back) {
+                return "shifted window \(front) overlaps and precedes unshifted window \(back) in \(layout.order)"
+            }
+            if !frontPrimary && !inView(front) && inView(back) {
+                return "scrolled-off window \(front) overlaps and precedes partly visible window \(back) in \(layout.order)"
+            }
+        }
     }
     return nil
 }
@@ -476,15 +549,17 @@ private func areaViolation(_ session: Session) -> String? {
     return areaViolation(session.workspace, session.workspace.layout())
 }
 
-private func recordFirstViolation(in script: Script, _ violation: (Session) -> String?) {
+@discardableResult
+private func recordFirstViolation(in script: Script, _ violation: (Session) -> String?) -> Session? {
     var session = Session(script)
     for (index, step) in script.steps.enumerated() {
         session.run(step)
         if let violation = violation(session) {
             Issue.record("After step \(index + 1), \(step): \(violation)")
-            return
+            return nil
         }
     }
+    return session
 }
 
 private struct DisplayAreas: Sendable, CustomStringConvertible {
@@ -545,6 +620,28 @@ struct StackingPropertyTests {
         await propertyCheck(count: 300, input: scripts(Mix())) { script in
             var session = Session(script)
             for step in script.steps { session.run(step) }
+            let layout = session.workspace.layout()
+            if let violation = raisesViolation(layout, current: onScreenOrder(of: layout, keys: script.onScreen)) {
+                Issue.record("\(violation), frames \(layout.frames), order \(layout.order)")
+            }
+        }
+    }
+
+    @Test func `Parked scrolling columns stay behind unparked columns and raises put them in order`() async {
+        let mix = Mix(
+            algorithms: [.scrolling],
+            displays: walledDisplays,
+            columnWidths: [0.25, 0.29, 0.35, 0.5, 0.7, 0.8],
+            resizeTo: 1,
+            minimumSizes: 1,
+            widths: 1,
+            shares: [1, 0.5],
+            displayChanges: 2
+        )
+        await propertyCheck(count: 300, input: scripts(mix)) { script in
+            guard let session = recordFirstViolation(in: script, {
+                consistencyViolation($0) ?? stackingViolation($0) ?? parkedStackingViolation($0)
+            }) else { return }
             let layout = session.workspace.layout()
             if let violation = raisesViolation(layout, current: onScreenOrder(of: layout, keys: script.onScreen)) {
                 Issue.record("\(violation), frames \(layout.frames), order \(layout.order)")

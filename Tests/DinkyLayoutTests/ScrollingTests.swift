@@ -116,7 +116,7 @@ struct ScrollingGeometryTests {
         #expect(layout.frames[2]!.minX == -peek, "no gutter at a wall")
         #expect(layout.frames[1]!.minX == -peek)
         #expect(layout.frames[4]!.minX == 500)
-        #expect(layout.order == [2, 1, 3, 4])
+        #expect(layout.order == [2, 3, 1, 4])
     }
 
     @Test func `Partly visible columns stay where the strip puts them`() {
@@ -281,6 +281,153 @@ struct ScrollingStackingTests {
     @Test func `Correct joined columns do not raise just to reorder parked windows`() {
         let layout = joinedColumnLayout()
         #expect(layout.raises(current: [94, 6063, 6172, 5161, 6286]).isEmpty)
+    }
+
+    private func leftWallStrip() -> Workspace {
+        var ws = Workspace(bounds: rect(0, 30, 1024, 681), gaps: Gaps(all: 8), algorithm: .scrolling)
+        ws.columnWidth = 0.29
+        ws.walls = [.left]
+        for id: WindowID in 1...4 { ws.insert(id) }
+        ws.focus(1); ws.resize(by: 420)
+        ws.focus(2); ws.resize(by: 10)
+        ws.focus(3); ws.resize(by: 222)
+        ws.focus(4); ws.resize(by: 360)
+        ws.focus(2)
+        return ws
+    }
+
+    @Test func `A column parked at a left wall stays behind visible columns to the right`() {
+        let layout = leftWallStrip().layout()
+        #expect(layout.frames[1] == rect(0, 38, 702, 665))
+        #expect(layout.frames[2] == rect(12, 38, 288, 665))
+        #expect(layout.frames[3] == rect(308, 38, 500, 665))
+        #expect(layout.frames[4] == rect(816, 38, 642, 665))
+        #expect(layout.order == [2, 3, 4, 1])
+        #expect(layout.raises(current: [2, 3, 4, 1]).isEmpty)
+        #expect(layout.raises(current: [2, 1, 3, 4]) == [3, 2])
+        #expect(layout.raises(current: [2, 3, 1, 4]).isEmpty)
+        #expect(layout.raises(current: [3, 4, 1, 2]) == [2])
+    }
+
+    @Test func `A column parked at a left wall stays behind stacked and accordion columns to the right`() {
+        var ws = leftWallStrip()
+        ws.focus(4)
+        ws.join(.left)
+        ws.focus(2)
+
+        let stacked = ws.layout()
+        #expect(stacked.order == [2, 4, 3, 1])
+        #expect(stacked.raises(current: [2, 1, 4, 3]) == [3, 4, 2])
+
+        ws.focus(4)
+        ws.setMode(.accordion)
+        ws.focus(2)
+        let accordion = ws.layout()
+        #expect(accordion.order == [2, 4, 3, 1])
+        #expect(accordion.raises(current: [2, 1, 4, 3]) == [3, 4, 2])
+    }
+
+    @Test func `Fullscreen keeps the focused window first while parked columns stay behind visible ones`() {
+        var ws = leftWallStrip()
+        ws.toggleFullscreen()
+
+        let layout = ws.layout()
+        #expect(layout.order == [2, 3, 4, 1])
+        #expect(layout.frames[2] == rect(8, 38, 1008, 665))
+    }
+
+    @Test func `A focused column clamped by a wall stays ahead of an unparked sliver`() {
+        var ws = Workspace(
+            bounds: rect(0, 0, 1000, 600),
+            gaps: Gaps(horizontal: 0, vertical: 0, top: 0, bottom: 0, left: 30, right: 0),
+            algorithm: .scrolling
+        )
+        ws.columnWidth = 0.4
+        ws.walls = [.right]
+        ws.insert(1)
+        ws.insert(2)
+        ws.minimumSizes[2] = CGSize(width: 980, height: 0)
+
+        let single = ws.layout()
+        #expect(single.frames[1] == rect(-363, 0, 388, 600))
+        #expect(single.frames[2] == rect(20, 0, 980, 600))
+        #expect(single.order == [2, 1])
+
+        ws.insert(3)
+        ws.join(.left)
+        ws.focus(2)
+        let stacked = ws.layout()
+        #expect(shape(ws.root) == "h[1 v[2 3]]")
+        #expect(stacked.frames[1] == rect(-363, 0, 388, 600))
+        #expect(stacked.frames[2] == rect(20, 0, 980, 300))
+        #expect(stacked.frames[3] == rect(20, 300, 980, 300))
+        #expect(stacked.order == [2, 3, 1])
+        #expect(stacked.raises(current: [2, 1, 3]) == [3, 2])
+    }
+
+    @Test func `A horizontal accordion straddling a wall keeps its active window on top`() {
+        var ws = Workspace(bounds: rect(0, 0, 1000, 600), gaps: .zero, algorithm: .scrolling)
+        ws.walls = [.left, .right]
+        ws.insert(1)
+        ws.insert(2)
+        ws.insert(3)
+        ws.join(.left)
+        ws.setLayout(.accordion, .horizontal)
+        ws.focus(1); ws.resize(by: -100)
+        ws.focus(3); ws.resize(by: 120)
+        ws.focus(1)
+
+        let layout = ws.layout()
+        #expect(shape(ws.root) == "h[1 ah[2 3]]")
+        #expect(layout.frames[2] == rect(400, 0, 590, 600))
+        #expect(layout.frames[3] == rect(410, 0, 590, 600))
+        #expect(layout.order == [1, 3, 2])
+    }
+
+    @Test func `A horizontal accordion with a scrolled-off active window stays behind a partly visible column`() {
+        var ws = Workspace(bounds: rect(0, 0, 1000, 600), gaps: .zero, algorithm: .scrolling)
+        ws.walls = [.left, .right]
+        ws.insert(1)
+        ws.insert(2)
+        ws.join(.left)
+        ws.setLayout(.accordion, .horizontal)
+        ws.insert(3)
+        ws.insert(4)
+        ws.focus(1); ws.resize(by: 100)
+        ws.focus(3); ws.resize(by: -120)
+        ws.focus(4); ws.resize(by: 100)
+        ws.focus(3)
+        ws.minimumSizes[4] = CGSize(width: 700, height: 0)
+
+        let layout = ws.layout()
+        #expect(shape(ws.root) == "h[ah[1 2] 3 4]")
+        #expect(layout.frames[1] == rect(0, 0, 570, 600))
+        #expect(layout.frames[2] == rect(0, 0, 570, 600))
+        #expect(layout.frames[3] == rect(20, 0, 380, 600))
+        #expect(layout.frames[4] == rect(300, 0, 700, 600))
+        #expect(layout.order == [3, 4, 1, 2])
+        #expect(layout.raises(current: [3, 4, 1, 2]).isEmpty)
+        #expect(layout.raises(current: [1, 2, 3, 4]) == [4, 3])
+    }
+
+    @Test func `A partly visible column clamped by a wall stays ahead of a scrolled-off column at the opposite wall`() {
+        var ws = Workspace(bounds: rect(0, 0, 1000, 600), gaps: .zero, algorithm: .scrolling)
+        ws.walls = [.left, .right]
+        ws.insert(1)
+        ws.insert(2)
+        ws.insert(3)
+        ws.focus(1); ws.resize(by: 300)
+        ws.focus(2); ws.resize(by: -100)
+        ws.focus(3); ws.resize(by: 200)
+        ws.focus(2)
+
+        let layout = ws.layout()
+        #expect(layout.frames[1] == rect(0, 0, 800, 600))
+        #expect(layout.frames[2] == rect(0, 0, 400, 600))
+        #expect(layout.frames[3] == rect(300, 0, 700, 600))
+        #expect(layout.order == [2, 3, 1])
+        #expect(layout.raises(current: [2, 3, 1]).isEmpty)
+        #expect(layout.raises(current: [1, 2, 3]) == [3, 2])
     }
 }
 

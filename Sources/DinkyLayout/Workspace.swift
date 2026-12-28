@@ -463,7 +463,7 @@ public struct Workspace: Equatable, Sendable {
     /// Scrolled-out windows are parked where macOS lets them be, see `parked(_:)`.
     public func layout() -> Layout {
         var result = tiledLayout()
-        if isScrolling { result.frames = result.frames.mapValues(parked) }
+        if isScrolling { result = parked(result) }
         let whole = gaps.inset(bounds)
         if let fullscreen {
             result.frames[fullscreen] = narrowed(whole, to: fullscreenWidth)
