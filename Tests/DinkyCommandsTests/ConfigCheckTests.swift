@@ -32,6 +32,13 @@ struct ConfigCheckTests {
         ])
     }
 
+    @Test func `Menu bar label past the last workspace is a warning`() throws {
+        let findings = try check("workspaces = 3\n[mode.main]\n[menu-bar.labels]\n3 = 'C'\n10 = 'T'")
+        #expect(findings == [
+            .init(level: .warning, message: "menu-bar.labels.10: past the last workspace (3), so it does nothing"),
+        ])
+    }
+
     @Test func `Unknown command in binding`() throws {
         let findings = try check("[mode.main]\nalt-h = 'fly left'")
         #expect(findings.count == 1)

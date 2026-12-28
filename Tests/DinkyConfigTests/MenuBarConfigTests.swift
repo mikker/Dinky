@@ -28,12 +28,16 @@ struct MenuBarConfigTests {
         #expect(all.menuBar.workspaces == .all)
     }
 
+    @Test func labelPastTheLastWorkspaceParses() throws {
+        #expect(try Config.parse("workspaces = 5\n[menu-bar.labels]\n6 = 'T'\n").menuBar.labels == [6: "T"])
+    }
+
     @Test func rejectsInvalidValues() {
         #expect(throws: ConfigError.self) {
             _ = try Config.parse("[menu-bar]\nworkspaces = 'occupied'\n")
         }
         #expect(throws: ConfigError.self) {
-            _ = try Config.parse("workspaces = 5\n[menu-bar.labels]\n6 = 'T'\n")
+            _ = try Config.parse("workspaces = 5\n[menu-bar.labels]\n0 = 'T'\n")
         }
         #expect(throws: ConfigError.self) {
             _ = try Config.parse("workspaces = 5\n[menu-bar.labels]\n01 = 'A'\n")

@@ -4,7 +4,7 @@
 
 ### Menu bar
 
-- `[menu-bar] workspaces = 'non-empty'` shows every workspace with windows, plus the focused one, as badges in the menu bar; `'all'` shows every workspace. The default `'current'` keeps the focused workspace's number. `[menu-bar.labels]` gives workspaces short labels, such as `10 = 'T'`.
+- `[menu-bar] workspaces = 'non-empty'` shows every workspace with windows, plus the focused one, as badges in the menu bar; `'all'` shows every workspace. The default `'current'` keeps the focused workspace's number. `[menu-bar.labels]` gives workspaces short labels, such as `5 = 'T'`.
 
 ### Layout
 

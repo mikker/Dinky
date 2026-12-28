@@ -82,7 +82,7 @@ extension Config {
     [menu-bar]
     workspaces = 'current'          # current | non-empty | all
     # [menu-bar.labels]
-    # 10 = 'T'                      # optional short menu bar labels by workspace number
+    # 5 = 'T'                       # optional short menu bar labels by workspace number
 
     [focus-follows-mouse]
     enabled = false

@@ -171,7 +171,7 @@ public struct Config: Equatable {
             }
         }
         borders = try t.table("borders").map(Borders.init) ?? borders
-        menuBar = try t.table("menu-bar").map { try MenuBar($0, workspaces: workspaces) } ?? menuBar
+        menuBar = try t.table("menu-bar").map(MenuBar.init) ?? menuBar
         focusFollowsMouse = try t.table("focus-follows-mouse").map(FocusFollowsMouse.init) ?? focusFollowsMouse
         animations = try t.table("animations").map(Animations.init) ?? animations
         drag = try t.table("drag").map(Drag.init) ?? drag
@@ -512,12 +512,13 @@ public struct MenuBar: Equatable {
         labels[workspace] ?? "\(workspace)"
     }
 
-    init(_ t: Table, workspaces workspaceCount: Int) throws {
+    // A label past `workspaces` parses, as a `[workspace.N]` table does, and `dinky doctor` warns about it.
+    init(_ t: Table) throws {
         workspaces = try t.choice("workspaces") ?? workspaces
         if let labelTable = try t.table("labels") {
             for key in labelTable.keys {
-                guard let n = Int(key), String(n) == key, (1...workspaceCount).contains(n) else {
-                    throw ConfigError(path: labelTable.path(key), "'\(key)' is not a workspace number from 1 to \(workspaceCount)")
+                guard let n = Int(key), String(n) == key, n > 0 else {
+                    throw ConfigError(path: labelTable.path(key), "expected a positive workspace number")
                 }
                 let value = try labelTable.string(key)!
                 guard !value.isEmpty else {

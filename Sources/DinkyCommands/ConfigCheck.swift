@@ -10,7 +10,7 @@ public struct ConfigFinding: Equatable, CustomStringConvertible {
 }
 
 /// Checks a parsed config beyond what parsing guarantees: parser warnings, every binding and rule command in the
-/// vocabulary, every `mode X` names a mode, a main mode, and no `[workspace.N]` table past the last workspace.
+/// vocabulary, every `mode X` names a mode, a main mode, and no `[workspace.N]` table or menu bar label past the last workspace.
 public func checkConfig(_ config: Config) -> [ConfigFinding] {
     var findings = config.warnings.map { ConfigFinding(level: .warning, message: $0.description) }
     func check(_ commands: [String], at place: String) {
@@ -30,6 +30,9 @@ public func checkConfig(_ config: Config) -> [ConfigFinding] {
     // Harmless, so parsing accepts it; but a typo or a lowered `workspaces` leaves settings that never apply.
     for number in config.workspaceLayouts.keys.sorted() where number > config.workspaces {
         findings.append(.init(level: .warning, message: "workspace.\(number): past the last workspace (\(config.workspaces)), so it does nothing"))
+    }
+    for number in config.menuBar.labels.keys.sorted() where number > config.workspaces {
+        findings.append(.init(level: .warning, message: "menu-bar.labels.\(number): past the last workspace (\(config.workspaces)), so it does nothing"))
     }
     for (name, mode) in config.modes.sorted(by: { $0.key < $1.key }) {
         for (combo, binding) in mode.bindings.sorted(by: { $0.key.description < $1.key.description }) {

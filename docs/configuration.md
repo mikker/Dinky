@@ -399,7 +399,7 @@ Controls how workspaces appear in the menu bar item.
 | Key | Default | |
 |---|---|---|
 | `workspaces` | `'current'` | `'current'` shows the focused workspace as text. `'non-empty'` shows every workspace with open windows plus the focused one as badges. `'all'` shows every configured workspace. |
-| `labels` | `{}` | Optional short labels keyed by workspace number (`[menu-bar.labels]`, e.g. `10 = 'T'`). |
+| `labels` | `{}` | Optional short labels keyed by workspace number (`[menu-bar.labels]`, e.g. `5 = 'T'`). A label past `workspaces` does nothing; `dinky doctor` warns about it. |
 
 </div>
 
@@ -408,7 +408,7 @@ Controls how workspaces appear in the menu bar item.
 workspaces = 'non-empty'
 
 [menu-bar.labels]
-10 = 'T'
+5 = 'T'
 ```
 
 ## `[focus-follows-mouse]`
@@ -709,7 +709,7 @@ exclude-apps = []               # bundle IDs whose windows get no border
 [menu-bar]
 workspaces = 'current'          # current | non-empty | all
 # [menu-bar.labels]
-# 10 = 'T'                      # optional short menu bar labels by workspace number
+# 5 = 'T'                       # optional short menu bar labels by workspace number
 
 [focus-follows-mouse]
 enabled = false

@@ -240,7 +240,7 @@
         },
         "labels": {
           "type": "object",
-          "description": "Optional short menu bar labels keyed by workspace number (1-based), e.g. 10 = 'T'.",
+          "description": "Optional short menu bar labels keyed by workspace number (1-based), e.g. 5 = 'T'.",
           "propertyNames": { "pattern": "^[1-9][0-9]*$" },
           "additionalProperties": { "type": "string", "minLength": 1 }
         }
