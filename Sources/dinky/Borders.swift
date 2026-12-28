@@ -41,12 +41,19 @@ final class BorderManager {
         syncAll()
     }
 
-    /// Virtual workspaces switched or parked windows changed: re-evaluate focus and every border.
+    /// Virtual workspaces switched or parked windows changed: focus and every border are re-evaluated now, not at
+    /// the next flush. A switch holds the main thread while it parks and restores windows, and the switches pressed
+    /// meanwhile are queued ahead of any flush, which would leave borders where the windows were for several of them.
     func virtualWorkspacesChanged() {
         pending.refocus = true
         pending.all = true
-        scheduleFlush()
+        flush()
         scheduleRefocus()
+    }
+
+    /// Windows about to be parked: their borders go before the windows move, not once parking is done.
+    func hide(_ ids: [UInt32]) {
+        for id in ids { borders[id]?.hide() }
     }
 
     /// The display model changed. It also hears of Space changes WindowServer sends no event for (a swipe posted

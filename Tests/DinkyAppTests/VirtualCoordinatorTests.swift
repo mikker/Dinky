@@ -523,6 +523,27 @@ struct VirtualCoordinatorTests {
         #expect(f.journal.entries.isEmpty)
     }
 
+    /// #146: a switch's moves back are reported only after it returns, so borders drawn at its end came from the
+    /// parking corner. Each arriving window is read again once it is back.
+    @Test func arrivingWindowsAreReadAgainOnceBack() throws {
+        let w = try Fixture().makeWindow(id: 1, frame: CGRect(x: 60, y: 90, width: 500, height: 400))
+        let f = try Fixture(windows: [w])
+        f.virtualWorkspaces.admit(w.identity, on: f.displayA)
+        f.addTiled(w, to: 1)
+        try #require(f.run(.workspace(.number(2))).ok)
+        let parked = try #require(f.liveFrames[1])
+        var reads: [CGRect?] = []
+        let refresh = f.coordinator.refreshWindow
+        f.coordinator.refreshWindow = { id in
+            if id == 1 { reads.append(f.liveFrames[id]) }
+            return refresh(id)
+        }
+        try #require(f.run(.workspace(.number(1))).ok)
+        let back = try #require(f.liveFrames[1])
+        #expect(back != parked)
+        #expect(reads.last == back)
+    }
+
     /// Fuzz seeds 1337 and 2024: a switch's layout resize was still running when the next switch parked the
     /// window, so parking planned the old size and read back the new one, failed, and rolled the switch back.
     @Test(arguments: [(CGSize(width: 456, height: 284), CGSize(width: 456, height: 600)),

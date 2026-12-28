@@ -11,6 +11,10 @@
 - `[master] stack-layout = 'accordion'` starts the master layout's stack as an accordion instead of tiles. `layout tiles` and `layout accordion` still switch it, and a config reload keeps that choice unless the setting itself changed.
 - `[workspace.N.master]` and `[workspace.N.display.<pattern>.master]` set the master layout's `size`, `side` and `stack-layout` for one workspace, or for it on matching displays. A key left out takes the next level's value: display, then workspace, then `[master]`.
 
+### Fixes
+
+- Borders keep up with workspace switches. The borders of windows leaving now go before the windows are parked, and the borders of windows arriving appear where the windows land, not in the parking corner. Switching quickly no longer leaves borders around windows already parked (#146).
+
 ## 0.35
 
 **Upgrading to 0.35: no native Spaces on any macOS version.** macOS 27.3 broke the private APIs dinky used to switch Spaces and move windows. With virtual workspaces, you can reliably switch workspaces and move windows between workspaces and displays. **On macOS before 27.3, stay on 0.34 if you need native Spaces.**

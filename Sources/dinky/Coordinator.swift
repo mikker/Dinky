@@ -917,7 +917,12 @@ final class Coordinator {
     private func applyVirtualChange(_ change: VirtualChange, focus: VirtualChange.Focus) -> Bool {
         presentingVirtual = true
         defer { presentingVirtual = false }
-        guard parkHidden(hiddenWindows(includePending: true), moving: change.membership) else { return false }
+        let departing = hiddenWindows(includePending: true)
+        borders?.hide(departing)
+        guard parkHidden(departing, moving: change.membership) else {
+            borders?.virtualWorkspacesChanged()
+            return false
+        }
 
         if let move = change.membership { applyMembership(move) }
         let arrivals = parkedWindows.keys.sorted().compactMap { id -> FrameJob? in
@@ -1147,6 +1152,9 @@ final class Coordinator {
             }
         }
         _ = syncResizeWindows(resize)
+        // Their moves back are reported only once this returns, so the model, and the borders drawn from it, would
+        // still have them in the parking corner.
+        for id in restored.sorted() { _ = refreshWindow(id) }
         if !restored.isEmpty { _ = try? parkingJournal?.clearVerified(restored, displays: screens) }
     }
 
