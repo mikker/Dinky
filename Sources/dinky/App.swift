@@ -210,7 +210,10 @@ final class DinkyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if button.title != title { button.title = title }
         } else {
             if !button.title.isEmpty { button.title = "" }
-            button.image = renderMenuBarBadges(items: snapshot.items, trouble: snapshot.trouble)
+            let image = renderMenuBarBadges(items: snapshot.items, trouble: snapshot.trouble)
+            // The badges are drawn, so VoiceOver reads this instead of the title the text mode shows.
+            image.accessibilityDescription = "Workspace \(snapshot.focusedLabel ?? "?")" + (snapshot.trouble ? ", needs attention" : "")
+            button.image = image
         }
         if button.appearsDisabled != disabled { button.appearsDisabled = disabled }
     }

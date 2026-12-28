@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Menu bar
+
+- `[menu-bar] workspaces = 'non-empty'` shows every workspace with windows, plus the focused one, as badges in the menu bar; `'all'` shows every workspace. The default `'current'` keeps the focused workspace's number. `[menu-bar.labels]` gives workspaces short labels, such as `10 = 'T'`.
+
 ### Layout
 
 - `[master] stack-layout = 'accordion'` starts the master layout's stack as an accordion instead of tiles. `layout tiles` and `layout accordion` still switch it, and a config reload keeps that choice unless the setting itself changed.

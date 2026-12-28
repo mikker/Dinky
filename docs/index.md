@@ -94,15 +94,16 @@ Choose Apps is not enough: without access to all apps dinky can't tile or use
 key bindings. If dinky loses its access, it pauses, says so in the menu and
 shows the steps again, then carries on once access is back, without a relaunch.
 
-The menu bar shows the current workspace. Its menu has the everyday commands
-(workspaces, focus, move, join, resize, layout, displays and modes), each with
-the key bound to it in the current mode, and lists the bindings it doesn't
-cover under Other Key Bindings. `dinky doctor` checks the config and the access
-dinky depends on.
+The menu bar shows the current workspace, or with
+[`[menu-bar]`](configuration.md#menu-bar) every workspace in use. Its menu has
+the everyday commands (workspaces, focus, move, join, resize, layout, displays
+and modes), each with the key bound to it in the current mode, and lists the
+bindings it doesn't cover under Other Key Bindings. `dinky doctor` checks the
+config and the access dinky depends on.
 
 Run one tiling window manager at a time. With AeroSpace, Amethyst, yabai or
-KiwiDesk also running, each undoes the other's layouts; dinky shows a `!` in the
-menu bar and says which one to quit.
+KiwiDesk also running, each undoes the other's layouts; dinky shows a `!` (a
+warning sign with badges) in the menu bar and says which one to quit.
 
 ### Magnet and Rectangle
 
