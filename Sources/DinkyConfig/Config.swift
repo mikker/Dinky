@@ -380,16 +380,15 @@ public struct Master: Equatable {
 public struct MasterPatch: Equatable {
     public var size: Double?
     public var side: MasterSide?
+    public var stackLayout: StackLayout?
 
-    public init() {
-        size = nil
-        side = nil
-    }
+    public init() {}
 
     init(_ t: Table) throws {
         size = try t.double("size")
         if let size { guard (0.1...0.9).contains(size) else { throw ConfigError(path: t.path("size"), "must be 0.1 to 0.9") } }
         side = try t.choice("side")
+        stackLayout = try t.choice("stack-layout")
         try t.done()
     }
 
@@ -397,6 +396,7 @@ public struct MasterPatch: Equatable {
         var master = master
         master.size = size ?? master.size
         master.side = side ?? master.side
+        master.stackLayout = stackLayout ?? master.stackLayout
         return master
     }
 }

@@ -87,7 +87,7 @@ warns about it.
 | `expand` | `'columns'` | What a fixed layout does when every cell is taken. |
 | `fullscreen-width` | top-level `fullscreen-width` | The share of the width a `fullscreen` window takes on this workspace, over the top-level and display values. Lone windows use it unless `lone-window-width` is set. |
 | `lone-window-width` | display or top-level `lone-window-width`, else resolved `fullscreen-width` | The centred width of a lone window on this workspace, over the top-level and display values. |
-| `[master]` | top-level `[master]` | Optional `size` and `side` overrides for this workspace. Each omitted key inherits independently from the top-level table. |
+| `[master]` | top-level `[master]` | Optional `size`, `side` and `stack-layout` overrides for this workspace. Each omitted key inherits independently from the top-level table. |
 
 </div>
 
@@ -245,8 +245,8 @@ layout = 'master'
 One table for every master workspace, on every display. A nested
 `[workspace.<number>.master]` table overrides it for one workspace, and
 `[workspace.<number>.display.<pattern>.master]` for that workspace on one
-display. At each level `size` and `side` are optional, and each one left out
-comes from the next level up.
+display. At each level `size`, `side` and `stack-layout` are optional, and
+each one left out comes from the next level up.
 
 <div class="wide-table" markdown="1">
 

@@ -504,6 +504,27 @@ struct ConfigTests {
         #expect(config.master(forWorkspace: 2, on: ultrawide) == expectedMaster(size: 0.7, side: .center))
     }
 
+    @Test func `Stack layout per workspace and display`() throws {
+        let config = try Config.parse("""
+        [master]
+        stack-layout = 'accordion'
+        [workspace.2.master]
+        stack-layout = 'tiles'
+        [workspace.2.display.built-in.master]
+        stack-layout = 'accordion'
+        [workspace.3.master]
+        side = 'right'
+        """)
+        let laptop = Monitor(name: "Built-in Retina Display", isMain: false, count: 2)
+        let ultrawide = Monitor(name: "DELL U3824DW", isMain: true, count: 2)
+        #expect(config.master(forWorkspace: 1).stackLayout == .accordion)
+        #expect(config.master(forWorkspace: 2, on: ultrawide).stackLayout == .tiles)
+        #expect(config.master(forWorkspace: 2, on: laptop).stackLayout == .accordion)
+        #expect(config.master(forWorkspace: 3).stackLayout == .accordion)
+        assertError("[workspace.2.master]\nstack-layout = 'scrolling'\n", path: "workspace.2.master.stack-layout", line: 2,
+                    contains: "'tiles', 'accordion'")
+    }
+
     @Test func `Master settings validate every level`() {
         assertError("[workspace.2.master]\nsize = 0.95\n", path: "workspace.2.master.size", line: 2,
                     contains: "0.1 to 0.9")

@@ -75,6 +75,7 @@ struct SchemaTests {
         [workspace.2.master]
         size = 0.65
         side = 'right'
+        stack-layout = 'tiles'
 
         [workspace.2.display.built-in]
         tiling = true
@@ -88,6 +89,7 @@ struct SchemaTests {
         [workspace.2.display.built-in.master]
         size = 0.55
         side = 'center'
+        stack-layout = 'accordion'
 
         [accordion]
         padding = 20

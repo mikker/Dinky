@@ -53,8 +53,9 @@
             "additionalProperties": false,
             "description": "Master layout values for this workspace. Omitted keys come from the top-level master table.",
             "properties": {
-              "size": { "type": "number", "minimum": 0.1, "maximum": 0.9, "default": 0.6 },
-              "side": { "type": "string", "enum": ["left", "right", "center"], "default": "left" }
+              "size": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+              "side": { "type": "string", "enum": ["left", "right", "center"] },
+              "stack-layout": { "type": "string", "enum": ["tiles", "accordion"] }
             }
           },
           "tiling": { "type": "boolean" },
@@ -444,8 +445,9 @@
           "additionalProperties": false,
           "description": "Master layout values for this workspace while it is on this display. Omitted keys come from the workspace, then the top-level master table.",
           "properties": {
-            "size": { "type": "number", "minimum": 0.1, "maximum": 0.9, "default": 0.6 },
-            "side": { "type": "string", "enum": ["left", "right", "center"], "default": "left" }
+            "size": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+            "side": { "type": "string", "enum": ["left", "right", "center"] },
+            "stack-layout": { "type": "string", "enum": ["tiles", "accordion"] }
           }
         },
         "tiling": { "type": "boolean" },
