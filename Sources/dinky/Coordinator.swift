@@ -465,9 +465,10 @@ final class Coordinator {
             workspaces[key]!.accordionPadding = CGFloat(config.accordion.padding)
             workspaces[key]!.autoOrientAccordions = config.accordion.orientation == .auto
             workspaces[key]!.columnWidth = config.scrolling.columnWidth
-            workspaces[key]!.masterSize = config.master.size
-            workspaces[key]!.setMasterSide(config.master.layoutSide)
-            workspaces[key]!.setConfiguredStackMode(config.master.stackMode)
+            let master = master(for: key)
+            workspaces[key]!.masterSize = master.size
+            workspaces[key]!.setMasterSide(master.layoutSide)
+            workspaces[key]!.setConfiguredStackMode(master.stackMode)
             workspaces[key]!.fullscreenWidth = fullscreenWidth(for: key)
             workspaces[key]!.loneWindowWidth = loneWindowWidth(for: key)
             workspaces[key]!.setAlgorithm(workspaces[key]!.chosenAlgorithm ?? settings(for: key).algorithm)
@@ -493,6 +494,11 @@ final class Coordinator {
     private func fullscreenWidth(for space: UInt64) -> Double {
         config.fullscreenWidth(forWorkspace: Int(space),
                                on: virtualWorkspaces.display(for: space).map(displays.monitor))
+    }
+
+    /// The master layout settings follow the workspace's current number and display.
+    private func master(for space: UInt64) -> Master {
+        config.master(forWorkspace: Int(space), on: virtualWorkspaces.display(for: space).map(displays.monitor))
     }
 
     private func loneWindowWidth(for space: UInt64) -> Double {
@@ -759,9 +765,10 @@ final class Coordinator {
                                   autoOrientAccordions: config.accordion.orientation == .auto,
                                   algorithm: settings.algorithm)
         workspace.columnWidth = config.scrolling.columnWidth
-        workspace.masterSize = config.master.size
-        workspace.setMasterSide(config.master.layoutSide)
-        workspace.setConfiguredStackMode(config.master.stackMode)
+        let master = master(for: key)
+        workspace.masterSize = master.size
+        workspace.setMasterSide(master.layoutSide)
+        workspace.setConfiguredStackMode(master.stackMode)
         workspace.fullscreenWidth = fullscreenWidth(for: key)
         workspace.loneWindowWidth = loneWindowWidth(for: key)
         workspace.walls = walls(of: display)
