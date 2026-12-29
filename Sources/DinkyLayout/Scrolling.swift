@@ -126,6 +126,36 @@ extension Workspace {
         return CGRect(x: x, y: frame.minY, width: frame.width, height: frame.height)
     }
 
+    func parked(_ layout: Layout) -> Layout {
+        let strip = layout.frames, frames = strip.mapValues(parked), area = stripArea
+        let focusedColumn = focused.flatMap { root.path(of: $0)?.first }.map { Set(root.children[$0].windows) } ?? []
+        let hasStripArea = area.width > 0 && area.height > 0
+        func rawTier(_ id: WindowID) -> Int {
+            if focusedColumn.contains(id) || frames[id] == strip[id] { return 0 }
+            if hasStripArea, let frame = strip[id] {
+                let overlap = frame.intersection(area)
+                if !overlap.isNull, overlap.width > 0, overlap.height > 0 { return 1 }
+            }
+            return 2
+        }
+        var tiers = Dictionary(uniqueKeysWithValues: layout.order.map { ($0, rawTier($0)) })
+        func unifyAccordions(_ container: Container) {
+            if container.mode == .accordion {
+                let ids = Node.container(container).windows
+                if let tier = ids.compactMap({ tiers[$0] }).max() {
+                    for id in ids { tiers[id] = tier }
+                }
+            } else {
+                for case .container(let child) in container.children { unifyAccordions(child) }
+            }
+        }
+        unifyAccordions(root)
+        var result = layout
+        result.frames = frames
+        result.order = (0...2).flatMap { t in layout.order.filter { tiers[$0] == t } }
+        return result
+    }
+
     /// Whether the strip shows the whole window now. Always true outside the scrolling layout.
     public func isInView(_ id: WindowID) -> Bool {
         guard isScrolling, let frame = tiledLayout().frames[id] else { return true }
