@@ -14,6 +14,8 @@
 ### Fixes
 
 - Borders keep up with workspace switches. The borders of windows leaving now go before the windows are parked, and the borders of windows arriving appear where the windows land, not in the parking corner. Switching quickly no longer leaves borders around windows already parked (#146).
+- A container whose tile rounds half a point short of its windows' minimum sizes keeps those minimums, instead of splitting evenly and pushing a window past the display edge (#129).
+- In the scrolling layout, columns scrolled out toward an adjacent display stay behind the visible columns instead of being raised over them (#128).
 
 ## 0.35
 
