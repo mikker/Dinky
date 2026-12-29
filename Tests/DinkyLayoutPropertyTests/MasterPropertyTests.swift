@@ -533,7 +533,7 @@ private func sideFault(_ session: MasterSession) -> String? {
     let minimums = workspace.root.tileMinimums(along: .horizontal, available: available, gap: gap,
                                                padding: workspace.accordionPadding, minimums: workspace.minimumSizes)
     let widths = workspace.root.ratios.map { available * CGFloat($0) }
-    guard !zip(widths, minimums).contains(where: { $0 < $1 - 0.5 }) else { return nil }
+    guard !zip(widths, minimums).contains(where: { $0 < $1 }) else { return nil }
     return abs(frame.width - available * CGFloat(share)) <= 1 ? nil
         : "the master is \(frame.width) wide with a share of \(share) of \(available)"
 }

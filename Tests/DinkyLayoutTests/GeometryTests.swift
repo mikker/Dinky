@@ -45,6 +45,69 @@ struct TilesTests {
         }
     }
 
+    @Test func `Nested container half a point short of its minimum still keeps its children's minimums`() {
+        let gaps = Gaps(horizontal: 9, vertical: 9, top: 12, bottom: 12, left: 12, right: 12)
+        var ws = workspace(4, bounds: rect(1024, 30, 1280, 770), gaps: gaps)
+        #expect(shape(ws.root) == "h[1 v[2 h[3 4]]]")
+        ws.minimumSizes = [
+            1: CGSize(width: 115, height: 0),
+            2: CGSize(width: 115, height: 0),
+            3: CGSize(width: 115, height: 0),
+            4: CGSize(width: 500, height: 0),
+        ]
+        let layout = ws.layout()
+        let area = gaps.inset(ws.bounds)
+        for (id, frame) in layout.frames {
+            #expect(area.contains(frame), "window \(id) at \(frame)")
+        }
+        #expect(layout.frames[1]!.width == 623)
+        #expect(layout.frames[2]!.width == 624)
+        #expect(layout.frames[3]!.width == 115)
+        #expect(layout.frames[4]!.width == 500)
+        #expect(layout.frames[4]!.minX - layout.frames[3]!.maxX == 9)
+        #expect(layout.frames[2]!.minX - layout.frames[1]!.maxX == 9)
+    }
+
+    @Test(arguments: [CGFloat(0), -1000])
+    func `Middle nested container at its exact integer minimum survives odd sibling rounding`(originX: CGFloat) {
+        let nested = Container(.horizontal, .tiles, [.window(2), .window(3)])
+        var root = Container(.horizontal, .tiles, [.window(1), .container(nested), .window(4)])
+        root.setRatios([0.2, 0.6, 0.2])
+        let bounds = rect(originX, 0, 1001, 600)
+        var layout = Layout()
+        root.layout(in: bounds, gaps: Gaps(all: 9), padding: 30,
+                    minimums: [2: CGSize(width: 115, height: 0), 3: CGSize(width: 500, height: 0)],
+                    into: &layout)
+        #expect(layout.frames[2]!.width == 115)
+        #expect(layout.frames[3]!.width == 500)
+        for (id, frame) in layout.frames {
+            #expect(bounds.contains(frame), "window \(id) at \(frame)")
+        }
+    }
+
+    @Test func `fit raises tiles within half a point of their minimum and handles boundary totals`() {
+        #expect(fit([623.5, 623.5], minimums: [115, 624], total: 1247) == [623, 624])
+        #expect(fit([499.99, 500.01], minimums: [500, 0], total: 1000) == [500, 500])
+
+        let cascade = fit([500, 300.1, 199.9], minimums: [0, 300, 200.4], total: 1000)
+        #expect(abs(cascade[0] - 499.6) <= 1e-9)
+        #expect(cascade[1] == 300)
+        #expect(cascade[2] == 200.4)
+
+        let thirds = Array(repeating: CGFloat(1000) / 3, count: 3)
+        #expect(fit(thirds, minimums: [500, 250, 250], total: 1000) == [500, 250, 250])
+
+        let fittedThirds = fit([300, 300, 400], minimums: thirds, total: 1000)
+        for (size, minimum) in zip(fittedThirds, thirds) {
+            #expect(size >= minimum)
+        }
+        #expect(abs(fittedThirds.reduce(0, +) - 1000) <= 1e-9)
+
+        #expect(fit([100, 0], minimums: [50, 50], total: 100) == [50, 50])
+        #expect(fit([0, 0, 100], minimums: [0, 0, 200], total: 300) == [50, 50, 200])
+        #expect(fit([600, 400], minimums: [700, 400], total: 1000) == [600, 400])
+    }
+
     @Test(arguments: zip(1...5, [
         [1: rect(0, 0, 1000, 600)],
         [1: rect(0, 0, 500, 600), 2: rect(500, 0, 500, 600)],
